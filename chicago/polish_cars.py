@@ -352,9 +352,25 @@ def fit_maps(d2_cm: bytes, player: bool = False) -> dict:
     return out
 
 
+# C147 (a) (Infrastructure / Polish 30.10.): Driver 2's car model headers carry leftover tri_verts / zBias bytes (+6 / +7)
+# that differ between a city's day and night level (Las Vegas day 214 / 84, night 38 / 206; Rio 116 / 138 vs 0 / 0;
+# Driver 1's own cars 247 / 0). Driver 1 reads both; the Las Vegas night values draw the player's car near-black under its
+# wheel-page quads (the day level in the night slot renders right). CHI_POLISH_CARHDR=day: a night conversion takes these
+# two bytes from the same model of the city's DAY level (night = day).
+def _day_header_bytes():
+    if os.environ.get("CHI_POLISH_CARHDR") != "day" or os.environ.get("CHI_D2_LEV", "").lower() != "night":
+        return None
+    import inputs
+    from levfile import Lev
+    cm = Lev.parse(inputs.read(__import__("cityprofile").P.lev_day)).loadtime.get(28).data
+    ents = _entries(cm)
+    return {(m, k): _model_bytes(cm, ents[m][k])[6:8] for m in range(13) for k in range(3) if ents[m][k] != -1}
+
+
 def lump28(d2_cm: bytes) -> bytes:
     """Driver 1 lump 28 with the mapped Driver 2 car models (clean, damage, low)."""
     ents = _entries(d2_cm)
+    dayhdr = _day_header_bytes()
     m = slot_map()
     body = bytearray()
     table = []
@@ -373,6 +389,9 @@ def lump28(d2_cm: bytes) -> bytes:
                 data = f[k]
             elif k == 2:                               # the low model: the same body shift (cog)
                 data = shift_model(data, cog_shift(d2))
+            src = _model_bytes(d2_cm, off)
+            if dayhdr and (d2, k) in dayhdr and bytes(data[6:8]) == src[6:8]:   # C147 (a): copied D2 bytes -> the day's
+                data = bytes(data[:6]) + dayhdr[(d2, k)] + bytes(data[8:])
             row.append(len(body))
             body += struct.pack("<i", len(data)) + data
             while len(body) % 4:

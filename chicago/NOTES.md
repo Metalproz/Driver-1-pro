@@ -4082,3 +4082,67 @@ shot, spu_*, audio_wav, fntrace / wtrace), the dev-mode watchdog dumps.
 - Runtime fact: a copy's text-guard reference is game.toml exe (project root = first ancestor with .git / .gitignore /
   CMakeLists.txt: build-dev and devtest copies use the shared disc/SLUS_008.42); code runs from the disc image + the package's
   patch list, so a newer shared SLUS does not change an older build's behaviour (checked on an exact build-dev copy).
+
+## C147 (a) Las Vegas night player car near-black: the night LEVEL, not the engine (Infrastructure 30.10.)
+- Measured (runner shots, car body crop): Vegas day (155, 117, 98), Vegas night (10, 9, 1) = 0.06 of day; Rio night 0.25
+  (= the night car colour 0x242323). Forcing the night car colour to 0x808080 brightens Rio's car to day level but leaves
+  Vegas' car at (9, 9, 1): the colour word is not the cause. Car CLUTs (0x80087030 / car CLUT table 0x800BE9FC), the baked
+  polygon CLUTs of the six resident models (STRUCTS 0x800A1078, PBUF), the car pages' VRAM (page 5 identical, page 6 only
+  BOOTC1 + CLUT 19 / 27 differ) and the player's palette path are the same day / night.
+- **Decisive:** the Las Vegas night slot packaged with the DAY level (CHI_VEGAS_NIGHT = vegas7_day) renders the player's
+  car correctly at night: (44, 34, 23) = 0.28 of day. So the cause is in var_polish_vegas7_night.lev's data.
+- Lump-level diff vegas7 day vs night: lump 28 (car models) 179 bytes differ in every model (byte values 0 <-> 1 at the
+  same offsets, a page select / texture reference), PALLET (25) 112 bytes, TEXTURENAMES / TEXINFO +2 textures (area pages
+  12 / 13), INMEM 1 / 20. The primitive buffer at night shows 24 black (colour 0) + 8 night-coloured textured quads from the
+  wheel page (tpage 0x28 = page 7) over the player's car, which day / Rio do not have.
+- Owner: Polish (converter, polish_cars night conversion for Las Vegas). Test: runner shot of Vegas night with choice 0
+  (car crop brightness ~0.28 of day), or carpal-style probe (scratch, Infrastructure).
+
+## C147 (b) palette cycling + (c) per-time civilians (Infrastructure 30.10., build-wip; package side in build_package)
+- **(b) ColourCycle (REDRIVER2 objanim.c):** plugin colour_cycle_vblank: per new game frame (frame counter 0x800970D8;
+  paused = no frame), odd frames skipped, nothing while an area loads (phase back to 0); phase 0 reads each cycling
+  texture's 16-entry CLUT row (CLUT word 0x80087030[page * 32 + tex], page loaded = in tpageslots 0x800BE4F8), later even
+  frames rotate start..stop down one (twice: range 1 / 2) when (cycle_timer & speed) == 0 and write the row into the
+  runtime VRAM (vram_put: VRAM + dirty rows + renderer mirror, no GP0 traffic). A CLUT row shared with another loaded
+  texture is left alone (logged). Table: package colcycle_<day|night|xd_day|xd_night>.bin, built by build_package from each
+  level with polish_cycle.entries (byte-identical to Polish's .cyc.bin sidecars). CHI_C147_CYCLE=0: off (package + plugin).
+  Runner c147_cycle (Vegas night, Fremont): 6 rows rotate (DTSYN01 / 02, SYNSLOT, CYCLE-01 / 03 / 04), colours kept.
+  Host-only (M8: guest table + StoreImage / LoadImage of the rows, as Driver 2 does).
+- **(c) per-time civilians:** build_package writes dmg_civ_night.bin / car_wheels_night.bin / dmg_levels_night.bin when the
+  night level's civilian data differ from the day level's, and car_sfx_night_map.bin (28 B) when CHI_POLISH_D2TRAFFIC=1 gives
+  Driver 2's night set (cityprofile.C146_TRAFFIC; the night civilians' banks join car_sfx.bin). The old refusal of
+  different civilian tables is gone. Plugin civ_time_select (every vblank) copies the running time's set into the active
+  arrays and switches the sound map (+ sx_civ_banks) before the bank-0 upload. Untested until Polish builds a Las Vegas
+  night level with the night set (CHI_POLISH_D2TRAFFIC=1).
+- **C147 (a) cause (Polish 30.10.):** the only lump-28 difference of the player car (model 1) between vegas7 day and night
+  is header +6 / +7 (tri_verts / zBias), copied from Driver 2's car models: Las Vegas day 214 / 84, night 38 / 206 (the
+  other 0 <-> 1 bytes are polygon flags of models 4 / 9-11 in Driver 2's own night models). Driver 1's own cars carry
+  247 / 0; Chicago 3 / 0 and Havana 0 / 0 both times; Rio day 116 / 138, night 0 / 0 (renders right both times). Fix
+  CHI_POLISH_CARHDR=day (polish_cars.lump28): a night conversion takes these two bytes from the same model of the city's
+  day level (only where they were copied from Driver 2; fitted models keep their own). Levels vegas8_night / _xd_night
+  (+ CHI_POLISH_D2TRAFFIC=1: D2's night civilians 1 / 2 / 4, C147 (c)); day stays vegas7.
+- **C147 (d) Chicago night's starting special:** MISSIONS.BLK 51 residentModels[4] = 11, but spool.c CheckSpecialSpool
+  swaps the special to SpecialByRegion[0][area] as soon as an area is loaded and no car uses the special, and Chicago's
+  table never selects model 11 (values 1 / 2 / 3 / 5 -> 8 / 9 / 10 / 12): model 11 is at most a start-up transient. Our
+  per-area swap shows the region's special as D2 does -> no change (no chi9).
+
+## C129 phase 2 (Infrastructure 30.10., build-wip; in-game test pending)
+- **mipsel == host verified:** route.h = the one route driver (kinematic follow) used by host_main.cpp and mips_main.cpp;
+  build.sh links the mipsel harness (crt0.s, link.ld at 0x80010000) and runs it in mipsrun.c (a MIPS I interpreter: branch
+  delay slots, no load-delay model since GCC schedules for R3000): out/vegas_mips_paths.txt == out/vegas_ref_paths.txt byte
+  for byte (10 routes, 2400 frames each, 810 records, 45.5 M instructions -> ~4.5k R3000 instructions per car-frame, ~20 cars
+  ~ 8 % of a 30 fps frame on the PS1: M8 budget figure). `sh build.sh` reruns it (fails on any difference).
+- **Plugin:** chicago/c129/c129_plugin.cpp (core in namespace c129, CMake CODEGEN_SETUP_SOURCES) + driver_chicago.c
+  'C129 phase 2': package c129_roads.bin per D2 city ("C129", worldscale offset x / z, then the D2RD blob read from the D2
+  disc LEV). Entry hook FUN_8004C15C (right after GlobalTimeStep = post-physics, once per game frame). Each D1 spawn (record
+  state 2, resident model 2-5) -> nearest AI lane point along its heading within 3000 D2 units (find_lane over straights /
+  curves, GetNodePos) -> InitNodeList, record state 10 (handler entry 10 = empty; exe c129_patches: FUN_80013D88 returns for
+  states >= 9). Per frame: speed toward the road's limit (+2 / -4 per frame), c129_step (CivSteerAngle, CivFindStation,
+  CivFindPointOnPath at station + speed, heading from 256 ahead) -> car x / z (+ <<4 copies), velocity (d << 12), yaw via the
+  quaternion (q' = qy(delta) * q, matrix rebuilt like LongQuaternion2Matrix), heading +0xF8; y / pitch / roll from physics.
+  Knocked (physics moved it > 600 off the commanded point) or confused: back to Driver 1 as parked (state 1). Driver 1 still
+  despawns far cars (state 0 -> detached). CHI_C129=1 enables (default off).
+- **Checks ready:** runner c129_trace (Vegas beside boulevard 0xC9; trace of state-10 cars at ~10 Hz -> c129/lanecheck.py with
+  the package's road blob: <= 256 off the lane centre, heading within 64/4096 on >= 97 % (D2's own path: 2.2 % exceed),
+  no axis heading on diagonals / curves, speed <= limit; every driven car moves; Miami: no state 10).
+- Open (phase 3/4): D2 PingIn spawns, lights / yield (CivAccelTrafficRules), car-ahead braking, lane changes, parking.

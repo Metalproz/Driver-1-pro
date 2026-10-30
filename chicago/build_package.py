@@ -115,12 +115,13 @@ def car_sfx_v2() -> bytes:
         d2 = sm.get(d1 - 1)
         if d2 is not None and d1 < 5:
             civ[d1] = D2_CHICAGO_BANK.get(d2, 0)
+    nmap = night_civ_map(civ)
     player = [D2_CHICAGO_BANK.get(sm.get(5 + c), 0) if sm.get(5 + c) is not None else 0 for c in range(4)]
     spc = [0] * 16
     for m in polish_specials.SPECIALS:
         spc[m] = D2_CHICAGO_BANK.get(m, 0)
     banks = []
-    for b in [civ[k] for k in range(8)] + player + spc:
+    for b in [civ[k] for k in range(8)] + player + spc + (nmap or []):
         if b and b not in banks:
             banks.append(b)
     hdr, data = [], b""
@@ -147,7 +148,28 @@ def car_sfx_v2() -> bytes:
         hdr.append(struct.pack("<5i", sb, 3, len(smp), loop, rate))
         data += smp + bytes((-len(smp)) % 16)
     mp = bytes(civ) + bytes(player) + bytes(spc)
+    global CAR_SFX_NIGHT_MAP
+    CAR_SFX_NIGHT_MAP = (bytes(nmap) + bytes(player) + bytes(spc)) if nmap else None
     return struct.pack("<Ii", 0x32585343, len(hdr)) + b"".join(hdr) + mp + data
+
+
+CAR_SFX_NIGHT_MAP = None
+
+
+def night_civ_map(civ):
+    """C147 (3): Driver 2's night Take a Drive civilians where they differ from the day's (CHI_POLISH_D2TRAFFIC=1,
+    cityprofile.C146_TRAFFIC; Las Vegas night {1, 2, 4}): the night bank map of D1 resident models 0..7, else None."""
+    if os.environ.get("CHI_POLISH_D2TRAFFIC") != "1":
+        return None
+    cp_ = __import__("cityprofile")
+    tr = cp_.C146_TRAFFIC.get(cp_.P.name, {})
+    if not tr or tr.get("night") == tr.get("day"):
+        return None
+    out = list(civ)
+    for slot, d2 in tr["night"].items():          # AI slot (lump slot) s = D1 resident model s + 1
+        if 1 <= slot + 1 < 5:
+            out[slot + 1] = D2_CHICAGO_BANK.get(d2, 0)
+    return out if out != civ else None
 
 
 def car_sfx() -> bytes:
@@ -350,6 +372,39 @@ def start_patches():
     return out
 
 
+def night_differs(on, args, ext, asset):
+    """C147 (3): <night level><ext> as a *_night asset when it differs from the day level's (per-time civilians)."""
+    d_, n_ = (args.chicago + ext) if args.chicago else None, (args.night + ext) if args.night else None
+    if on and d_ and n_ and os.path.exists(d_) and os.path.exists(n_) and open(d_, "rb").read() != open(n_, "rb").read():
+        shutil.copyfile(n_, asset)
+        print("d2 civilians: night %s differs -> %s" % (ext, asset))
+    elif os.path.exists(asset):
+        os.remove(asset)
+
+
+def c129_roads(adir):
+    """C129: the city's Driver 2 road lumps (STRAIGHTS2 / CURVES2 / JUNCTIONS2_NEW as stored, c129/export_roads.py layout)
+    for the plugin's civ-AI core: "C129", D1 offset x / z (worldscale: D1 = round(D2 x 1.32) + offset), "D2RD", counts,
+    records. Read from the player's D2 disc LEV (inputs). CHI_C129_ROADS=0: none."""
+    asset = os.path.join(adir, "c129_roads.bin")
+    if os.environ.get("CHI_C129_ROADS", "1") == "0":
+        if os.path.exists(asset):
+            os.remove(asset)
+        return
+    import cityprofile as cp_, worldscale as ws
+    from levfile import Lev
+    lev = Lev.parse(open(inputs.path(cp_.P.lev_day), "rb").read())
+    L = {l.type: l.data for sec in (lev.loadtime, lev.inmem) for l in sec.lumps}
+    parts = []
+    for t, size in ((40, 28), (41, 28), (43, 12)):
+        n = struct.unpack_from("<i", L[t], 0)[0]
+        parts.append((n, L[t][4: 4 + n * size]))
+    blob = b"C129" + struct.pack("<2i", ws.OFFSET_X, ws.OFFSET_Z) + b"D2RD" + struct.pack("<3i", *(n for n, _ in parts))
+    blob += b"".join(d for _, d in parts)
+    open(asset, "wb").write(blob)
+    print("c129: %s roads %d / %d / %d -> %s (%d B)" % (cp_.P.name, parts[0][0], parts[1][0], parts[2][0], asset, len(blob)))
+
+
 def city_assets(day, night, adir, xd_src=None):
     """M3: the per-city car / specials / damage / cosmetics assets of one Driver 2 city into adir (assets/ for Chicago,
     assets/havana/ for Havana). Returns (cars, d2ply): the car-set CITY word (day | night << 8 | 0x10000) and whether the
@@ -380,12 +435,18 @@ def city_assets(day, night, adir, xd_src=None):
                 d2civ[tag] = blob[0:900] + blob[2100:3360]
             else:
                 raise SystemExit("%s: unexpected damage blob size %d" % (dmg[0], len(blob)))
+    dmgn_asset = os.path.join(adir, "dmg_civ_night.bin")   # C147 (3): the night civilians' table when it differs
     if d2civ:
-        if len(set(d2civ.values())) > 1:
-            raise SystemExit("day and night levels carry different Driver 2 civ damage tables")
-        open(dmg_asset, "wb").write(next(iter(d2civ.values())))
-    elif os.path.exists(dmg_asset):
-        os.remove(dmg_asset)
+        open(dmg_asset, "wb").write(d2civ.get("day", next(iter(d2civ.values()))))
+        if "day" in d2civ and "night" in d2civ and d2civ["day"] != d2civ["night"]:
+            open(dmgn_asset, "wb").write(d2civ["night"])
+            print("d2 civilians: night set differs -> %s" % dmgn_asset)
+        elif os.path.exists(dmgn_asset):
+            os.remove(dmgn_asset)
+    else:
+        for a_ in (dmg_asset, dmgn_asset):
+            if os.path.exists(a_):
+                os.remove(a_)
     if d2ply:
         if len(set(d2ply.values())) > 1 or len(d2ply) != len(d2civ):
             raise SystemExit("day and night levels carry different Driver 2 player cars (build both with CHI_POLISH_D2CARS=1)")
@@ -405,9 +466,25 @@ def city_assets(day, night, adir, xd_src=None):
         shutil.copyfile(lvl_src[0], lvl_asset)
     elif os.path.exists(lvl_asset):
         os.remove(lvl_asset)
+    night_differs(d2ply and lvl_src, args, ".lvl.bin", os.path.join(adir, "dmg_levels_night.bin"))
     for tag_, x_ in xd_src.items():                 # C101: the xd levels' specials (area placement differs)
         if d2ply and os.path.exists(x_ + ".spc.bin"):
             shutil.copyfile(x_ + ".spc.bin", os.path.join(adir, "specials_xd_%s.bin" % tag_))
+    # C147 (2): Driver 2's palette-cycling neon (Polish .cyc.bin "CYC1": texture page / index per level variant)
+    for tag_, lev_ in (("day", day), ("night", night), ("xd_day", xd_src.get("day")), ("xd_night", xd_src.get("night"))):
+        cyc_asset = os.path.join(adir, "colcycle_%s.bin" % tag_)
+        if os.path.exists(cyc_asset):
+            os.remove(cyc_asset)
+        if lev_ and os.path.exists(lev_) and os.environ.get("CHI_C147_CYCLE", "1") != "0":
+            import polish_cycle                       # Polish's table (REDRIVER2 objanim.c) on this level's TEXINFO
+            ents = polish_cycle.entries(open(lev_, "rb").read(), __import__("cityprofile").P.name)
+            if ents:
+                blob = struct.pack("<4sI", b"CYC1", len(ents))
+                for name_, p_, k_, par_ in ents:
+                    blob += name_.encode("latin-1")[:12].ljust(12, b"\0") + struct.pack("<8h", p_, k_, *par_)
+                open(cyc_asset, "wb").write(blob)
+    if d2ply:
+        c129_roads(adir)                            # C129: D2 road lumps for the plugin's traffic core
     for tag_, lev_ in (("day", args.chicago), ("night", args.night)):   # C42 r3 (c): regional specials per level
         spc_asset = os.path.join(adir, "specials_%s.bin" % tag_)   # (their area-page placement differs)
         if d2ply and lev_ and os.path.exists(lev_ + ".spc.bin"):
@@ -440,12 +517,19 @@ def city_assets(day, night, adir, xd_src=None):
         print("car sounds: Driver 2 banks %s -> %s" % (CAR_SFX_BANKS, sfx_asset))
     elif os.path.exists(sfx_asset):
         os.remove(sfx_asset)
+    nmap_asset = os.path.join(adir, "car_sfx_night_map.bin")   # C147 (3): night civilians' bank map (28 B)
+    if d2ply and CAR_SFX_V2 and CAR_SFX_NIGHT_MAP and os.path.exists(sfx_asset):
+        open(nmap_asset, "wb").write(CAR_SFX_NIGHT_MAP)
+        print("car sounds: night civilian bank map %s" % list(CAR_SFX_NIGHT_MAP[:8]))
+    elif os.path.exists(nmap_asset):
+        os.remove(nmap_asset)
     whl_asset = os.path.join(adir, "car_wheels.bin")   # C42 r3: wheel size per car (convert .whl.bin)
     whl_src = [q + ".whl.bin" for q in (args.chicago, args.night) if q and os.path.exists(q + ".whl.bin")]
     if d2ply and whl_src:
         shutil.copyfile(whl_src[0], whl_asset)
     elif os.path.exists(whl_asset):
         os.remove(whl_asset)
+    night_differs(d2ply and whl_src, args, ".whl.bin", os.path.join(adir, "car_wheels_night.bin"))
     cday = 4 if "day" in d2civ else car_set_city(args.chicago)
     cnight = 4 if "night" in d2civ else (car_set_city(args.night) if args.night else 3)
     cars = cday | cnight << 8 | 0x10000

@@ -4343,6 +4343,16 @@ static void c129_post_physics_entry(struct CPUState* cpu, uint32_t address) {
                         (int)lround(hypot((double)(s_c129_pos[i][0] - x), (double)(s_c129_pos[i][1] - z))));
             continue;
         }
+        {   /* knocked (the player / another car hit it, physics moved it far off the commanded spot): Driver 2 stops a
+             * confused civilian; here the car goes back to Driver 1's physics as a parked car (state 1) */
+            int32_t px = (int32_t)psx_mod_read_word(car + 0x18u), pz = (int32_t)psx_mod_read_word(car + 0x20u);
+            int32_t ex = s_c129_pos[i][0], ez = s_c129_pos[i][1];
+            if ((int64_t)(px - ex) * (px - ex) + (int64_t)(pz - ez) * (pz - ez) > (int64_t)600 * 600) {
+                c129_detach((int)i); s_c129_on[i] = 0; s_c129_lost++;
+                psx_mod_write_byte(rec + 1u, 1u);
+                continue;
+            }
+        }
         int lim = c129_speed_limit((int)i);
         if (s_c129_spd[i] < lim) s_c129_spd[i] += 2;
         if (s_c129_spd[i] > lim) s_c129_spd[i] -= 4;

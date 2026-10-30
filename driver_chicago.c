@@ -887,6 +887,8 @@ static uint8_t s_cyc[4][8 + 28 * 24]; static uint32_t s_cyc_n[4];
 static uint32_t s_t_dmg_civ[2][900], s_t_dmg_civ_n[2]; static uint8_t s_t_dmg_lvl[2][2304]; static uint32_t s_t_dmg_lvl_n[2];
 static int16_t s_t_car_whl[2][9]; static uint32_t s_t_car_whl_n[2]; static uint8_t s_sx_map_night[28]; static int s_sx_map_night_ok, s_civ_t = -1;   /* C147 (2): CYC1 per variant (day, night, xd day, xd night) */
 static uint32_t s_chi_map[6];
+static uint32_t s_map_cal[4];
+static int16_t s_cbx[2][16][7]; static int s_cbx_n[2];   /* C150: car_cbx(_night).bin rows (Polish CBX1) */                       /* C154: MSZ, MBZ, MSX, MBX (mapcal.bin; 0 = Driver 1's formula) */
 static uint32_t s_chi_entry[8], s_la_entry[8], s_night_entry[8], s_xd_entry[2][8];
 static int s_have_xd, s_lvl_xd;   /* C101: extra-draw level pair in the package / the level table points at it */
 /* C63 LA by Day (17.10.): the LA row gets Miami's confirm (Day/Night screen) when the package carries an LA day
@@ -894,7 +896,9 @@ static int s_have_xd, s_lvl_xd;   /* C101: extra-draw level pair in the package 
  * LA's Take a Ride (0x7C) with the night flag off, the day look (LOOK_CITY 0x7F), a day sky and song 2 */
 static uint32_t s_laday_entry[8];
 static int s_have_laday, s_la_day, s_have_laday_sky;
-static int32_t s_la_start[2], s_chi_start[2];
+static int32_t s_la_start[2], s_chi_start[2], s_chi_start_n[2];   /* C156: day / night Take a Ride start */
+#define START_HEADING       0x800C7030u     /* C156: the parsed script heading (case 0x34), copied to the car at level start */
+static int s_have_rot;                                     /* C156: the sidecar carries the start heading (word 54) */
 
 /* Levels that run in LA's city index 3 through LA's Take a Ride (user, 2026-10-13: two-page
  * city menu): the plugin points level table entry 3 at the chosen level and moves the start.
@@ -923,11 +927,11 @@ static int city_assets_load(int city) {
     s_assets_city = city;
     if (city < 0 || city >= D2C_N) return 0;
     FILE* f = fopen(apath(s_d2c[city].slot), "rb");
-    uint32_t w[55];
+    uint32_t w[57];
     if (!f) { fprintf(stderr, "driver.chicago: %s missing\n", apath(s_d2c[city].slot)); s_assets_city = old; return 0; }
-    size_t n = fread(w, 4, 55, f);
+    size_t n = fread(w, 4, 57, f);
     fclose(f);
-    if (n != 12 && n != 20 && n != 27 && n != 28 && n != 29 && n != 37 && n != 53 && n != 54 && n != 55) { fprintf(stderr, "driver.chicago: slot sidecar short (%u words)\n", (unsigned)n); s_assets_city = old; return 0; }
+    if (n != 12 && n != 20 && n != 27 && n != 28 && n != 29 && n != 37 && n != 53 && n != 54 && n != 55 && n != 57) { fprintf(stderr, "driver.chicago: slot sidecar short (%u words)\n", (unsigned)n); s_assets_city = old; return 0; }
     for (int t = 0; t < 4; t++) { free(s_spc[t]); s_spc[t] = NULL; s_spc_n[t] = 0; }
     free(s_sfx); s_sfx = NULL; s_sfx_n = 0;
     sx_reset();                                      /* C121: the car-sound parse belongs to the old set */
@@ -937,13 +941,32 @@ static int city_assets_load(int city) {
     s_song_base = s_d2c[city].song_base;
     s_sea_y = n >= 54 ? (int32_t)w[53] : -1084;
     s_start_rot = n >= 55 ? (int32_t)w[54] : 0;     /* the start heading (0 = LA's script heading) */
+    s_have_rot = n >= 55;
     for (int i = 0; i < 8; i++) s_chi_entry[i] = w[i];
     s_la_start[0] = (int32_t)w[8]; s_la_start[1] = (int32_t)w[9];
     s_chi_start[0] = (int32_t)w[10]; s_chi_start[1] = (int32_t)w[11];
+    s_chi_start_n[0] = n >= 57 ? (int32_t)w[55] : s_chi_start[0];   /* C156: D2's night start (Las Vegas / Rio differ) */
+    s_chi_start_n[1] = n >= 57 ? (int32_t)w[56] : s_chi_start[1];
     s_have_night = n >= 20 && w[12] != 0;           /* + night Chicago's 8 entry words */
     for (int i = 0; s_have_night && i < 8; i++) s_night_entry[i] = w[12 + i];
     s_have_map = n >= 27 && w[20] != 0;             /* + Driver 2's minimap frame (C12) */
     for (int i = 0; s_have_map && i < 6; i++) s_chi_map[i] = w[20 + i];
+    {   /* C154: the set's minimap calibration (minimap_cal.py; exe c154_patches read MSZ..MBX), none = Driver 1's formula */
+        FILE* g = fopen(apath("mapcal.bin"), "rb");
+        memset(s_map_cal, 0, sizeof s_map_cal);
+        if (g) { if (fread(s_map_cal, 4, 4, g) != 4u) memset(s_map_cal, 0, sizeof s_map_cal); fclose(g); }
+    }
+    for (int t = 0; t < 2; t++) {   /* C150: per-model car-car boxes (day; night when its civilians differ) */
+        FILE* g = fopen(apath(t ? "car_cbx_night.bin" : "car_cbx.bin"), "rb");
+        uint32_t hdr[3] = { 0, 0, 0 };
+        s_cbx_n[t] = 0;
+        if (g) {
+            if (fread(hdr, 4, 3, g) == 3u && hdr[0] == 0x31584243u && hdr[1] == 1u && hdr[2] <= 16u)
+                s_cbx_n[t] = (int)fread(s_cbx[t], 14, hdr[2], g);
+            fclose(g);
+        }
+    }
+    if (!s_cbx_n[1] && s_cbx_n[0]) { memcpy(s_cbx[1], s_cbx[0], sizeof s_cbx[0]); s_cbx_n[1] = s_cbx_n[0]; }
     s_have_sky = n >= 27 && (w[26] & 1u);           /* + SKY.BIN with Chicago's skies 13-15 (C10) */
     s_have_music = n >= 27 && (w[26] & 2u);         /* + MUSIC.BIN with Chicago's songs 8 / 9 (milestone 2) */
     s_have_laday_sky = n >= 27 && (w[26] & 4u);     /* + Design's LA day sky as SKY.BIN 16 (C63) */
@@ -1720,16 +1743,25 @@ static void chicago_slot_vblank(void) {
         return;
     if (extra_mission(s_virtual))                          /* their own missions carry their starts */
         return;
-    int32_t sx = d2_virtual(s_virtual) ? s_chi_start[0] : s_level_start[s_virtual][0];
-    int32_t sz = d2_virtual(s_virtual) ? s_chi_start[1] : s_level_start[s_virtual][1];
+    const int32_t* cs = s_chi_night ? s_chi_start_n : s_chi_start;     /* C156: night start where D2's differs */
+    int32_t sx = d2_virtual(s_virtual) ? cs[0] : s_level_start[s_virtual][0];
+    int32_t sz = d2_virtual(s_virtual) ? cs[1] : s_level_start[s_virtual][1];
+    /* C156 (Analyst): LA's script follows the start with '0x34 5' (heading 5; case 0x34 stores it in 0x800C7030, which
+     * 0x800148C4 copies to the car at level start): a D2 city with its own heading (sidecar word 54) gets D2's there, so
+     * Driver 1's own start code faces the car (PS1-native: the heading in the script data) */
+    int rot_on = d2_virtual(s_virtual) && s_have_rot;
+    /* C156: a start already moved to the OTHER time of day's point (the day / night choice can settle after the first
+     * rewrite: Las Vegas / Rio night kept the day point) is moved again */
+#define START_STALE(x, z) (((x) == s_la_start[0] && (z) == s_la_start[1]) || (d2_virtual(s_virtual) && ((x) != sx || (z) != sz) && (((x) == s_chi_start[0] && (z) == s_chi_start[1]) || ((x) == s_chi_start_n[0] && (z) == s_chi_start_n[1]))))
     /* the mission parse copies the start into (x, y, z) vectors at once; the car is placed
      * from them only at level start: rewrite x / z there (checked every vblank) */
     static const uint32_t copies[] = { 0x800C71A8u, 0x801FD790u };
     for (unsigned i = 0; i < sizeof copies / sizeof copies[0]; i++)
-        if ((int32_t)psx_mod_read_word(copies[i]) == s_la_start[0]
-            && (int32_t)psx_mod_read_word(copies[i] + 8u) == s_la_start[1]) {
+        if (START_STALE((int32_t)psx_mod_read_word(copies[i]), (int32_t)psx_mod_read_word(copies[i] + 8u))) {
             psx_mod_write_word(copies[i], (uint32_t)sx);
             psx_mod_write_word(copies[i] + 8u, (uint32_t)sz);
+            if (rot_on && psx_mod_read_word(START_HEADING) == 5u)
+                psx_mod_write_word(START_HEADING, (uint32_t)(s_start_rot & 4095));
             /* C50 (14.10.): on Play Again the script is parsed again at once, and y is taken from the
              * ground at LA's start in the loaded map; outside a small map (Newtown, Interview, Training)
              * that is garbage (car at y 4524, game stuck). Keep the y of the level's first load. */
@@ -1751,12 +1783,15 @@ static void chicago_slot_vblank(void) {
     if (++s_start_done % 30 != 0)
         return;
     for (uint32_t a = MISSION_LO; a < MISSION_HI; a += 4u)
-        if (psx_mod_read_word(a) == 0x13u && (int32_t)psx_mod_read_word(a + 4u) == s_la_start[0]
-            && (int32_t)psx_mod_read_word(a + 8u) == s_la_start[1]) {
+        if (psx_mod_read_word(a) == 0x13u && (START_STALE((int32_t)psx_mod_read_word(a + 4u), (int32_t)psx_mod_read_word(a + 8u)))) {
             psx_mod_write_word(a + 4u, (uint32_t)sx);
             psx_mod_write_word(a + 8u, (uint32_t)sz);
-            fprintf(stdout, "driver.chicago: Take a Ride start moved (level %d) at 0x%08X\n", s_virtual, (unsigned)a);
+            if (rot_on && psx_mod_read_word(a + 12u) == 0x34u && psx_mod_read_word(a + 16u) == 5u)
+                psx_mod_write_word(a + 16u, (uint32_t)(s_start_rot & 4095));
+            fprintf(stdout, "driver.chicago: Take a Ride start moved (level %d) at 0x%08X, heading %d\n", s_virtual, (unsigned)a,
+                    rot_on ? (int)(s_start_rot & 4095) : 5);
         }
+#undef START_STALE
 }
 
 /* Traffic light glows (2026-10-13): LA's city code (CITY 3, shared with Chicago) draws them at
@@ -1838,6 +1873,7 @@ static void switch_words(const uint32_t (*t)[3], unsigned n, int alt) {
  * offset, width, height, toptile | fill << 8, units per pixel) gets Driver 2's map frame in the
  * CITY 3 entry while Chicago is chosen (the level init 0x800541E8 reads it), LA's otherwise. */
 #define MAP_ENTRY3          (0x8008B080u + 3u * 24u)
+#define MAP_CAL             0x80093760u     /* C154: MSZ, MBZ, MSX, MBX (zero block) */
 static void minimap_vblank(int chi) {
     /* LA's own entry, as in the exe (C62 16.10.: it used to be copied from RAM on the first vblank,
      * which during boot ran before the exe was loaded and saved garbage: LA's minimap all red) */
@@ -1849,6 +1885,33 @@ static void minimap_vblank(int chi) {
     const uint32_t* want = chi ? s_chi_map : la;
     if (memcmp(cur, want, sizeof cur))
         for (int i = 0; i < 6; i++) psx_mod_write_word(MAP_ENTRY3 + 4u * (uint32_t)i, want[i]);
+    /* C154 (exe c154_patches): the D2 city's per-axis minimap calibration, written with the frame (same vblank, so the level
+     * init 0x800541C8 sees both); zeros = Driver 1's col / row formula (LA, Driver 1 cities, packages without mapcal.bin) */
+    for (int i = 0; i < 4; i++) {
+        uint32_t c = chi ? s_map_cal[i] : 0u;
+        if (psx_mod_read_word(MAP_CAL + 4u * (uint32_t)i) != c) psx_mod_write_word(MAP_CAL + 4u * (uint32_t)i, c);
+    }
+}
+/* C150 (exe c150_patches, CBOX): CBXT 0x80093770 = 6 x {half x, half z, centre z, 0} int16: entry 0 = the player's body
+ * offset (its box stays PBX / PBZ), 1-4 = models 1-4 (cop, civilians) from the city's car_cbx rows (kind 0 = AI slot + 1,
+ * kind 1 = player choice); zeros = Driver 1's boxes (LA, Driver 1 cities, packages without the rows). */
+#define CBXT 0x80093770u
+static void cbx_vblank(int chi) {
+    int16_t want[24];
+    memset(want, 0, sizeof want);
+    int t = s_chi_night ? 1 : 0;
+    if (chi && d2_city() >= 0 && s_cbx_n[t]) {
+        uint32_t c = psx_mod_read_word(0x8009683Cu) & 3u;
+        for (int r = 0; r < s_cbx_n[t]; r++) {
+            const int16_t* q = s_cbx[t][r];
+            if (q[0] == 1 && q[1] == (int16_t)c) want[2] = q[6];
+            if (q[0] == 0 && q[1] >= 1 && q[1] <= 4) { want[4 * q[1]] = q[3]; want[4 * q[1] + 1] = q[4]; want[4 * q[1] + 2] = q[6]; }
+        }
+    }
+    for (int i = 0; i < 12; i++) {
+        uint32_t v = (uint16_t)want[2 * i] | (uint32_t)(uint16_t)want[2 * i + 1] << 16;
+        if (psx_mod_read_word(CBXT + 4u * (uint32_t)i) != v) psx_mod_write_word(CBXT + 4u * (uint32_t)i, v);
+    }
 }
 /* Sky (C10, Polish): the level init sets the sky number gp+0xD7C from CITY (CITY 3: 2, rain 3,
  * at 0x8004EDE0 / 0x8004EDEC / 0x8004EE00, then reads SKY.BIN); the package's SKY.BIN carries
@@ -2021,7 +2084,9 @@ static void start_heading_vblank(void) {
     const uint32_t B = 0x8009B0A4u;
     int32_t x = (int32_t)psx_mod_read_word(B + 0x18u), y = (int32_t)psx_mod_read_word(B + 0x1Cu), z = (int32_t)psx_mod_read_word(B + 0x20u);
     if (x == 0 && z == 0) return;
-    if (labs((long)(x - s_chi_start[0])) > 400 || labs((long)(z - s_chi_start[1])) > 400) { done = 1; return; }
+    const int32_t* cs = s_chi_night ? s_chi_start_n : s_chi_start;
+    if (labs((long)(x - cs[0])) > 400 || labs((long)(z - cs[1])) > 400) { done = 1; return; }
+    if (fc >= 12u && (psx_mod_read_word(B + 0xF8u) & 4095u) == (uint32_t)(s_start_rot & 4095)) { done = 1; return; }   /* C156 */
     double ang = 2.0 * 3.14159265358979 * (double)s_start_rot / 4096.0;
     int16_t c = (int16_t)lround(4096.0 * cos(ang)), sn = (int16_t)lround(4096.0 * sin(ang));
     int16_t m[9] = { c, 0, sn, 0, 4096, 0, (int16_t)-sn, 0, c };
@@ -2192,6 +2257,14 @@ static void glow_offsets_vblank(void) {
         if (psx_mod_read_word(0x800988E4u) != want) psx_mod_write_word(0x800988E4u, want);
     }
     minimap_vblank(chi);
+    cbx_vblank(chi);
+    /* C149 (exe c149: the player's tyre-track wheel row = SKC 0x800937A4; zero block, cleared at boot, so no image value): the
+     * player's own cosmetics row 0 (C42M layout) while a Driver 2 city runs, else row 1 as Driver 1. Written only once the exe
+     * data is in RAM (a write during boot made the runtime's expected-byte guard reject the mod plan, 22:28 build-wip). */
+    if (psx_mod_read_word(MAP_ENTRY3 + 8u) != 0u) {
+        uint32_t want = (chi && d2_city() >= 0) ? 0x800A0E20u : 0x800A0E84u;
+        if (psx_mod_read_word(0x800937A4u) != want) psx_mod_write_word(0x800937A4u, want);
+    }
     {   /* C12 zoom (16.10.): MAP_CLUT_EXTRA (0x800978A4 = gp+0x1134, exe_patches MAP_CLUT) moves the map CLUT read
          * behind a Driver 2 map's larger tile table (polish_map CLUT_AT = 2 x tiles + 8, word aligned, when the
          * map has more than D1's 160 tile slots); 0 = map + 0x148 as in every D1 city */
@@ -2942,12 +3015,27 @@ static void sx_put(uint8_t* spu, int i, uint32_t dst, uint32_t slot) {
     psx_mod_write_word(e + 12u, (uint32_t)s_sx[i].rate);
 }
 /* end of the samples of SPU bank b (table at SFX_TAB + b * 0x200), 0 when empty */
+/* C155 (a): bytes the last LoadSoundBank (0x8004E214, entry hook) uploaded per bank: a bank with more than 32 samples (Havana
+ * night's song: 35) has samples past its 32-entry table, so the table scan alone ends too early and the player's engine
+ * landed on the song's last three instruments. Host-side (the car-sound placement is plugin logic, M8 list). */
+static uint32_t s_bank_len[8];
+static void soundbank_entry(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    uint32_t bank = cpu->gpr[6], size = cpu->gpr[5], count = psx_mod_read_word(cpu->gpr[4] | 0x80000000u);
+    if (bank >= 8u) return;
+    s_bank_len[bank] = (count <= 256u && size >= count * 16u + 4u) ? size - (count * 16u + 4u) : 0u;
+    if (count > 32u)
+        fprintf(stdout, "driver.chicago: C155 sound bank %u: %u samples, %u bytes (table holds 32)\n", (unsigned)bank,
+                (unsigned)count, (unsigned)s_bank_len[bank]);
+}
 static uint32_t sx_bank_end(uint32_t b) {
     uint32_t end = 0;
     for (uint32_t k = 0; k < 32u; k++) {
         uint32_t a = psx_mod_read_word(SFX_TAB + 0x200u * b + 16u * k), z = psx_mod_read_word(SFX_TAB + 0x200u * b + 16u * k + 4u);
         if (a && z && a < 0x80000u && a + z > end) end = a + z;
     }
+    uint32_t base = psx_mod_read_word(SFX_BANK_BASE + 4u * b);  /* C155 (a): the bank's real byte size */
+    if (b < 8u && s_bank_len[b] && end && base && base < 0x80000u && base + s_bank_len[b] > end) end = base + s_bank_len[b];
     return end;
 }
 /* C127 (user R65: a sound at the start of loading a D2 map after any map was played): while no game frame runs (menu /
@@ -4394,5 +4482,6 @@ PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8004C15Cu, c129_post_physics_entry);   /* C129 */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8003A698u, drawcar_entry);   /* C148 light sizes */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x80040BACu, beam_entry);      /* C148 light pool car */
+    psx_mod_register_function_entry_plugin("driver.model-table", 0x8004E214u, soundbank_entry);  /* C155 bank sizes */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8004EAC0u, rotpoint_entry);  /* C148 light pool scale */
 }

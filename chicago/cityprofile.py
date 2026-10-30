@@ -265,6 +265,25 @@ for _k, _p in list(PROFILES.items()):
         PROFILES[_k] = _dc.replace(_p, start_d2=(_f[0], _f[1]), start_rot=_f[2] if len(_f) > 2 else _p.start_rot)
         if _k == "VEGAS":
             PROFILES["LASVEGAS"] = PROFILES[_k]
+# C156 (Analyst 30.10., NOTES 'C156 start points'; user: "match Driver 2's starting point for every D2 map"): Driver 2's
+# Take a Drive start per city from MISSIONS.BLK 50-57 (day point, night point, playerStartRotation), D2 units. build_package
+# uses it for the Take a Ride start (sidecar words 10-11 day, 55-56 night, 54 heading) unless CHI_START / CHI_START_<CITY>
+# (tests) override it; start_d2 stays the converter's seed (polish_areas lays the areas out from it). CHI_C156=0 = old starts.
+C156_DRIVE = {
+    "CHICAGO": ((6216, -222456), (6216, -222456), 0),
+    "HAVANA": ((-238668, -235595), (-238668, -235595), 1025),
+    "VEGAS": ((143285, 621193), (142533, 621049), 2050),
+    "RIO": ((24453, -497793), (24441, -497800), 1025),
+}
+
+
+def drive_start(p):
+    """((day x, z), (night x, z), heading) of city profile p's Take a Ride start, Driver 2 units"""
+    if os.environ.get("CHI_START_" + p.name) or os.environ.get("CHI_C156") == "0" or p.name not in C156_DRIVE:
+        return tuple(p.start_d2), tuple(p.start_d2), p.start_rot
+    return C156_DRIVE[p.name]
+
+
 # C143 (Analyst 30.10., NOTES "C143 horn mapping"): Driver 2's Take a Drive banks: the cop (slot 3) shares the slot-2
 # civilian's bank (gamesnd.c MapCarIndexToBank: model < 3 ? model : model - 1), the special slot 4 and special / secret
 # player choices take SpecialVehicleKludge by ResidentModelsBodge (3 = special 1, 4 = special 2, 5 = secret car).

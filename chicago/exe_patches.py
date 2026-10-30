@@ -1851,7 +1851,7 @@ def c42m_patches(exe_path):
              "lw t2, 0x18(a1)", "lw at, 0x38(a1)", "mult t2, v0", "mflo t2", "sra t2, t2, 12",
              "addu at, at, t2", "sw at, 0x38(a1)"] if os.environ.get("CHI_R34_BOXOFF", "1") != "0" else []) + [
              "SETB:", "beq t3, zero, OUTB", "nop", "sw t3, 0x40(a1)", "sw t4, 0x44(a1)",
-             "OUTB:", "j 0x80067db4", "nop"]
+             "OUTB:", "j %#x" % (C150_CAVE if C150_ON else 0x80067db4), "nop"]   # C150: on to CBOX
     out += rewrite(exe_path, 0x80052684, asm(0x80052684, lines, 0x800527A4), "C42M: LoadCosmetics 6 rows")
     # 9. civilian spawn: model = SPAWN[r & 15]
     for pc, r, x, m in C42M_SPAWN_SITES:
@@ -2940,6 +2940,33 @@ def c122_patches(exe_path):
         "addiu at, t3, 32", "subu at, at, t5", "subu at, at, v1", "subu at, at, v0", "sw at, 0x1c(sp)",
         "j 0x80057c5c", "sll v0, v0, 1",
     ]
+    if os.environ.get("CHI_C153", "1") != "0":
+        # C153 (user, probe 'd2 cities 8': the map is cut off at the corners): the WHOLE Driver 2 map fits the 512 x 240
+        # screen. Tile step s = min(512 / tiles across, 240 / tiles down, 32) (integer; Chicago 11, Havana 21, Las Vegas
+        # 24, Rio 18) in t1 / t2 (D1's loop steps, 32 for 1:1), centred: fp = (512 - m s) / 2, l50 = w - (n - 1) s -
+        # (240 - n s) / 2 (row k spans y = w - l50 - k s .. + s). The player marker from 0x800563CC's col / row (the corner
+        # minimap's own position, C154 calibration included) + 48: X = fp + q s / 32, Y = w - l50 + s - u s / 32; marker
+        # words sp18 = X - l50, sp1C = Y - fp (D1 adds l50 / fp). No panning needed (MAPK still keeps the d-pad from
+        # closing the map). CHI_C153=0 = C122's 1:1 view with d-pad panning.
+        mapc = mapc[:mapc.index("D2:") + 1] + [
+            "jal 0x800563cc", "nop",
+            "lw t5, 0x5b4(gp)", "lw t6, 0x5b8(gp)", "lw t3, 0x38(sp)", "lw t4, 0x3c(sp)",
+            "addiu t5, t5, 48", "addiu t6, t6, 48",
+            "sra t7, t4, 5", "sra t8, t3, 5",
+            "addiu at, zero, 0x200", "div at, t7", "mflo t9",
+            "addiu at, zero, 0xf0", "nop", "div at, t8", "mflo at",
+            "slt v0, at, t9", "beq v0, zero, S1", "nop", "move t9, at",
+            "S1:", "slti v0, t9, 33", "bne v0, zero, S2", "nop", "addiu t9, zero, 32",
+            "S2:", "mult t7, t9", "mflo v0", "addiu v1, zero, 0x200", "subu v0, v1, v0", "sra v0, v0, 1",
+            "mult t8, t9", "mflo v1",
+            "addiu at, zero, 0xf0", "subu at, at, v1", "sra at, at, 1",
+            "subu t7, t3, v1", "addu t7, t7, t9", "subu t7, t7, at", "sw t7, 0x40(sp)",
+            "mult t6, t9", "mflo t8", "sra t8, t8, 5", "addu t8, t8, v0",
+            "mult t5, t9", "mflo at", "sra at, at, 5",
+            "subu v1, t3, t7", "addu v1, v1, t9", "subu v1, v1, at",
+            "subu t8, t8, t7", "sw t8, 0x18(sp)", "subu v1, v1, v0", "sw v1, 0x1c(sp)",
+            "move t1, t9", "move t2, t9",
+            "j 0x80057c5c", "sll v0, v0, 1"]
     mapw = ["lw at, %d(gp)" % C122_MAPD2_GP, "nop", "bne at, zero, TEST", "nop",
             "beq a0, v0, SKIP", "nop", "TEST:", "j 0x80056318", "nop", "SKIP:", "j 0x8005632c", "nop"]
     mapk = ["lui v0, 9", "lhu v0, 0x7538(v0)", "lw at, %d(gp)" % C122_MAPD2_GP, "nop", "beq at, zero, KR", "nop",
@@ -2974,7 +3001,7 @@ def c122_patches(exe_path):
 # Driver 1 unchanged. PS1: pure exe + 2 data words. CHI_C133=0 = off.
 C133_DY, C133_DY_GP = 0x80093638, -0x3138
 C133_DZ_GP = -0x3134
-C133_CAVE, C133_CAVE_END = 0x8008A378, 0x8008A3C0
+C133_CAVE, C133_CAVE_END = 0x8008A378, 0x8008A3A8   # (end tightened 30.10. to its code for the C155 CLMP cave)
 
 
 def c133_patches(exe_path):
@@ -3159,6 +3186,209 @@ def c132_patches(exe_path):
     return out
 
 
+# --- C154 corner minimap calibration (Infrastructure 30.10., user: the car shows beside the road on the minimap) ----------
+# 0x800563CC (the player's map pixel: col = x_off + z / scale, row = y_off + x / scale, C truncation) is rewritten in place
+# (its div-by-zero / overflow traps dropped): with MSZ != 0 (zero-block words MSZ / MBZ / MSX / MBX 0x80093760..6C, the
+# plugin writes them from the D2 city's mapcal.bin, minimap_cal.py) col = x_off + (z + MBZ) / MSZ - 1024 and
+# row = y_off + (x + MBX) / MSX - 1024: per-axis scale, a positive dividend (floor, no jump at world 0) and a sub-pixel
+# offset, so the player sits on the texel corner nearest its road-fitted position (+-0.5 px). MSZ = 0 = Driver 1's formula
+# (same results as the original code). Load delays and mflo -> div distances kept. PS1: pure exe + 4 data words per city.
+# CHI_C154=0 = off.
+C154_MSZ, C154_MSZ_GP = 0x80093760, -0x3010          # MSZ, MBZ, MSX, MBX
+
+
+def c154_patches(exe_path):
+    if os.environ.get("CHI_C154") == "0":
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    for a in range(C154_MSZ, C154_MSZ + 16, 4):
+        if word(a) != 0:
+            raise RuntimeError("C154: word %08X not free" % a)
+    if word(0x800563CC) != 0x3C020009 or word(0x80056494) != 0xAF8205B4 or word(0x8005649C) != 0x03E00008:
+        raise RuntimeError("C154: 0x800563CC is not the minimap pixel routine")
+    g = C154_MSZ_GP
+    src = ["lui v0, 9", "lw v1, 0x6834(v0)", "lw t0, 0x6888(v0)",
+           "sll a0, v1, 1", "addu a0, a0, v1", "sll a0, a0, 3", "lui at, 9", "addiu at, at, -0x4f80", "addu a0, a0, at",
+           "sll v0, t0, 1", "addu v0, v0, t0", "sll v1, v0, 5", "addu v0, v0, v1", "sll v0, v0, 2",
+           "lui a1, 0xa", "addiu a1, a1, -0x4f5c", "addu v0, v0, a1",
+           "lw a2, 0xd0(v0)", "lw a1, 0xc8(v0)", "lw t1, %d(gp)" % g, "lw t2, 0x14(a0)",
+           "beq t1, zero, D1", "lw t3, %d(gp)" % (g + 8),
+           "lw t4, %d(gp)" % (g + 4), "lw t5, %d(gp)" % (g + 12), "addu a2, a2, t4",
+           "div a2, t1", "mflo a2", "addu a1, a1, t5", "addiu a2, a2, -1024",
+           "div a1, t3", "mflo a1", "beq zero, zero, DONE", "addiu a1, a1, -1024",
+           "D1:", "div a2, t2", "mflo a2", "nop", "nop", "div a1, t2", "mflo a1",
+           "DONE:", "lw v0, 0(a0)", "lw v1, 4(a0)", "addu v0, v0, a2", "addu v1, v1, a1",
+           "sw v0, 0x5b4(gp)", "jr ra", "sw v1, 0x5b8(gp)"]
+    cw = asm(0x800563CC, src, end=0x800564A4)
+    return [(0x800563CC + 4 * i, word(0x800563CC + 4 * i), w, "C154: minimap pixel %d" % i)
+            for i, w in enumerate(cw) if w != word(0x800563CC + 4 * i)]
+
+
+# --- C155 (a) sound banks with more than 32 samples (Infrastructure 30.10., Analyst 'C155 music checkup') ---------------------
+# Driver 1's LoadSoundBank 0x8004E214 memcpys count x 16 B into its bank's 32-entry table (0x800BCA74 + bank x 0x200): Driver
+# 2's Havana night song (song 5, 35 samples) spilled samples 32-34 into bank 3's entries 0-2 (police speech). Now the memcpy
+# goes through CLMP (0x8008A3A8, zero tail of C133's cave, seeded: size <= 0x200, then on to memcpy 0x80079DB0), and the
+# table loop takes each sample's offset from the bank file itself: entries < 32 get offset + SPU address as before, the XM
+# player (bank 2: FUN_80073840(vab, i, address)) gets every sample's address, 32-34 included. Banks with <= 32 samples:
+# identical results. The plugin's music-end scan reads the bank's real byte size (entry hook, sx_bank_len). PS1: pure exe.
+# CHI_C155A=0 = off.
+C155_CLMP, C155_CLMP_END = 0x8008A3A8, 0x8008A3C0
+
+
+def c155a_patches(exe_path):
+    if os.environ.get("CHI_C155A") == "0":
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    for a in range(C155_CLMP, C155_CLMP_END, 4):
+        if word(a) != 0:
+            raise RuntimeError("C155: CLMP word %08X not zero" % a)
+    if word(0x8004E26C) != asm(0x8004E26C, ["jal 0x80079db0"])[0] or word(0x8004E2B8) != asm(0x8004E2B8, ["blez s4, 0x8004e314"])[0]             or word(0x8004E310) != asm(0x8004E310, ["move v0, s4"])[0] or word(0x8004E2F4) != asm(0x8004E2F4, ["jal 0x80073840"])[0]:
+        raise RuntimeError("C155: LoadSoundBank 0x8004E214 is not the expected code")
+    clmp = asm(C155_CLMP, ["slti at, a2, 0x201", "bne at, zero, GO", "nop", "addiu a2, zero, 0x200",
+                           "GO:", "j 0x80079db0", "nop"], C155_CLMP_END)
+    out = [(C155_CLMP + 4 * i, 0, w, "C155: CLMP %d" % i) for i, w in enumerate(clmp) if w]
+    out.append((0x8004E26C, word(0x8004E26C), asm(0x8004E26C, ["jal %#x" % C155_CLMP])[0], "C155: bank table memcpy -> CLMP"))
+    # s1 = sample data (bank file + 4 + count x 16), s0 = count x 16 + 4, s3 = 0 (0x8004E264), s4 = count, s5 = SPU
+    # address, s6 = bank, s7 = bank x 0x200, fp = table base
+    loop = ["blez s4, 0x8004e314", "move v0, s4",
+            "subu s2, s1, s0", "addiu s2, s2, 4", "addu s0, s7, fp", "move s3, zero",
+            "L:", "lw a2, 0(s2)", "slti v1, s3, 32", "addu a2, a2, s5", "beq v1, zero, NT", "addiu v0, zero, 2",
+            "sw a2, 0(s0)",
+            "NT:", "bne s6, v0, NX", "lw a0, 0x51c(gp)", "jal 0x80073840", "move a1, s3",
+            "NX:", "addiu s2, s2, 16", "addiu s0, s0, 16", "addiu s3, s3, 1", "slt v0, s3, s4", "bne v0, zero, L", "nop",
+            "move v0, s4"]
+    out += rewrite(exe_path, 0x8004E2B8, asm(0x8004E2B8, loop, 0x8004E314), "C155: bank table loop")
+    return out
+
+
+def c155a_seeds():
+    return [C155_CLMP]
+
+
+# --- C150 car-car boxes per car model (Infrastructure 30.10., Analyst 'C150 car-car collision', Polish <lev>.cbx.bin) -----
+# Driver 1 gives traffic and cops one car-car box (half 186 x 520, chasing cop 162 x 468); Driver 2 uses each model's colBox
+# (pursuers x 14/16) centred on the drawn body. BOXCAVE's exit (c42m OUTB) now continues in CBOX (0x8008A5E4, the tail of
+# C122's MAPC cave freed by C153; seeded; a first try at 0x80094000 crashed: that zero run is cleared at boot): the player keeps
+# PBX / PBZ and gets its body offset CBXT[0].cz; model 5 (the special) keeps SPBX / SPBZ / SPBO; models 1-4 (cop,
+# civilians) take CBXT[model] = {half x, half z, centre z} (int16 x 4 per entry, zero block 0x80093770.., plugin from the
+# city's car_cbx(_night).bin; 0 = Driver 1's box), a chasing car (D1 chose 162) x 14/16 with Driver 2's z; the centre moves
+# cz along the car's z axis (column 2, as R34's SPBO). PS1: pure exe + a 48-byte table per city / time. CHI_C150=0 = off.
+C150_CAVE, C150_CAVE_END = 0x8008A5E4, 0x8008A6A0   # behind C122's MAPC (shorter since C153); K147 after CBOX
+C150_ON = os.environ.get("CHI_C150", "1") != "0"
+C150_CBXT, C150_CBXT_GP = 0x80093770, -0x3000
+
+
+def c150_patches(exe_path):
+    if not C150_ON:
+        return []
+    if os.environ.get("CHI_C153") == "0":
+        raise RuntimeError("C150: CBOX lives in the MAPC tail that only C153's shorter MAPC leaves free (CHI_C150=0 too)")
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    for a in list(range(C150_CAVE, C150_CAVE_END, 4)) + list(range(C150_CBXT, C150_CBXT + 48, 4)):
+        if word(a) != 0:
+            raise RuntimeError("C150: word %08X not zero" % a)
+    g = C150_CBXT_GP
+    src = ["lui t2, 0x800a", "addiu t2, t2, -0x4f5c", "lbu v0, 2(t5)", "beq t5, t2, PL",
+           "sltiu at, v0, 5", "beq at, zero, OUT", "sll at, v0, 3",
+           "addu at, at, gp", "lh t3, %d(at)" % g, "lh t4, %d(at)" % (g + 2), "lh v0, %d(at)" % (g + 4),
+           "beq t3, zero, OUT", "lw t2, 0x40(a1)",
+           "addiu at, zero, 0xa2", "bne t2, at, SET", "sll t2, t3, 3", "subu t2, t2, t3", "sra t3, t2, 3",
+           "SET:", "sw t3, 0x40(a1)", "sw t4, 0x44(a1)",
+           "OFS:", "beq v0, zero, OUT", "addiu t4, a1, 0x10", "addiu t3, a1, 0x20",
+           "L:", "lw t2, 0(t4)", "lw at, 0x20(t4)", "mult t2, v0", "mflo t2", "sra t2, t2, 12", "addu at, at, t2",
+           "sw at, 0x20(t4)", "addiu t4, t4, 8", "bne t4, t3, L", "nop",
+           "OUT:", "j 0x80067db4", "nop",
+           "PL:", "beq zero, zero, OFS", "lh v0, %d(gp)" % (g + 4)]
+    cw = asm(C150_CAVE, src)
+    assert C150_CAVE + 4 * len(cw) <= C150_CAVE_END
+    return [(C150_CAVE + 4 * i, 0, w, "C150: CBOX %d" % i) for i, w in enumerate(cw) if w]
+
+
+def c150_seeds():
+    return [C150_CAVE]
+
+
+# --- C155 (b) music voices dry in the Driver 2 cities (Infrastructure 30.10., Analyst 'C155 music checkup') ------------------
+# Driver 1 starts the XM music with FUN_8004E398(1) (StartXM: SpuSetReverbVoice(on, voices 16-23)) at 0x80023750 for every
+# CITY but 2; Driver 2 plays its music dry (StartXM(gDriver1Music = 0)). In game: spu eon 0xFF0000 in Havana / Las Vegas.
+# 0x8002374C (the beq's delay-slot nop) 'lw a0, MAPD2(gp)' and the call's 'addiu a0, zero, 1' -> 'sltiu a0, a0, 1':
+# a0 = 1 unless a Driver 2 city runs (MAPD2 0x80093628, C122's flag, plugin) -> no new word, zero-safe (the exe's zero
+# block is cleared at boot). Load delay: the jal sits between the load and its use. PS1: pure exe + the city flag.
+# CHI_C155B=0 = off.
+C155B_ON = os.environ.get("CHI_C155B", "1") != "0"
+
+
+def c155b_patches(exe_path):
+    if not C155B_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    old = asm(0x8002374C, ["nop", "jal 0x8004e398", "addiu a0, zero, 1"])
+    if [word(0x8002374C + 4 * k) for k in range(3)] != old or word(0x80023748) != asm(0x80023748, ["beq v1, v0, 0x80023758"])[0]:
+        raise RuntimeError("C155: StartXM call site 0x80023750")
+    new = asm(0x8002374C, ["lw a0, %d(gp)" % C122_MAPD2_GP, "jal 0x8004e398", "sltiu a0, a0, 1"])
+    return [(0x8002374C, old[0], new[0], "C155: MAPD2 for StartXM's reverb flag"),
+            (0x80023754, old[2], new[2], "C155: StartXM reverb = !MAPD2 (Driver 2 music dry)")]
+
+
+# --- C149 player tyre tracks from the player's own car (Infrastructure 30.10., user: Havana mini skid marks far too wide) ----
+# Driver 1's tyre-track positions (FUN_800299B8) take the wheel x / z for the PLAYER from cosmetics row 1 (orig 0x8009AF68 =
+# the car set's first AI model: a Driver 1 quirk, all its cars are alike), AI cars from their model's row. Since C42M the rows
+# live at COS 0x800A0E20 with row 0 = the player's choice: 0x80029A74 'addiu s5, v0, 0xe84' (c42m-relocated) -> 'lw s5,
+# SKC(gp)', SKC (zero block 0x800937A4, cleared at boot: no image value) = the plugin's row address every vblank once the exe
+# runs: 0x800A0E84 (row 1, Driver 1) or 0x800A0E20 (row 0) while a Driver 2 city runs: the marks follow the D2 car's wheels
+# (Havana mini x +-132 instead of the civilian's +-178). The next instruction does not read s5. PS1: exe + one word.
+# CHI_C149=0 = off.
+C149_SKC, C149_SKC_GP = 0x800937A4, -0x2FCC
+C149_ON = os.environ.get("CHI_C149", "1") != "0"
+
+
+def c149_apply(out):
+    if not C149_ON:
+        return out
+    lw = asm(0x80029A74, ["lw s5, %d(gp)" % C149_SKC_GP])[0]
+    hit = [k for k, o in enumerate(out) if o[0] == 0x80029A74]
+    if len(hit) != 1 or out[hit[0]][2] != asm(0x80029A74, ["addiu s5, v0, 0xe84"])[0]:
+        raise RuntimeError("C149: 0x80029A74 is not c42m's relocated player cosmetics row")
+    pc, old, _new, note = out[hit[0]]
+    out[hit[0]] = (pc, old, lw, note + " + C149: player row from SKC")
+    return out
+
+
+# --- C147 (a) Las Vegas night player car near-black (Infrastructure 30.10., chi-investigator for Infrastructure) -------------
+# The car draw FUN_8003A45C adds a semi-transparent pass (lists +0x20 / +0x28, flag 1) textured from special page
+# DAT_800974B4 texture 0 (CLUT 0x80087030[page * 32], tpage 0x80086F30[page] | 0x20). With a BLANK special pair (Las Vegas /
+# Rio choice 0, C124) that page never gets a CLUT: the word stays at the loader default 0x043C = VRAM (960, 16), texels of
+# area slot 7 (Las Vegas night: area page 12's dark opaque texels -> the whole car near-black; by day a faint wrong
+# brightening). Cave K147 (0x80094100, seeded; from 0x8003A630): when that CLUT word is 0x043C the two semi passes are
+# skipped (nothing to draw from an unloaded page), else Driver 1's code. PS1: pure exe. CHI_C147A=0 = off.
+C147_CAVE, C147_CAVE_END = 0x8008A678, 0x8008A6A0   # after C150's CBOX in the MAPC tail
+C147_ON = os.environ.get("CHI_C147A", "1") != "0"
+
+
+def c147a_patches(exe_path):
+    if not C147_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    for a in range(C147_CAVE, C147_CAVE_END, 4):
+        if word(a) != 0:
+            raise RuntimeError("C147: cave word %08X not zero" % a)
+    old = asm(0x8003A630, ["addiu s0, zero, 1", "sw zero, 0x10(sp)"])
+    if [word(0x8003A630), word(0x8003A634)] != old or word(0x8003A66C) != asm(0x8003A66C, ["lui v1, 9"])[0]:
+        raise RuntimeError("C147: FUN_8003A45C semi pass site")
+    src = ["lhu at, 0x2e(sp)", "addiu s0, zero, 1", "addiu v0, zero, 0x43c", "beq at, v0, SKIP", "sw zero, 0x10(sp)",
+           "j 0x8003a638", "nop", "SKIP:", "j 0x8003a66c", "nop"]
+    cw = asm(C147_CAVE, src, C147_CAVE_END)
+    out = [(C147_CAVE + 4 * i, 0, w, "C147: K147 %d" % i) for i, w in enumerate(cw) if w]
+    new = asm(0x8003A630, ["j %#x" % C147_CAVE, "nop"])
+    out += [(0x8003A630 + 4 * k, old[k], new[k], "C147: car semi pass -> K147 %d" % k) for k in range(2)]
+    return out
+
+
 # --- C109 libgpu GPU-timeout limit (Infrastructure 27.10., Strategy go: A) ------------------------------------------------
 # libgpu's wait helper FUN_764C4 ends a GPU wait after VSync(-1) passes the deadline (+240 vblanks) or after 0xF0000
 # iterations. Inside the interrupt handler VSync does not advance, so a queued StoreImage whose 'ready to send VRAM'
@@ -3179,6 +3409,10 @@ def c109_patches(exe_path):
 def all_patches(exe_path):
     if "all" in os.environ.get("CHI_EXCLUDE_PATCHES", "").split(","):
         return []                                  # bisection: no engine patches at all
+    return c149_apply(_all_patches(exe_path))
+
+
+def _all_patches(exe_path):
     return (patches(exe_path) + cell_patches(exe_path) + prim_guard_patches(exe_path) + area_patches(exe_path)
             + tile_guard_patches(exe_path) + area_switch_patches(exe_path) + road_decoder_patches(exe_path)
             + c45_skip_patches(exe_path) + look_city_patches(exe_path) + road_limit_patches(exe_path)
@@ -3189,7 +3423,9 @@ def all_patches(exe_path):
             + c42m_patches(exe_path) + c42l_patches(exe_path) + c42p_patches(exe_path) + c35t_patches(exe_path)
             + sky_dome_patches(exe_path) + s1_clut_patches(exe_path) + s1_slot15_patches(exe_path)
             + s1_cave_patches(exe_path) + s4_patches(exe_path) + c82_patches(exe_path) + c87_patches(exe_path) + c88_patches(exe_path)
-            + c94_all(exe_path) + c113_patches(exe_path) + c114_patches(exe_path) + c109_patches(exe_path) + c122_patches(exe_path) + c133_patches(exe_path) + c132_patches(exe_path) + c143_patches(exe_path) + c144_patches(exe_path) + c148_patches(exe_path) + c129_patches(exe_path))
+            + c94_all(exe_path) + c113_patches(exe_path) + c114_patches(exe_path) + c109_patches(exe_path) + c122_patches(exe_path) + c133_patches(exe_path) + c132_patches(exe_path) + c143_patches(exe_path) + c144_patches(exe_path) + c148_patches(exe_path) + c129_patches(exe_path)
+            + c154_patches(exe_path) + c155a_patches(exe_path)
+            + c150_patches(exe_path) + c155b_patches(exe_path) + c147a_patches(exe_path))
 
 
 def apply(exe_in, exe_out):

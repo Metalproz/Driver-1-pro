@@ -4146,3 +4146,444 @@ shot, spu_*, audio_wav, fntrace / wtrace), the dev-mode watchdog dumps.
   the package's road blob: <= 256 off the lane centre, heading within 64/4096 on >= 97 % (D2's own path: 2.2 % exceed),
   no axis heading on diagonals / curves, speed <= limit; every driven car moves; Miami: no state 10).
 - Open (phase 3/4): D2 PingIn spawns, lights / yield (CivAccelTrafficRules), car-ahead braking, lane changes, parking.
+- **First in-game run (30.10. 21:11, runner c129_trace, build-wip, CHI_C129=1, Vegas beside 0xC9):** roads blob loaded
+  (offset 97955, -502145), hook runs, but 0 cars attached and 0 'not on a lane' over 40 s: the attach filter (record +1
+  state == 2 and record +0x10 model 2..5) matched no record. Next step: dump the 22 records (state, model, id) live in Vegas
+  to see the cruising civilians' state / model values (state 3 at junctions? model byte elsewhere?), fix the filter, rerun.
+
+## C154 corner minimap calibration (Infrastructure #3 30.10., build-wip; shared exe window c154)
+- **Measured (runner c154_minimap + devtools/mapcal.py):** pause the game, GPU-capture the newest frame: the minimap tiles
+  are FT4 quads (tpage 12, slot ring u 128..255 / v 0..127); each vertex (u, v) -> slot (0x8008B140: u base = halfword x 4,
+  v base) -> ring 0x800BEEAC[a x 4 + b] = tile ((col >> 5) + a, (row >> 5) + b) -> map texel; affine fit map -> screen;
+  the player sprite (6 x 4 at the window centre 448, 190) -> map coordinate. The engine shows the player at texel corner
+  (col + 48, row + 48) of 0x800563CC's col / row (+-0.5: the GTE truncates the rotated mesh vertices; heading-dependent).
+- **Truth:** Driver 2's overlay fitted to Driver 2's road centre lines (STRAIGHTS2 every 128 units + CURVES2 at the road
+  middle; on-road share of road-coloured pixels): per axis offset + scale (`python minimap_cal.py fit CITY`): px = xo + DX0
+  + BX x2 / s2, py = yo + DY0 - BZ z2 / s2. Chicago (48.81, 0.9956, 48.70, 0.9946; on road 0.92), Havana (49.31, 1.0014,
+  48.88, 1.0018; 0.99), Las Vegas (49.62, 0.9908, 47.84, 0.9942; 0.60), Rio (47.94, 1.0015, 47.07, 1.0007; 0.47; Rio's map
+  locally off by ~1 px around the start). D2's own formula xo + 49 + x / s is within ~1 px except Rio.
+- **Cause:** the shipped frames (polish_map.params: WINDOW 48 for both axes, NUDGE 1,0 from the F=1.5 era, one scale)
+  put the player 1-3 map px beside the road: in game Havana dU +1.9..+2.6 / dV -0.4..-1.2; offline over all road samples
+  Chicago col +2.0 row -1.3, Havana +2.1 / -1.1, Las Vegas +2.7 / -2.1, Rio +0.5 / +0.8, plus +-1 px from C truncation (a
+  1-px jump at world x / z = 0) and the maps' own scale (Chicago 0.5 %: 1.5 px drift across the city).
+- **Fix:** exe c154_patches rewrite 0x800563CC in place (div traps dropped): with MSZ != 0 (zero-block words MSZ / MBZ / MSX
+  / MBX 0x80093760..6C) col = x_off + (z + MBZ) / MSZ - 1024, row = y_off + (x + MBX) / MSX - 1024 (per-axis scale, positive
+  dividend = floor, sub-pixel offset in the bias); MSZ = 0 = Driver 1's formula. minimap_cal.py (CAL table + engine words)
+  -> build_package writes <city assets>/mapcal.bin and the calibrated x_off / y_off into the frame (also C122's pause map
+  marker); the plugin's minimap_vblank writes the 4 words with the CITY 3 frame (zeros for LA). CHI_C154=0 = off (exe +
+  package). Offline simulation: error +-0.53 px per axis everywhere (old: Chicago col +0.2..+4.0, Las Vegas row -3.4..-0.9).
+  PS1: pure exe + 4 data words per city.
+- **In game (build-wip, runner c154_minimap, 4 cities day + night, 1-3 stopped spots each, GPU-measured):** marker vs the
+  road-fitted position per axis Chicago day -0.45..+0.63, night +0.62 / -0.65, Havana day -0.32 / -1.06, night +0.78 /
+  +0.35, Las Vegas day <= 0.64, night <= 0.92, Rio day <= 0.74, night +0.13 / +0.29; mean ~0 (before: Havana +2.0..+2.6 /
+  -0.4..-1.2). The remaining +-1 px = whole texels + the GTE's truncated mesh vertices (heading-dependent, Driver 1 and
+  Driver 2 alike). Check tolerance MAXERR 1.1 per axis.
+- **Higher-resolution check (user ask):** windowed runs (DT_WINDOWED=1, supersampling 4; headless runs have no supersampled
+  surface and screenshot_hires answers scale 1 on GL -> the test takes present_shot, 1280 x 960): findings/c154_minimap_hires.png
+  (green cross = road-fitted position, red ring = marker; Havana / Las Vegas / Rio on the road; mapcal.py sheet).
+
+## C156 start point + heading = Driver 2's Take a Drive (Infrastructure #3 30.10., build-wip; Analyst data 'C156 start points')
+- **Data:** cityprofile.C156_DRIVE (MISSIONS.BLK 50-57: day point, night point, rotation; D2 units) + drive_start(p);
+  build_package takes it for the Take a Ride start unless CHI_START / CHI_START_<CITY> (tests) override (start_d2 stays the
+  converter's seed for polish_areas). Chicago moves to D2's (6216, -222456) = D1 (165929, -380741), heading 0 (Strategy:
+  "match Driver 2's starting point for every D2 map"); Las Vegas / Rio night use D2's night points. CHI_C156=0 = old starts.
+- **Sidecar:** chicago_slot.bin now always 57 words (LA day / XD entries zero-filled when absent; word 53 sea -1084, 54
+  heading 0, 55-56 night start); extra cities' slot.bin + words 55-56 (night start). Plugin accepts 57 words.
+- **Plugin (PS1-native data path):** next to the start rewrite (parsed vectors 0x800C71A8 / 0x801FD790 and the 30-vblank
+  script rescan) the heading goes where Driver 1's own start code reads it: the script's '0x34 5' operand after the
+  '0x13 x z' triple, and the parsed heading 0x800C7030 (case 0x34; 0x800148C4 copies it to car +0xF8 at level start) when
+  it still holds LA's 5. start_heading_vblank stays as a fallback and latches once the car already faces the heading.
+  Night start: s_chi_start_n by s_chi_night.
+
+## C153 pause "Show Map": the whole Driver 2 map fits the screen (Infrastructure #3 30.10., build-wip; shared window)
+- **User (probe 'd2 cities 8'):** the map is right but cut off at the corners. C122 drew the D2 map 1:1 (32 px tiles) on the
+  512 x 240 screen: Chicago 384 x 672 showed a 240-line band (d-pad panning), Havana 544 x 352 / Rio 576 x 416 lost edges.
+- **Fix (exe c122_patches MAPC D2 branch, CHI_C153=0 = C122's 1:1 + panning):** tile step s = min(512 / tiles across,
+  240 / tiles down, 32) in D1's loop step registers t1 / t2 (the UVs stay 0..31, so each 32-px tile is drawn into s x s):
+  Chicago 11 (132 x 231), Havana 21 (357 x 231), Las Vegas 24 (504 x 216), Rio 18 (324 x 234), centred
+  (fp = (512 - m s) / 2, l50 = w - (n - 1) s - (240 - n s) / 2). The player marker comes from 0x800563CC (the corner
+  minimap's own col / row incl. C154's calibration) + 48, scaled: X = fp + q s / 32, Y = w - l50 + s - u s / 32 (marker
+  words sp18 = X - l50, sp1C = Y - fp). MAPK still keeps the d-pad from closing the map; panning is gone (nothing to pan).
+  Driver 1 cities (MAPD2 0) unchanged. PS1 note: at 240 lines Chicago's 11-px tiles drop texels (labels unreadable on real
+  hardware / 1x); with the PC's supersampling the whole map stays sharp. A zoom toggle (fit / 1:1) is a possible follow-up.
+
+## C155 (a) sound banks with more than 32 samples (Infrastructure #3 30.10., build-wip; Analyst 'C155 music checkup')
+- exe c155a: LoadSoundBank 0x8004E214's table memcpy goes through CLMP 0x8008A3A8 (6 words in the zero tail of the C133
+  cave, seeded; C133_CAVE_END tightened to its code 0x8008A3A8): size <= 0x200 (32 entries), so bank 3's entries 0-2 stay
+  bank 3's; the table loop (0x8004E2B8..0x8004E310, same length) takes each sample's offset from the bank file: entries
+  < 32 = offset + SPU address as before, and the XM player (bank 2: FUN_80073840(vab, i, address)) gets every sample's
+  address, 32-34 included. <= 32 samples: identical. CHI_C155A=0 = off. PS1: pure exe.
+- Plugin: entry hook 0x8004E214 (game.toml) records each bank's uploaded byte size (size - count x 16 - 4); sx_bank_end(2)
+  = max(table scan, bank base + size), so the player's D2 engine / idle go behind the song's last sample (Havana night: 35
+  samples), not over samples 32-34. Host-only like the rest of the car-sound placement.
+- **C155 checks (runner c155_music, build-wip):** Havana night: bank 2 table full (32), music end by the table 0x38550, the
+  player engine now placed at 0x3B380 = the true end (+ samples 32-34, 11,824 B); bank 3 entries 0-2 its own (0x42410..).
+  **Reverb (b) confirmed:** spu_status eon = 0xFF0000 (voices 16-23 = the XM music voices reverb ON) in Havana day / night and
+  Las Vegas night -> Driver 2 plays them dry (fix next).
+- **C156 checks (runner c156_start):** Chicago day / night (165929, -380741) heading 0; Havana 1025, Las Vegas 2050, Rio 1025
+  with 0x800C7030 = the city heading at the spawn (no vblank turn needed). First run: Las Vegas / Rio night kept the DAY
+  point (the day / night choice settles after the first rewrite) -> the rewrite now also replaces a start that holds the
+  other time's point (START_STALE).
+  The plugin read only 55 sidecar words (w[55]): the night words 55-56 never arrived -> read 57. Recheck: Las Vegas night
+  (286099, 317640) heading 2050 = D2's night point.
+- **C153 check (runner pause_map):** Chicago / Havana / Las Vegas / Rio whole map on screen with the marker, d-pad keeps it
+  open; LA unchanged (1:1, any key closes).
+
+## C150 car-car boxes per car model (Infrastructure #3 30.10., build-wip; Analyst 'C150', Polish <lev>.cbx.bin)
+- **Engine (exe c150_patches, CHI_C150=0 = off):** c42m's BOXCAVE exit (OUTB) continues in CBOX (0x8008A5E4, the tail of
+  C122's MAPC cave that C153's shorter MAPC leaves free; seeded). **Lesson:** a first CBOX at 0x80094000 (a zero run of
+  0x80093FC0..0x800941D0, zero in every dump, no xrefs) crashed every run after ~50 s ('execution completed, PC 0'; the
+  block was interpreted from zeroed RAM, insns_into_block 119): that run is cleared at boot like the zero block - never
+  put code there. Likewise image values in the zero block 0x80093378.. are useless (cleared) and a plugin write before the
+  mod plan is applied makes the runtime's expected-byte guard reject the whole plan ('booting unmodified').
+  CBOX: the player keeps PBX / PBZ (BOXCAVE) and moves its box centre by CBXT[0].cz along the car's z axis (column 2,
+  like R34's SPBO); model 5 (special) keeps SPBX / SPBZ / SPBO (BOXCAVE); models 1-4 (cop, civilians) take CBXT[model] = {half x, half z, cz}
+  (int16 x 4 per entry, zero block 0x80093770..0x8009379F); a car Driver 1 narrowed to 162 (chasing) gets half x x 14/16
+  with Driver 2's z (D2 initOBox); an entry with half x 0 = Driver 1's 186 / 520 box. Broad phase unchanged (D2 traffic
+  boxes are smaller than Driver 1's).
+- **Data:** build_package copies <day>.cbx.bin -> car_cbx.bin (+ car_cbx_night.bin when the night rows differ; CHI_C150_DATA=0
+  = none); plugin cbx_vblank writes CBXT from kind 0 rows (index 1-4 = model) and kind 1 (player choice -> entry 0 cz), zeros
+  outside D2 cities. PS1: exe + a 48-byte table per city / time (city data block).
+
+## C149 player tyre tracks follow the player's own car (Infrastructure #3 30.10., build-wip)
+- **Cause:** tyre tracks = FUN_80029C00 (record of 4 corners per mark, 0x34 B, buffer 0x800A295C, 4 tracks x 64; mark width 40
+  to one side of the track point); positions FUN_800299B8: the wheel x / z (cosmetics +0x40.. wheelDisp, right side + 25)
+  of row 0x8009AF68 for the PLAYER = row 1 = the car set's first AI model (Driver 1 quirk; LoadCosmetics puts the player's
+  choice in row 0), AI cars from their model's row. Since C42M (rows at COS 0x800A0E20) the player's marks use model 1's
+  wheels: Havana mini x +-132 vs model 1 +-178 -> marks far outside the mini (user snapshot 205932 shows them).
+- **Fix (exe c149 on top of c42m's relocation, CHI_C149=0 = off):** 0x80029A74 -> 'lw s5, SKC(gp)', SKC 0x800937A4 (zero
+  block, plugin every vblank once the exe runs): row 0 (0x800A0E20) in Driver 2 cities, row 1 (0x800A0E84) elsewhere
+  (Driver 1 unchanged). Draw: D1 marks 40 wide vs D2 35 (x 1.32 = 46): kept.
+- **Check (runner c149_skids Havana mini burnout + RAM dump, scratch tracks.py):** SKC 0x800A0E20, the player's two tracks
+  240 apart (= 132 + 133 - 25, the mini's wheels; model 1's row would give 333).
+- **C151 (chi-investigator for Infrastructure, runs 20261030-225845 / -230240-c151_mini):** the mini's 'hollow corner' =
+  Driver 1's car-quad drawer FUN_8003E244 culls a whole quad by the NCLIP of its FIRST triangle; fit_model (C58) merges
+  triangle pairs bent up to 30 deg (players; AI unlimited) -> in some views the first triangle faces away while the second
+  is visible: model 12 poly 34 (roof side strip, 29.3 deg) vanished; rotating that quad's ring by 2 (other triangle first)
+  drew it. Engine fix (second NCLIP on v1 v2 v3 when the first is negative) needs ~10 words of cave next to 0x8003E398 and
+  none is left near it -> converter route (Polish): player cars FIT_ANGLE ~5 deg (model 12: 184 -> ~208 polys, rows hold
+  260), AI cars (<= 150 polys): larger triangle first in every merged pair. Reverse case (a back triangle drawn) also
+  occurs (polys 22, 72, 166, 172 in that view).
+- **C147 (a) cause (chi-investigator for Infrastructure, runs 20261030-2240..2252-c147a_car):** DrawCar's FUN_8003A45C adds
+  a semi-transparent pass (lists +0x20 / +0x28) textured from special page DAT_800974B4 (= 14, the player's special pair)
+  texture 0: CLUT 0x80087030[14 x 32], tpage 0x80086F30[14] | 0x20. A BLANK pair (Las Vegas / Rio choice 0) never loads a
+  CLUT there: the word stays 0x043C = VRAM (960, 16) = texels of area slot 7 = Las Vegas night's area page 12 (dark opaque
+  texels, STP clear) -> the car near-black; by day a faint additive brightening. Poking a transparent CLUT made it lit (41
+  vs 23). **Fix (exe c147a, CHI_C147A=0 = off):** K147 0x8008A678 (seeded) from 0x8003A630: CLUT word 0x043C -> the two semi
+  passes are skipped. PS1: pure exe.
+- **C155 (b) fix (exe c155b, CHI_C155B=0 = off):** 0x8002374C (delay-slot nop) 'lw a0, MAPD2(gp)', 0x80023754 'sltiu a0,
+  a0, 1': StartXM(!MAPD2) -> Driver 2 cities' music dry, Driver 1 cities wet as before. In game Las Vegas night eon 0x0.
+
+## HANDOVER (Infrastructure #3, 30.10. late; context size) - read this first
+- **Builds:** build-dev = fd1c0945 + 'd2 cities 7' package (unchanged). build-test = build-wip 82b798c5 (marked 30.10. 23:34,
+  2175 patches) = ready for probe 'd2 cities 9' with chi10/hav12/vegas9/rio8 (env of d2 cities 8 + CHI_POLISH_D2TRAFFIC=1);
+  the previous build-test exe f855f71f is in the session scratchpad only. build-wip = build-test + nothing newer.
+- **Regression state:** all PASS except c144_wheels Chicago (new C158: AI spawn drop at D2's Chicago start, also with C150
+  off, none at the old start) and city_switch's view-dependent far-car check. Script pattern: scratchpad jobs2.sh / regress.sh
+  ('TEST CITY NIGHT' jobs, ENVF env9/env10, DAYLEV/NIGHTLEV for Chicago, BUILD).
+- **Shared state this session (all logged in WORKLOG windows):** exe c154 (0x800563CC minimap pixel), c122 MAPC D2 branch
+  = whole map fitted (C153), c155a (LoadSoundBank CLMP cave 0x8008A3A8 + table loop), c150 (CBOX 0x8008A5E4 from BOXCAVE's
+  exit), c149 (0x80029A74 lw s5, SKC), c155b (StartXM flag = !MAPD2), c147a (K147 0x8008A678); C133 cave end tightened to
+  0x8008A3A8; seeds 0x8008A3A8 / 0x8008A5E4 / 0x8008A678; game.toml entry hook 0x8004E214 (C155 bank sizes); build-wip
+  needs `cmake build-wip` when the generator's shard count changes (54 <-> 53). Zero-block words (plugin-written, cleared
+  at boot): MAP_CAL 0x80093760..6C, CBXT 0x80093770..9F, SKC 0x800937A4. NEVER image-initialise zero-block words or write
+  them before the exe is in RAM (mod plan rejected), never put code in 0x80093378..0x800941D0 (cleared at boot).
+- **Package/data:** minimap_cal.py (CAL per city, engine words -> <assets>/mapcal.bin + calibrated frame), cityprofile
+  C156_DRIVE + drive_start (sidecar 57 words: 54 heading, 55-56 night start), build_package car_cbx(_night).bin (C150).
+- **Runner tests new:** c154_minimap (+ devtools/mapcal.py analysis / sheet), c156_start, c155_music, c155_revtrace, c149_skids,
+  c150_boxes, c129_dump; chi-investigator tests c147a_car, c151_mini. Env scripts in the scratchpad (env9: chi9/hav11/
+  vegas8/rio7 + D2TRAFFIC=1).
+- **Open:** C151 fixed by Polish (FITLARGE + player FITANGLE 5, chi10..); the engine fix has no cave room near 0x8003E398.
+  C158 (above). Queue after the probe: perf step, C129 phase 2, C157 (Strategy briefs).
+  C154 hi-res: headless runs have no supersampled surface (screenshot_hires scale 1); DT_WINDOWED=1 shows a window.
+  Perf step (code-word switches -> data-driven exe patches): data words must live in non-cleared data pages (not the zero
+  block, not code pages). C129 phase 2: in a Havana snapshot (C129 off) AI records are state 2 / models 2-5 = the filter
+  matches; the Vegas zero-attach cause is elsewhere -> runner c129_dump with CHI_C129=1. C157 later.
+- **C152 smoke points (Polish 30.10.):** Driver 1's DrawCar (FUN_8003A698) emits the DAMAGE smoke from cosmetics slot 6 (+0x30,
+  FUN_80046A1C: x + rand(-64..63); white over 2000 front damage, black over 3000 / wrecked) and the wreck's engine fire from
+  slot 7 (+0x38, FUN_80046C58: x / z + rand(0..63)); Driver 1's own rows hold front-centre points there (LA (0, 10, -490) /
+  (0, 30, -470)). Driver 2's CAR_COSMETICS order is ... police, exhaust (rear, x 68), smoke (front centre), fire (front);
+  PS1 Driver 2 has no exhaust emitter (REDRIVER2's AddExhaustSmoke is an [A] addition) and AddSmokeFromCar / AddFlamingEngine
+  use smoke / fire. Copying slots 0-7 put the damage smoke at the rear (D2 exhaust) and the fire at the smoke point.
+  CHI_POLISH_SMOKEFIX=1 (polish_cosmetics.d1_row): slot 6 <- D2 smoke, slot 7 <- D2 fire, every car (player, specials,
+  traffic, cops), all cities; + the C145 light shift. There is no exhaust puff in either game.
+- **C151 Havana mini 'hollow corner' (Polish 30.10., offline):** our player model 12 vs Driver 2's: all 250 triangles present
+  (2 'missing' are degenerate), winding identical to D2 for every triangle and merged quad (the 2 mirrors are double-sided
+  in both: 4 faces left, right merged into 2 quads), no vertex clipped (129 -> 128 merged a duplicate only), the rear-upper
+  corners symmetric, its textures on its own special pages (not halved). No data defect found -> either D2's own model
+  looks like that or Driver 1's car draw order; a D2 render of the mini needs the Havana secret-car unlock in REDRIVER2
+  (CarAvailability[1][9] = AvailableCheats.cheat6, in the profile's config.dat).
+- **REDRIVER2 reference copy rule:** REDRIVER2 keeps its profile in %USERPROFILE%/.driver2 (the user's); launch the
+  devtest/polish_r2 copy with USERPROFILE=devtest/polish_r2/home (the empty folder my first run created was removed).
+
+## C156 start points (Analyst 30.10., offline; D2 MISSIONS.BLK 50-57 header +20 / +28, REDRIVER2 mission.c / handling.c, D1 exe)
+- **Driver 2 Take a Drive (MISSIONS.BLK, position x / z, playerStartRotation; InitCarPhysics: hd.direction = rotation,
+  quaternion (0, sin(r/2), 0, cos(r/2))):**
+
+  | city | D2 day (mission) | D2 night | rotation | ours (cityprofile start_d2 / start_rot; sidecar words 10-11 / 54) | D1 start to use |
+  |---|---|---|---|---|---|
+  | Chicago | (6216, -222456) (50) | same (51) | 0 | (9216, 106496), rot 0 (slot.bin has 53 words: no heading word) | D2: (165929, -380741), heading 0; ours today (169889, 53476) |
+  | Havana | (-238668, -235595) (52) | same (53) | 1025 | same, 1025 | (-300313, -191959), 1025 |
+  | Las Vegas | (143285, 621193) (54) | (142533, 621049) (55) | 2050 | day point, 2050 | day (287091, 317830) / night (286099, 317640), 2050 |
+  | Rio | (24453, -497793) (56) | (24441, -497800) (57) | 1025 | day point, 1025 | day (60086, -574793) / night (60070, -574802), 1025 |
+
+  Havana / Las Vegas / Rio values already equal Driver 2's (night points differ from day by <= 760 D2 units in Las Vegas,
+  13 in Rio; ours uses the day point for both). Chicago's start is not D2's (a converter-era choice; it also seeds
+  polish_areas' reachability) -> user decision whether to move it.
+- **Heading convention is identical:** Driver 1's RebuildCarMatrix 0x8001B380 = the standard quaternion -> matrix (m02 =
+  2(xz + yw), ...), the same as Driver 2's; heading +0xF8 = rotation; D1's dispatcher moves cars along (sin h, cos h) like
+  D2. So 1025 means the same direction in both games; the Havana fault is in HOW it is applied.
+- **How the start heading is set today:** LA's Take a Ride script (D1 MISSION.BLK, mission 0x7C at byte 44452) reads
+  `0x13 376863 -217530` (start x / z, rewritten by the parse hook) followed by `0x34 5` = the start heading 5 (0x80068928 case
+  0x34 -> 0x800C7030; 0x800148C4 copies it to car +0xF8 and builds the orientation via 0x8001B720). The D2 heading is NOT
+  written there; the plugin's start_heading_vblank turns the car afterwards (matrix + quaternion + heading, frames < 12,
+  only while game frame <= 60 and the car within 400 of the start; `done` latches on the first sample outside 400). Any of
+  those gates missing the spawn leaves LA's heading 5 (= facing +z), i.e. a 90-degree error for Havana / Rio (1025) and
+  180 degrees for Las Vegas (2050). Not provable offline which gate fails in Havana.
+- **Fix (Infrastructure, PS1-native data):** in the mission parse hook, next to the `0x13 x z` rewrite, also rewrite the
+  following `0x34 5` operand to the city's rotation (sidecar word 54; Chicago 0 or D2's 0) -> Driver 1's own start code sets
+  the heading, no vblank race; keep start_heading_vblank only as fallback (or drop it). Optional: night start points for Las
+  Vegas / Rio (a second start pair in the sidecar) and Chicago's D2 start if the user wants it.
+
+## C150 car-car collision (Analyst 30.10., offline; NOTES C42E / R35, REDRIVER2 handling.c initOBox, D2 LCF, our car_boxes.bin)
+- **Driver 1:** car-car SAT 0x80067A44 with the exe box 0x80067C9C: half 186 x 90 x 520 for every car, 162 x 468 when car
+  +0x12E == 1 (pursuing cop); broad phase 0x8001FAFC 209 / 585 + 90 (+ PBS high half). Car-vs-building uses a separate
+  box (0x8003FF0C: 169 (138) x 520) - the user finds that fine. Exe c42e / c42m BOXCAVE (0x80052704): car 0 (player) ->
+  PBX / PBZ (0x80093384 / 88), model 5 (special) -> SPBX / SPBZ + SPBO centre offset; every other car keeps 186 / 520.
+- **Driver 2 (initOBox):** box half sizes = colBox (x, y, z) of the car's own model, x x 14/16 for pursuers, centred on the
+  drawn body (where - R * cog). Car-car: CarCarCollision3 on those boxes.
+- **Ours vs D2 (half x / z, D1 units = colBox x 1.32):** player choices and specials = D2 exactly (car_boxes.bin / spc
+  asset). Traffic and cops use Driver 1's 186 / 520:
+
+  | city | model (traffic / cop) | D2 half x / z | ours | too big by (x / z) |
+  |---|---|---|---|---|
+  | Chicago | 0 cop / 1 / 2 / 3 | 170/504, 170/495, 173/520, 183/523 | 186/520 (cop chasing 162/468) | +16/+16, +16/+25, +13/0, +3/-3 |
+  | Havana | 0 / 1 / 2 / 3 | 182/500, 183/508, 172/465, 170/463 | 186/520 | +4/+20, +3/+12, +14/+55, +16/+57 |
+  | Las Vegas | 0 / 1 / 2 / 3 | 178/523, 166/442, 160/508, 162/498 | 186/520 | +8/-3, +20/+78, +26/+12, +24/+22 |
+  | Rio | 0 / 1 / 2 / 3 | 180/417, 164/445, 161/444, 169/466 | 186/520 | +6/+103, +22/+75, +25/+76, +17/+54 |
+
+  So a Havana civilian stops 55-57 units before its body at front / back and 14-16 at the sides; the mini (its own
+  box = D2) touches that inflated box -> the visible gap. Second, smaller error: the box sits at the car origin while our
+  bodies carry the cog shift (x, z); only model 5 has SPBO. Box off-centre along the car by cog.z x 1.32: Havana mini +22,
+  Havana bus (10) -32, Chicago 12 -26, others <= 11.
+- **Fix route (Infrastructure, engine + data; PS1-native):** extend BOXCAVE from player / model 5 to a per-model table
+  (models 1-4: half x, half z, centre offset z; models 5 / player as now) filled per level from the city's LCF colBox x 1.32
+  and cog.z x 1.32 (Polish: emit them in car_boxes.bin or the cosmetics tail; plugin / guest writes the table); keep D1's
+  pursuer narrowing as x 14/16 like D2 (D1 also shrinks z: 468/520 - D2 does not). Broad phase needs no change (D2 boxes
+  are <= Driver 1's for traffic). Also give the player box the cog offset (Havana mini 22).
+
+## C155 music checkup (Analyst 30.10., offline; REDRIVER2 gamesnd.c / main.c / sound.c / xmplay.c, D1 exe, MUSIC.BIN)
+- **Data (Polish path, CHI_POLISH_MUSIC):** package music.bin slots 8-15 are BYTE-IDENTICAL to Driver 2's songs (XM + VAG
+  bank): Chicago 8 / 9 = D2 2 / 6, Havana 10 / 11 = D2 1 / 5, Las Vegas 12 / 13 = D2 3 / 0, Rio 14 / 15 = D2 4 / 7 = exactly
+  D2's Take a Drive choice (main.c: Chicago 2 / 6, Havana 1 / 5, Las Vegas 3 day / 0 night, Rio 4 / 7). All XMs 8 channels
+  (same as D1, voices 16-23 in both games, XM version 0xDDBA like D1's), banks 61-81 KB (< the 0x19000 block), 44.1 kHz
+  sample rate words like D1. Chase cue positions = xm_coptrackpos_d2 by song (Chicago 7 / 8, Havana 0xB / 9, Las Vegas 0x12 /
+  0x10, Rio 0xC / 0xA; C120 table). No XA / VAB / SEQ involved (both games use XM + VAG banks). Converter: nothing wrong.
+- **Bug 1 (Havana night only, playback): D2 song 5 has 35 instruments / 35 bank samples**; every other D2 song and every D1
+  song has <= 31. Driver 1's LoadSoundBank 0x8004E214 memcpys count x 16 B into the bank table 0x800BCA74 + bank x 0x200,
+  which has 32 entries -> samples 32-34 (2,896 + 6,304 + 2,624 B) land in bank 3's entries 0-2 (police radio speech). The
+  XM player still gets their addresses (FUN_80073840, rows of 34 words at 0x800C78E8: sample 34 aliases the next VAB row),
+  BUT the plugin's sx_bank_end(2) scans only 32 entries, so the "music block tail" starts at the end of sample 31 and the
+  player's D2 engine + idle (18,992 B) are written over samples 32-34: the last three instruments of the Havana night song
+  play engine data. Also bank 3's speech samples 0-2 point at music data when the music loads after bank 3.
+  Fix (Infrastructure): music end = bank 2 base + the loaded bank's byte size (or 35 entries via the XM VAB count
+  0x8008D208[vab]); restore / protect bank 3's entries 0-2 (PS1 path: move bank 2's table to a 64-entry area in the exe,
+  or the loader clamps 32 and the remaining addresses go only to the XM table). A data fix (re-pack song 5 to 32 samples)
+  would need an instrument remap: all 35 samples are distinct.
+- **Bug 2 (all D2 songs, playback, medium confidence): reverb on the music voices.** Driver 2 retail plays its music DRY:
+  StartXM(gDriver1Music = 0) -> SpuSetReverbVoice(0, voices 16-23), reverb (3, 16384) only for the SFX / tunnels;
+  REDRIVER2 switches music reverb ON only for Driver 1's music (gDriver1Music), i.e. Driver 1 plays its music wet. Our D2
+  cities run Driver 1's InitMusic (0x8004D208: AllocateReverb(3, 0x2000), CITY 2: mode 5 / 0x4000) and its music start ->
+  D2 songs with Driver 1's reverb. Check once in game (SPU reverb-on bits 16-23 of 0x1F801D98 in a D2 city), then
+  Infrastructure: voices 16-23 reverb off while a D2 city runs (PS1-native: one SpuSetReverbVoice / register write at
+  music start).
+- **OK:** song choice, chase cue, channel count, sample rates, bank sizes, tempo / BPM (header) and the XM player (same
+  0xDDBA family; instrument / pattern tables 128 / 256 entries in D1's XMHEADER, so 35 instruments parse fine).
+- **C150 data: car-car box table <lev>.cbx.bin (Polish 30.10., format proposal for Infrastructure's per-model BOXCAVE):**
+  "CBX1", int32 version 1, int32 row count, then rows of 7 int16: kind (0 = Driver 1 resident model, index 1..5 = AI slot + 1:
+  1 cop, 2-4 civilians, 5 special slot (its default model); 1 = player choice, index 0..3; 2 = special by Driver 2 model,
+  index = that model), index, Driver 2 model, half x, half z (LCF colBox x 1.32), centre x, centre z (D1 units, car frame).
+  Centre = the body's cog shift, i.e. where our converted body actually sits (measured: body centre == FixCarCos-adjusted
+  cog x 1.32), NOT the raw LCF cog the C150 study used: Havana mini +4 (study +22), Havana bus 10 +69 (study -32), Chicago
+  12 0 (study -26), Chicago bus 10 +154, Havana 11 -25; civilians +8..+40. Pursuer narrowing (x 14/16) and the y half stay
+  engine-side. Writer: polish_cars.carbox_rows (convert CHI_POLISH_CARBOX=1, or `python polish_cars.py cbx LEV...` with the
+  level's CHI_CITY / CHI_D2_LEV / car switches). Shipped with chi9 / hav11 / vegas8 / rio7.
+
+## C157 car select study (Analyst 30.10., offline; scratch c157_inv.py / c157_inv2.py / c157_inv4.py)
+- **Inventory (lump 28 CAR_MODELS = 13 x {clean, damage, low}; sizes in bytes):**
+  - Driver 1: entries 0-2 = the AI residents (entry 0 = the cop = resident 1), entries 5-8 = the player choices (New York
+    5-9 = 5 choices). Per model clean 3.9-9.7 KB, damage 0.6-1.1 KB, low 0-1.9 KB (player cars have no low model).
+    Distinct geometries: **37** over Miami 7, San Francisco 7, LA 7, New York 8, Newtown (CREDITS.LEV) 4, Interview 7,
+    Training 4 (shared: Miami 0 = NY 0; Miami 1 = Interview 1 = Training 1; Miami 2 = Training 2; Miami 5 = Interview 5 =
+    Training 5; Interview 0 = Training 0). Newtown's entry 0 is a 25-vertex placeholder (cop box). FLAT has none.
+  - Driver 2: models 0 (cop), 1-4 (traffic; 1 = the Take a Drive car), 5-7 empty, 8-11 specials, 12 secret car. Chicago 9
+    (no 11), Havana / Las Vegas / Rio 10 each = **39**. Per model clean 7.7-9.9 KB, damage ~1 KB, low 2.2-4.7 KB (13-15 KB).
+  - Where the car-specific data lives today:
+
+    | data | Driver 1 | Driver 2 cars in our port |
+    |---|---|---|
+    | model | lump 28 of the city LEV (resident 0 = entry 5 + choice 0x8009683C) | converted lump 28 (x1.32, fit_model <= 128 verts / ~150 polys) |
+    | textures | the level's permanent car pages (page 5-6 area) | permanent car pages (halved civ textures) + the special slot page (17-18 entries) |
+    | CLUTs / paints | lump 25 (2-3 KB, 5 paints) + car CLUT table 0x800BE9FC | lump 25 (15 KB) |
+    | engine / idle / horn | shared: bank 0 samples 1 / 2 (73,184 B @ 22 kHz), horns 6 / 7 / 8 | car_sfx.bin per city (one bank = engine + idle + horn, 19-31 KB @ 16 kHz; ours 11 kHz) |
+    | lights / wheel points | exe cosmetics table 0x800853D8 (8-10 rows x 100 B per CITY) | cosmetics_day/night.bin (LCF 236 B / model -> 100 B rows) |
+    | wheel size | fixed 73 / rim 101 | car_wheels.bin (plugin hook DrawCarWheels) |
+    | damage | DentCar rows (exe) | dmg_player / dmg_civ / dmg_levels.bin |
+    | shadow | engine's fixed box (370 x 1040) | pps / sps sidecars (cPoints) |
+    | car-car box | exe 186 x 520 | car_boxes.bin (player), spc asset (special) |
+    | handling | D1 thrust 7200 for everyone | THRS (D2 powerRatio), SPTW twist for specials |
+    | siren / lights | cop = resident 1 | specials 8 / 9 / 10 sirens, C137 siren sample |
+- **Names (proposals; sources: https://driver.fandom.com/wiki/Vehicles_in_Driver_2 and
+  https://driver.fandom.com/wiki/Vehicles_in_Driver , fetched 30.10. via the wiki API).** The wiki lists names per city but
+  not the model numbers: the D2 assignment below matches the list order and the body (LCF colBox length / height, wheel
+  size). Every row needs one look on a contact sheet before shipping. Police use the user's rule.
+
+  | city | m0 | m1 | m2 | m3 | m4 | m8 | m9 | m10 | m11 | m12 |
+  |---|---|---|---|---|---|---|---|---|---|---|
+  | Chicago | Chicago Police Car (body likely the 1976 Plymouth Gran Fury) | 1972 Oldsmobile 442 | 1974 Oldsmobile Delta 88 | 1976 Mercury Monarch | 1979 Dodge Tradesman (van) | Ward LaFrance Ambassador fire truck | Ford F-800 armored car | International Harvester S-Series school bus | (cut semi, unused) | 1970 Buick GSX |
+  | Havana | Havana Police Car | 1957 Dodge Kingsway | 1950 Chevrolet Styleline De Luxe | 1953 Chevrolet Bel Air | 1973 Volkswagen Combi | 1975 International Harvester Loadstar flatbed | 1975 International Harvester Loadstar box truck | 1966 GM TDH 5303 bus | 1956 Chevrolet Task Force 3100 | 1970 Austin Mini |
+  | Las Vegas | Las Vegas Police Car | 1971 Dodge Challenger R/T SE | 1973 Mercury Cougar | 1972 Lincoln Continental Mark IV | 1973 Chevrolet K5 Blazer (unsure; St. Regis is the other candidate) | 1986 Lincoln Town Car stretch limousine | 1987 Ford F-350 ambulance | 1999 International 4000-Series box truck | 1977 Chevrolet K-10 | 1957 Ford Ranchero |
+  | Rio | Rio Police Car | 1964 Ford Thunderbird | 1971 Ford Corcel GT | 1974 Mercedes-Benz 450SL | 1965 Plymouth Valiant (or 1986 Dodge Ram) | 1956 GMC Pumper fire truck | 1956 Dodge C-Series | Flxible New Look bus | Cadillac Brougham stretch limousine | 1967 International Harvester Fleetstar |
+
+  The wiki names one more car per city than there are civilian slots (Chicago: Gran Fury; Havana: Chrysler Windsor; Las
+  Vegas: St. Regis; Rio: Dodge Ram). The extra one is most likely the police body, or the m3 / m4 slot; the contact sheet
+  decides. Driver 1: the wiki gives 19 player cars (e.g. 1970 Buick Skylark = "PC version: main car in Miami", 1974 Ford
+  Gran Torino Elite, 1969 Chevrolet Camaro Z28, 1961 Ferrari 250 GT SWB, 1955 Ford Thunderbird, 1976 Mercury Monarch
+  Taxi ...) and the non-playable cars per city (Miami 11, SF 11, LA 2, NY 10). No source ties them to the 37 lump
+  entries, so until a contact sheet matches them: cops "<City> Police Car" (entry 0 per city), New York's taxi model
+  "New York Taxi", the rest "Traffic Car N" with the wiki candidates listed for the user.
+- **Engine / data plan ("one arbitrary car in any city", PS1-native):**
+  1. Car pack per model (converter / package; Polish): model (clean / damage / low, fitted like fit_model), its textures as
+     ONE slot image (the special-slot format: <= 31 entries per page, D2 cars 12-21) + CLUTs / paints, cosmetics row (lights,
+     wheel points, ride, thrust tail), wheel size, car-car box (+ cog offset), shadow corners, DentCar / damage rows,
+     handling words (thrust, twist), sound bank (engine + idle + horn, siren for police). D1 cars need the reverse
+     conversion (D1 units already; D1 wheel / box constants as their values; D1 engine sample shared -> its own pack).
+  2. Loader at level start (guest code; plugin first): the player is resident 0 = lump entry 5 + choice. Replace that
+     entry's model pointers (clean 0x800A1AB0[0], damage, low) with the pack's, upload the slot image to a reserved car
+     slot (the special-slot path already does this for model 5 incl. CLUTs; reuse it for car 0), point the player rows
+     (cosmetics entry 0, PBX / PBZ, THRS, wheel, shadow, DentCar row, horn / engine slots 1 / 2 / 27) at the pack.
+     Choice 0x8009683C stays the index into a per-level 1-row table, so D1's own code paths still work.
+  3. Budgets: car polygon buffer 666 entries (player ~250 polys, AI 3 x ~150: fits); VRAM: one extra slot page per
+     foreign car (D2 cities already reserve the special slot; D1 cities need a free 256 x 256 4-bit area: the minimap
+     cache quadrant shows how tight it is -> per-city VRAM survey); SPU: the player engine + idle go into the music block's
+     tail (D2 cities 21-37 KB free; D1 cities only 15.6 KB after the largest song, 86,756 B) -> D2 engines (<= 18,992 B @
+     11 kHz) do not fit next to D1 songs 2 / 5; D1's engine (73 KB @ 22 kHz) never fits a D2 city's tail (37 KB @ 11 kHz,
+     26 KB @ 8 kHz) -> trim D1's loop to one cycle or 8 kHz + shorter idle; horns 1.5-6.3 KB fit the reserved horn slots.
+  4. Physics: Driver 1 uses one handling set for every car (only thrust differs via C35T); D2's powerRatio / mass /
+     twistRate / traction / susCoeff per model -> per-car words (THRS today; mass / traction / twist need exe sites).
+  5. Select screen: frontend pages like the map / cheat select (FRONTEND.BIN overlay patches + plugin rows), the choice
+     stored as a model id; preview pictures from D2's frontend car images (not located yet) or rendered thumbnails.
+  - Risks: VRAM in D1 cities (no free car slot), SPU tails in D1 cities, police cars (siren + lights tied to resident 1 /
+    car +0x12E), big specials as player (bus / fire truck: ride height C144, box, camera distance), the C58 polygon cap
+    with a D2 player car + D2 traffic, CLUT table rows (car CLUT table 0x800BE9FC holds 5 paints per page).
+
+### Names (Design, 30.10.)
+- Thumbnails: `design/previews/out/cars/<game>_<city>_m<NN>.png` (320x200, 3/4 front, each texture's default CLUT, same camera / light / background), contact sheets `design/previews/out/cars/*_sheet*.png` (<= 20 cars, labelled with the proposals below). Generator (offline: LEV car models + texture pages + lump 25 paints; wheels from the D2 LCF, from body proportions for D1; no game): `design/previews/prep_cars_src.py WORK`, `render_cars.py WORK out/cars`, `car_sheets.py out/cars out/cars`; names in `design/previews/car_names.json`.
+- **D1 count: 44 entries, 39 distinct by exact vertex / polygon geometry** (Analyst: 37 by looser matching; exact duplicates here: NY 0 = Miami 0, Interview 5 and Training 5 = Miami 5, Training 1 / 2 = Miami 1 / 2; duplicates are rendered with their own level's textures). D2: 39 as listed.
+- **Corrections to the Analyst's D2 slot order (the eye beats the wiki list order):** Havana m4 is the 1950s pickup (Task Force 3100) and m11 the VW Combi (Analyst had them swapped); Las Vegas m4 is the pickup (K-10) and m11 the K5 Blazer (swapped); Havana m2 / m3 look like 1953 Bel Air / 1950 Styleline (reverse of the list order, medium); Rio m4 is a pickup = Dodge Ram, so the Valiant is the police body.
+- Confidence: high = livery / unmistakable shape or label; medium = shape fits the wiki name; low = guess (wiki list order or period look only); `-` = no name proposed (use "Traffic Car N"; candidates in the notes). Driver 1 names are by eye only (no wiki mapping): check against the sheets.
+
+| game | city | model | proposed name | confidence | source / notes |
+|---|---|---|---|---|---|
+| D1 | Miami | m00 | Miami Police Car | high | livery |
+| D1 | Miami | m01 | 1974 Ford Gran Torino Elite | low | vinyl-roof coupe, stacked quad lamps |
+| D1 | Miami | m02 | Traffic Car 2 | - | blue hardtop, wide low grille; candidates 1971 Ford Torino / 1972 Mercury Montego |
+| D1 | Miami | m05 | 1970 Buick Skylark | low | black muscle coupe; wiki: 'main car in Miami (PC)' |
+| D1 | Miami | m06 | 1978 Oldsmobile Cutlass Supreme | low | red, white vinyl roof, vertical grille |
+| D1 | Miami | m07 | Traffic Car 7 | - | silver wedge coupe; candidates 1976 Chevrolet Monte Carlo / 1974 Ford Gran Torino |
+| D1 | Miami | m08 | 1969 Chevrolet Camaro Z28 | medium | blue, black hood/deck stripes |
+| D1 | San Francisco | m00 | San Francisco Police Car | high | livery |
+| D1 | San Francisco | m01 | Traffic Car 1 (station wagon) | - | late-70s full-size wagon; candidates Ford LTD Country Squire / Chevrolet Caprice Estate |
+| D1 | San Francisco | m02 | Traffic Car 2 | - | blue 4-door sedan |
+| D1 | San Francisco | m05 | Traffic Car 5 | - | dark 2-door hardtop |
+| D1 | San Francisco | m06 | San Francisco Taxi | high | yellow cab, TAXI roof sign |
+| D1 | San Francisco | m07 | Traffic Car 7 (pickup) | - | late-70s pickup; candidates Dodge D-Series / Chevrolet C10 |
+| D1 | San Francisco | m08 | Traffic Car 8 | - | tan 2-door hardtop |
+| D1 | Los Angeles | m00 | Los Angeles Police Car | high | livery |
+| D1 | Los Angeles | m01 | Traffic Car 1 (pickup) | - | pale blue pickup |
+| D1 | Los Angeles | m02 | Traffic Car 2 | - | pale blue 4-door sedan |
+| D1 | Los Angeles | m05 | Traffic Car 5 | - | blue-grey 4-door |
+| D1 | Los Angeles | m06 | Traffic Car 6 | - | gold/brown 2-door coupe; candidate 1977 Chevrolet Camaro |
+| D1 | Los Angeles | m07 | Los Angeles Police Car (player cop) | medium | second police model |
+| D1 | Los Angeles | m08 | Traffic Car 8 | - | green muscle hardtop |
+| D1 | New York | m00 | New York Police Car | high | livery (shares Miami's police geometry) (same geometry as d1_miami_m00) |
+| D1 | New York | m01 | Traffic Car 1 | - | black 4-door |
+| D1 | New York | m02 | New York Taxi (dark livery) | low | black body with TAXI roof sign |
+| D1 | New York | m05 | Traffic Car 5 | - | red 2-door |
+| D1 | New York | m06 | New York Taxi | high | yellow cab with checker stripe |
+| D1 | New York | m07 | New York Police Car (player cop) | medium | second police model |
+| D1 | New York | m08 | Traffic Car 8 | - | blue-grey 2-door; candidate 1969 Chevrolet Camaro |
+| D1 | New York | m09 | Traffic Car 9 | - | black 4-door limousine-like sedan |
+| D1 | Newtown (CREDITS.LEV) | m00 | (placeholder, not a car) | high | 25-vertex cop box |
+| D1 | Newtown (CREDITS.LEV) | m01 | Traffic Car 1 (British coupe) | - | blue coupe; candidate Jaguar XJ-S |
+| D1 | Newtown (CREDITS.LEV) | m02 | Traffic Car 2 (British saloon) | - | blue 4-door |
+| D1 | Newtown (CREDITS.LEV) | m05 | Traffic Car 5 (British saloon) | low | green saloon with UK plate; candidate Jaguar XJ6 |
+| D1 | Interview | m00 | Interview Police Car | high | livery |
+| D1 | Interview | m01 | Traffic Car 1 | - | blue coupe |
+| D1 | Interview | m02 | Traffic Car 2 (pickup) | - | blue pickup |
+| D1 | Interview | m05 | Traffic Car 5 | - |  (same geometry as d1_miami_m05) |
+| D1 | Interview | m06 | Traffic Car 6 (untextured) | - | flat grey placeholder shell |
+| D1 | Interview | m07 | Traffic Car 7 (untextured) | - | flat grey placeholder shell |
+| D1 | Interview | m08 | Traffic Car 8 (untextured) | - | flat grey placeholder shell |
+| D1 | Training | m00 | Training Police Car (untextured) | - | flat grey cop shell |
+| D1 | Training | m01 | Traffic Car 1 | - |  (same geometry as d1_miami_m01) |
+| D1 | Training | m02 | Traffic Car 2 | - |  (same geometry as d1_miami_m02) |
+| D1 | Training | m05 | Traffic Car 5 | - |  (same geometry as d1_miami_m05) |
+| D2 | Chicago | m00 | Chicago Police Car (body: 1976 Plymouth Gran Fury) | medium | wiki extra car + boxy 4-door body |
+| D2 | Chicago | m01 | 1972 Oldsmobile 442 | medium | wiki order; gold coupe, quad-lamp grille |
+| D2 | Chicago | m02 | 1974 Oldsmobile Delta 88 | medium | wiki order; long-hood 4-door |
+| D2 | Chicago | m03 | 1976 Mercury Monarch | low | wiki order; blue vinyl-roof sedan/coupe |
+| D2 | Chicago | m04 | 1979 Dodge Tradesman | medium | visual: Dodge van nose; wiki order |
+| D2 | Chicago | m08 | Ward LaFrance Ambassador fire truck | medium | visual (CHICAGO FIRE DEPT livery) |
+| D2 | Chicago | m09 | Ford F-800 armored truck | medium | visual (armoured box body); wiki order |
+| D2 | Chicago | m10 | International Harvester S-Series school bus | medium | visual (yellow school bus) |
+| D2 | Chicago | m12 | 1970 Buick GSX | high | visual: Stage 1 hood stripes; wiki secret car |
+| D2 | Havana | m00 | Havana Police Car (body: 1957 Chrysler Windsor) | medium | wiki extra car + tail-fin 4-door |
+| D2 | Havana | m01 | 1957 Dodge Kingsway | medium | wiki order; finned sedan |
+| D2 | Havana | m02 | 1953 Chevrolet Bel Air | medium | visual: chrome spear + bumper guards (wiki order says Styleline first: swapped with m3) |
+| D2 | Havana | m03 | 1950 Chevrolet Styleline De Luxe | medium | visual: rounded 1949-52 body |
+| D2 | Havana | m04 | 1956 Chevrolet Task Force 3100 | high | visual: this slot is the pickup (the VW van is m11) |
+| D2 | Havana | m08 | 1975 International Harvester Loadstar flatbed | medium | visual (flatbed) |
+| D2 | Havana | m09 | 1975 International Harvester Loadstar box truck | medium | visual (box body) |
+| D2 | Havana | m10 | 1966 GM TDH 5303 bus | medium | visual (GM old-look bus) |
+| D2 | Havana | m11 | 1973 Volkswagen Combi | high | visual: this slot is the VW van (the pickup is m4) |
+| D2 | Havana | m12 | 1970 Austin Mini | medium | visual (Mini estate-like body, wiki secret car) |
+| D2 | Las Vegas | m00 | Las Vegas Police Car (body: 1980 Dodge St. Regis) | medium | wiki extra car + boxy 4-door |
+| D2 | Las Vegas | m01 | 1971 Dodge Challenger R/T SE | medium | visual: orange coupe; wiki order |
+| D2 | Las Vegas | m02 | 1973 Mercury Cougar | medium | wiki order; gold hardtop |
+| D2 | Las Vegas | m03 | 1972 Lincoln Continental Mark IV | medium | visual: formal grille + vinyl roof |
+| D2 | Las Vegas | m04 | 1977 Chevrolet K-10 | medium | visual: this slot is the pickup (the Blazer is m11) |
+| D2 | Las Vegas | m08 | 1986 Lincoln Town Car stretch limousine | medium | visual (limo); wiki order |
+| D2 | Las Vegas | m09 | 1987 Ford F-350 ambulance | medium | visual (box ambulance '88') |
+| D2 | Las Vegas | m10 | 1999 International 4000-Series box truck | medium | visual (box truck) |
+| D2 | Las Vegas | m11 | 1973 Chevrolet K5 Blazer | high | visual: this slot is the Blazer (the pickup is m4) |
+| D2 | Las Vegas | m12 | 1957 Ford Ranchero | high | visual: car-front pickup; wiki secret car |
+| D2 | Rio | m00 | Rio Police Car (body: 1965 Plymouth Valiant) | low | wiki extra car; dark sedan |
+| D2 | Rio | m01 | 1964 Ford Thunderbird | low | wiki order; gold hardtop coupe |
+| D2 | Rio | m02 | 1971 Ford Corcel GT | low | wiki order; red coupe |
+| D2 | Rio | m03 | 1974 Mercedes-Benz 450SL | low | wiki order; orange car with grey roof |
+| D2 | Rio | m04 | 1986 Dodge Ram | medium | visual: this slot is the pickup |
+| D2 | Rio | m08 | Flxible New Look bus | medium | visual (bus) |
+| D2 | Rio | m09 | 1956 Dodge C-Series | medium | visual (50s pickup) |
+| D2 | Rio | m10 | 1956 GMC Pumper fire truck | medium | visual (ladder fire truck) |
+| D2 | Rio | m11 | Cadillac Brougham stretch limousine | medium | visual (limo) |
+| D2 | Rio | m12 | 1967 International Harvester Fleetstar | medium | visual (tractor cab) |
+- **C147 (a) bisect (Polish 30.10., vegas7, runner night start shot, player car crop brightness; lit = 40, black = 7):**
+  the header bytes (+6 / +7) are NOT the cause (vegas8_night with the day's headers: still 6.9). Hybrid night levels:
+  day level as night 40.2 (= Infrastructure's finding) | + day .spc.bin 6.9 | day level + night permanent / special pages
+  40.3 | night + day car lumps 25 / 28 6.9 | night + day in-memory models 6.8 | night + day area data (spooled + spool
+  info + names / texinfo) 40.2 | night + day area data only 40.2 | night + day AREA PAGES only 40.2 | night + day area
+  models only 7.5 | day area pages 0-4 only 7.4 | day area pages 10-13 only 40.2 | **day area page 12 only 40.2** | day
+  page 13 only 6.8. -> the night records of area page 12 make the player's car black. Page 12 night holds 20 textures (day
+  17; S1 overlays PORTACAB / WALLBP6 / VTILES2C / CPARKFL2 / CPARKW5), and in area 0's record its CLUTs carry hundreds of
+  opaque-black 0x8000 texels (FREMNT05 1059, SHPBOT02 1536, WALL5 1197, GHOSTROK 618 ...; day: 0). The car's own
+  polygons / palettes / pages are identical day and night, so the link is at runtime (which VRAM page / CLUT the player's
+  car - Vegas choice 0 = civilian model 1 with a BLANK special pair - samples, vs area page 12's slot): Infrastructure's
+  VRAM / primitive tools. Las Vegas only (Rio's choice 0 also has a blank pair and is fine).
+- **C151 fix (Polish 30.10., data, cause = Infrastructure's NCLIP finding):** polish_cars.fit_model CHI_POLISH_FITLARGE=1: in every
+  merged pair the larger triangle is the one the quad drawer tests (textured quads: A = ring (x, s_a, s_b) before the GPU
+  swap; flat quads: B = (s_a, d, s_b)); player cars + CHI_POLISH_CARS_FITANGLE=5 (was 30). Player / special polygons at 5 deg:
+  Chicago max 213 (mini-sized 12), Havana 219 (mini), Las Vegas 194, Rio 219 - all <= 260; AI fits unchanged (all pairs;
+  note: Rio's special-slot placeholder model 10 fits to 152 > 150 already before this change). Levels chi10 / hav12 /
+  vegas9 / rio8 (= chi9 / hav11 / vegas8 / rio7 + these): only lump 28 + .dmg / .lvl / .spc differ. In game (polish 4470):
+  Havana mini day + night roof complete from the chase view, Havana choice 2 (bus, model 10) rear / roof complete.

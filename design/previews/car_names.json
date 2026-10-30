@@ -1,0 +1,417 @@
+{
+ "d2_chicago_m00.png": {
+  "name": "Chicago Police Car (body: 1976 Plymouth Gran Fury)",
+  "conf": "medium",
+  "src": "wiki extra car + boxy 4-door body"
+ },
+ "d2_chicago_m01.png": {
+  "name": "1972 Oldsmobile 442",
+  "conf": "medium",
+  "src": "wiki order; gold coupe, quad-lamp grille"
+ },
+ "d2_chicago_m02.png": {
+  "name": "1974 Oldsmobile Delta 88",
+  "conf": "medium",
+  "src": "wiki order; long-hood 4-door"
+ },
+ "d2_chicago_m03.png": {
+  "name": "1976 Mercury Monarch",
+  "conf": "low",
+  "src": "wiki order; blue vinyl-roof sedan/coupe"
+ },
+ "d2_chicago_m04.png": {
+  "name": "1979 Dodge Tradesman",
+  "conf": "medium",
+  "src": "visual: Dodge van nose; wiki order"
+ },
+ "d2_chicago_m08.png": {
+  "name": "Ward LaFrance Ambassador fire truck",
+  "conf": "medium",
+  "src": "visual (CHICAGO FIRE DEPT livery)"
+ },
+ "d2_chicago_m09.png": {
+  "name": "Ford F-800 armored truck",
+  "conf": "medium",
+  "src": "visual (armoured box body); wiki order"
+ },
+ "d2_chicago_m10.png": {
+  "name": "International Harvester S-Series school bus",
+  "conf": "medium",
+  "src": "visual (yellow school bus)"
+ },
+ "d2_chicago_m12.png": {
+  "name": "1970 Buick GSX",
+  "conf": "high",
+  "src": "visual: Stage 1 hood stripes; wiki secret car"
+ },
+ "d2_havana_m00.png": {
+  "name": "Havana Police Car (body: 1957 Chrysler Windsor)",
+  "conf": "medium",
+  "src": "wiki extra car + tail-fin 4-door"
+ },
+ "d2_havana_m01.png": {
+  "name": "1957 Dodge Kingsway",
+  "conf": "medium",
+  "src": "wiki order; finned sedan"
+ },
+ "d2_havana_m02.png": {
+  "name": "1953 Chevrolet Bel Air",
+  "conf": "medium",
+  "src": "visual: chrome spear + bumper guards (wiki order says Styleline first: swapped with m3)"
+ },
+ "d2_havana_m03.png": {
+  "name": "1950 Chevrolet Styleline De Luxe",
+  "conf": "medium",
+  "src": "visual: rounded 1949-52 body"
+ },
+ "d2_havana_m04.png": {
+  "name": "1956 Chevrolet Task Force 3100",
+  "conf": "high",
+  "src": "visual: this slot is the pickup (the VW van is m11)"
+ },
+ "d2_havana_m08.png": {
+  "name": "1975 International Harvester Loadstar flatbed",
+  "conf": "medium",
+  "src": "visual (flatbed)"
+ },
+ "d2_havana_m09.png": {
+  "name": "1975 International Harvester Loadstar box truck",
+  "conf": "medium",
+  "src": "visual (box body)"
+ },
+ "d2_havana_m10.png": {
+  "name": "1966 GM TDH 5303 bus",
+  "conf": "medium",
+  "src": "visual (GM old-look bus)"
+ },
+ "d2_havana_m11.png": {
+  "name": "1973 Volkswagen Combi",
+  "conf": "high",
+  "src": "visual: this slot is the VW van (the pickup is m4)"
+ },
+ "d2_havana_m12.png": {
+  "name": "1970 Austin Mini",
+  "conf": "medium",
+  "src": "visual (Mini estate-like body, wiki secret car)"
+ },
+ "d2_vegas_m00.png": {
+  "name": "Las Vegas Police Car (body: 1980 Dodge St. Regis)",
+  "conf": "medium",
+  "src": "wiki extra car + boxy 4-door"
+ },
+ "d2_vegas_m01.png": {
+  "name": "1971 Dodge Challenger R/T SE",
+  "conf": "medium",
+  "src": "visual: orange coupe; wiki order"
+ },
+ "d2_vegas_m02.png": {
+  "name": "1973 Mercury Cougar",
+  "conf": "medium",
+  "src": "wiki order; gold hardtop"
+ },
+ "d2_vegas_m03.png": {
+  "name": "1972 Lincoln Continental Mark IV",
+  "conf": "medium",
+  "src": "visual: formal grille + vinyl roof"
+ },
+ "d2_vegas_m04.png": {
+  "name": "1977 Chevrolet K-10",
+  "conf": "medium",
+  "src": "visual: this slot is the pickup (the Blazer is m11)"
+ },
+ "d2_vegas_m08.png": {
+  "name": "1986 Lincoln Town Car stretch limousine",
+  "conf": "medium",
+  "src": "visual (limo); wiki order"
+ },
+ "d2_vegas_m09.png": {
+  "name": "1987 Ford F-350 ambulance",
+  "conf": "medium",
+  "src": "visual (box ambulance '88')"
+ },
+ "d2_vegas_m10.png": {
+  "name": "1999 International 4000-Series box truck",
+  "conf": "medium",
+  "src": "visual (box truck)"
+ },
+ "d2_vegas_m11.png": {
+  "name": "1973 Chevrolet K5 Blazer",
+  "conf": "high",
+  "src": "visual: this slot is the Blazer (the pickup is m4)"
+ },
+ "d2_vegas_m12.png": {
+  "name": "1957 Ford Ranchero",
+  "conf": "high",
+  "src": "visual: car-front pickup; wiki secret car"
+ },
+ "d2_rio_m00.png": {
+  "name": "Rio Police Car (body: 1965 Plymouth Valiant)",
+  "conf": "low",
+  "src": "wiki extra car; dark sedan"
+ },
+ "d2_rio_m01.png": {
+  "name": "1964 Ford Thunderbird",
+  "conf": "low",
+  "src": "wiki order; gold hardtop coupe"
+ },
+ "d2_rio_m02.png": {
+  "name": "1971 Ford Corcel GT",
+  "conf": "low",
+  "src": "wiki order; red coupe"
+ },
+ "d2_rio_m03.png": {
+  "name": "1974 Mercedes-Benz 450SL",
+  "conf": "low",
+  "src": "wiki order; orange car with grey roof"
+ },
+ "d2_rio_m04.png": {
+  "name": "1986 Dodge Ram",
+  "conf": "medium",
+  "src": "visual: this slot is the pickup"
+ },
+ "d2_rio_m08.png": {
+  "name": "Flxible New Look bus",
+  "conf": "medium",
+  "src": "visual (bus)"
+ },
+ "d2_rio_m09.png": {
+  "name": "1956 Dodge C-Series",
+  "conf": "medium",
+  "src": "visual (50s pickup)"
+ },
+ "d2_rio_m10.png": {
+  "name": "1956 GMC Pumper fire truck",
+  "conf": "medium",
+  "src": "visual (ladder fire truck)"
+ },
+ "d2_rio_m11.png": {
+  "name": "Cadillac Brougham stretch limousine",
+  "conf": "medium",
+  "src": "visual (limo)"
+ },
+ "d2_rio_m12.png": {
+  "name": "1967 International Harvester Fleetstar",
+  "conf": "medium",
+  "src": "visual (tractor cab)"
+ },
+ "d1_miami_m00.png": {
+  "name": "Miami Police Car",
+  "conf": "high",
+  "src": "livery"
+ },
+ "d1_miami_m01.png": {
+  "name": "1974 Ford Gran Torino Elite",
+  "conf": "low",
+  "src": "vinyl-roof coupe, stacked quad lamps"
+ },
+ "d1_miami_m02.png": {
+  "name": "Traffic Car 2",
+  "conf": "-",
+  "src": "blue hardtop, wide low grille; candidates 1971 Ford Torino / 1972 Mercury Montego"
+ },
+ "d1_miami_m05.png": {
+  "name": "1970 Buick Skylark",
+  "conf": "low",
+  "src": "black muscle coupe; wiki: 'main car in Miami (PC)'"
+ },
+ "d1_miami_m06.png": {
+  "name": "1978 Oldsmobile Cutlass Supreme",
+  "conf": "low",
+  "src": "red, white vinyl roof, vertical grille"
+ },
+ "d1_miami_m07.png": {
+  "name": "Traffic Car 7",
+  "conf": "-",
+  "src": "silver wedge coupe; candidates 1976 Chevrolet Monte Carlo / 1974 Ford Gran Torino"
+ },
+ "d1_miami_m08.png": {
+  "name": "1969 Chevrolet Camaro Z28",
+  "conf": "medium",
+  "src": "blue, black hood/deck stripes"
+ },
+ "d1_sf_m00.png": {
+  "name": "San Francisco Police Car",
+  "conf": "high",
+  "src": "livery"
+ },
+ "d1_sf_m01.png": {
+  "name": "Traffic Car 1 (station wagon)",
+  "conf": "-",
+  "src": "late-70s full-size wagon; candidates Ford LTD Country Squire / Chevrolet Caprice Estate"
+ },
+ "d1_sf_m02.png": {
+  "name": "Traffic Car 2",
+  "conf": "-",
+  "src": "blue 4-door sedan"
+ },
+ "d1_sf_m05.png": {
+  "name": "Traffic Car 5",
+  "conf": "-",
+  "src": "dark 2-door hardtop"
+ },
+ "d1_sf_m06.png": {
+  "name": "San Francisco Taxi",
+  "conf": "high",
+  "src": "yellow cab, TAXI roof sign"
+ },
+ "d1_sf_m07.png": {
+  "name": "Traffic Car 7 (pickup)",
+  "conf": "-",
+  "src": "late-70s pickup; candidates Dodge D-Series / Chevrolet C10"
+ },
+ "d1_sf_m08.png": {
+  "name": "Traffic Car 8",
+  "conf": "-",
+  "src": "tan 2-door hardtop"
+ },
+ "d1_la_m00.png": {
+  "name": "Los Angeles Police Car",
+  "conf": "high",
+  "src": "livery"
+ },
+ "d1_la_m01.png": {
+  "name": "Traffic Car 1 (pickup)",
+  "conf": "-",
+  "src": "pale blue pickup"
+ },
+ "d1_la_m02.png": {
+  "name": "Traffic Car 2",
+  "conf": "-",
+  "src": "pale blue 4-door sedan"
+ },
+ "d1_la_m05.png": {
+  "name": "Traffic Car 5",
+  "conf": "-",
+  "src": "blue-grey 4-door"
+ },
+ "d1_la_m06.png": {
+  "name": "Traffic Car 6",
+  "conf": "-",
+  "src": "gold/brown 2-door coupe; candidate 1977 Chevrolet Camaro"
+ },
+ "d1_la_m07.png": {
+  "name": "Los Angeles Police Car (player cop)",
+  "conf": "medium",
+  "src": "second police model"
+ },
+ "d1_la_m08.png": {
+  "name": "Traffic Car 8",
+  "conf": "-",
+  "src": "green muscle hardtop"
+ },
+ "d1_ny_m00.png": {
+  "name": "New York Police Car",
+  "conf": "high",
+  "src": "livery (shares Miami's police geometry)"
+ },
+ "d1_ny_m01.png": {
+  "name": "Traffic Car 1",
+  "conf": "-",
+  "src": "black 4-door"
+ },
+ "d1_ny_m02.png": {
+  "name": "New York Taxi (dark livery)",
+  "conf": "low",
+  "src": "black body with TAXI roof sign"
+ },
+ "d1_ny_m05.png": {
+  "name": "Traffic Car 5",
+  "conf": "-",
+  "src": "red 2-door"
+ },
+ "d1_ny_m06.png": {
+  "name": "New York Taxi",
+  "conf": "high",
+  "src": "yellow cab with checker stripe"
+ },
+ "d1_ny_m07.png": {
+  "name": "New York Police Car (player cop)",
+  "conf": "medium",
+  "src": "second police model"
+ },
+ "d1_ny_m08.png": {
+  "name": "Traffic Car 8",
+  "conf": "-",
+  "src": "blue-grey 2-door; candidate 1969 Chevrolet Camaro"
+ },
+ "d1_ny_m09.png": {
+  "name": "Traffic Car 9",
+  "conf": "-",
+  "src": "black 4-door limousine-like sedan"
+ },
+ "d1_newtown_m00.png": {
+  "name": "(placeholder, not a car)",
+  "conf": "high",
+  "src": "25-vertex cop box"
+ },
+ "d1_newtown_m01.png": {
+  "name": "Traffic Car 1 (British coupe)",
+  "conf": "-",
+  "src": "blue coupe; candidate Jaguar XJ-S"
+ },
+ "d1_newtown_m02.png": {
+  "name": "Traffic Car 2 (British saloon)",
+  "conf": "-",
+  "src": "blue 4-door"
+ },
+ "d1_newtown_m05.png": {
+  "name": "Traffic Car 5 (British saloon)",
+  "conf": "low",
+  "src": "green saloon with UK plate; candidate Jaguar XJ6"
+ },
+ "d1_interview_m00.png": {
+  "name": "Interview Police Car",
+  "conf": "high",
+  "src": "livery"
+ },
+ "d1_interview_m01.png": {
+  "name": "Traffic Car 1",
+  "conf": "-",
+  "src": "blue coupe"
+ },
+ "d1_interview_m02.png": {
+  "name": "Traffic Car 2 (pickup)",
+  "conf": "-",
+  "src": "blue pickup"
+ },
+ "d1_interview_m05.png": {
+  "name": "Traffic Car 5",
+  "conf": "-",
+  "src": ""
+ },
+ "d1_interview_m06.png": {
+  "name": "Traffic Car 6 (untextured)",
+  "conf": "-",
+  "src": "flat grey placeholder shell"
+ },
+ "d1_interview_m07.png": {
+  "name": "Traffic Car 7 (untextured)",
+  "conf": "-",
+  "src": "flat grey placeholder shell"
+ },
+ "d1_interview_m08.png": {
+  "name": "Traffic Car 8 (untextured)",
+  "conf": "-",
+  "src": "flat grey placeholder shell"
+ },
+ "d1_training_m00.png": {
+  "name": "Training Police Car (untextured)",
+  "conf": "-",
+  "src": "flat grey cop shell"
+ },
+ "d1_training_m01.png": {
+  "name": "Traffic Car 1",
+  "conf": "-",
+  "src": ""
+ },
+ "d1_training_m02.png": {
+  "name": "Traffic Car 2",
+  "conf": "-",
+  "src": ""
+ },
+ "d1_training_m05.png": {
+  "name": "Traffic Car 5",
+  "conf": "-",
+  "src": ""
+ }
+}

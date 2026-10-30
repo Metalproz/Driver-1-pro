@@ -3724,6 +3724,16 @@ def convert(out_path: str):
             bx = struct.unpack_from("<3h", lcf, offs[d2m] + 212) if d2m is not None and offs[d2m] > 0 else (0, 0, 0)
             box += struct.pack("<3i", *(int(round(v * polish_cars.SCALE)) for v in bx))
         open(out_path + ".box.bin", "wb").write(box)
+        if os.environ.get("CHI_POLISH_CARBOX") == "1":
+            # C150 (Analyst / Polish 30.10.): Driver 2's car-car box per model (initOBox: colBox half x / z of the car's own
+            # model, centred on the drawn body) for the exe box cave's per-model table. <lev>.cbx.bin "CBX1", version 1,
+            # row count, then rows of 7 int16: kind (0 = Driver 1 resident model, index 1..5 = AI slot + 1: 1 cop, 2-4
+            # civilians, 5 special slot; 1 = player choice, index 0..3; 2 = special by Driver 2 model, index = model),
+            # index, Driver 2 model, half x, half z (colBox x SCALE), centre x, centre z (= the body's cog shift, the
+            # converted body's centre relative to the car origin; D1 units). Pursuer narrowing (x 14/16) stays engine-side.
+            rows = polish_cars.carbox_rows(lcf)
+            open(out_path + ".cbx.bin", "wb").write(polish_cars.carbox_blob(rows))
+            print("car-car boxes (C150): %d rows -> %s" % (len(rows), out_path + ".cbx.bin"))
         # C42 r3: wheel size per car (D2 CAR_COSMETICS wheelSize x SCALE; tread +-size, rim size * 1.4142 like D2 cars.c):
         # player choices 0..3 (slots 5..8), then AI resident models 1..3 (1..5 with six models: slots 0..4) -> 7 / 9 int16
         wsz = []

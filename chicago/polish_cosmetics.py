@@ -167,6 +167,13 @@ def thrust_scale(d2: dict) -> int:
 # says. Our body vertices carry the cog (x, z) and the ride raise (polish_cars.cog_shift); the light rows did not -> off
 # by -cog (bus cog.vz 117 x 1.32). CHI_POLISH_LIGHTCOG=1: the 8 light / exhaust / smoke points get the body's shift too.
 LIGHTCOG = os.environ.get("CHI_POLISH_LIGHTCOG", "") == "1"
+# C152 (user 30.10.: "exhaust smoke not at the exhaust"): Driver 1's DrawCar (FUN_8003A698) emits the damage smoke from
+# row slot 6 (+0x30, FUN_80046A1C: x + rand(-64..63), white over 2000 front damage, black over 3000) and the wreck's engine
+# fire from slot 7 (+0x38, FUN_80046C58: x / z + rand(0..63)); Driver 1's own rows hold front-centre points there (LA
+# (0, 10, -490) / (0, 30, -470)). Driver 2's struct is exhaust (rear, slot 6), smoke (front, 7), fire (front, 8), and PS1
+# Driver 2 has no exhaust emitter (REDRIVER2's AddExhaustSmoke is an [A] addition): copying slots 0-7 put the damage smoke
+# at the rear bumper. CHI_POLISH_SMOKEFIX=1: slot 6 <- D2 smoke, slot 7 <- D2 fire (+ the C145 light shift).
+SMOKEFIX = os.environ.get("CHI_POLISH_SMOKEFIX", "") == "1"
 
 
 def light_shift(m: int):
@@ -183,7 +190,10 @@ def d1_row(d2: dict, tail: bytes, f: float = 1.0, sh=(0, 0, 0)) -> bytes:
     +-25 offset (D2 x = +-17 - vx -> D1 x = +-25 - vx' with x' = f * x). sh: light_shift (C145)."""
     out = bytearray()
     r = lambda v: max(-32768, min(32767, int(round(v))))
-    for vx, vy, vz, pad in d2["lights"][:8]:           # D2 order = D1 order; 'fire' has no D1 slot
+    pts = d2["lights"][:8]                            # D2 order = D1 order for 0-5 (head .. police)
+    if SMOKEFIX:                                      # C152: Driver 1's slots 6 / 7 = engine smoke / fire, not exhaust / smoke
+        pts = list(d2["lights"][:6]) + [d2["lights"][7], d2["lights"][8]]
+    for vx, vy, vz, pad in pts:
         out += struct.pack("<4h", r(vx * f + sh[0]), r(vy * f + sh[1]), r(vz * f + sh[2]), 0)
     for i, (vx, vy, vz, pad) in enumerate(d2["wheels"]):
         sg = 1 if i < 2 else -1

@@ -291,9 +291,12 @@ MISSION_BLK_LBA = 63177                         # DRIVER/MISSIONS/MISSION.BLK
 LA_START = (376863, -217530)                    # mission opcode 0x13 player start (x, z)
 # Driver 2 coordinates (a road tile among the tallest blocks, clear of collision
 # boxes); converted to the scaled Driver 1 world with worldscale.to_d1.
+_DRIVE = __import__("cityprofile").drive_start(__import__("cityprofile").P)     # C156: Driver 2's Take a Drive start
 CHICAGO_START_D2 = (tuple(int(v) for v in os.environ["CHI_START"].split(","))
-                    if os.environ.get("CHI_START") else tuple(__import__("cityprofile").P.start_d2))
+                    if os.environ.get("CHI_START") else tuple(_DRIVE[0]))
 CHICAGO_START = worldscale.to_d1(*CHICAGO_START_D2)
+CHICAGO_START_NIGHT = CHICAGO_START if os.environ.get("CHI_START") else worldscale.to_d1(*_DRIVE[1])
+CHICAGO_ROT = _DRIVE[2]
 
 
 FRONTEND_LBA, FRONTEND_BASE = 88, 0x801C0000   # FRONTEND.BIN, loaded at 0x801C0000 (QA-3)
@@ -460,6 +463,14 @@ def city_assets(day, night, adir, xd_src=None):
         shutil.copyfile(box_src[0], box_asset)
     elif os.path.exists(box_asset):
         os.remove(box_asset)
+    cbx_asset = os.path.join(adir, "car_cbx.bin")     # C150: per-model car-car boxes (Polish <lev>.cbx.bin, CBX1)
+    cbx_src = [q + ".cbx.bin" for q in (args.chicago, args.night) if q and os.path.exists(q + ".cbx.bin")]
+    if d2ply and cbx_src and os.environ.get("CHI_C150_DATA", "1") != "0":
+        shutil.copyfile(cbx_src[0], cbx_asset)
+    elif os.path.exists(cbx_asset):
+        os.remove(cbx_asset)
+    night_differs(d2ply and cbx_src and os.environ.get("CHI_C150_DATA", "1") != "0", args, ".cbx.bin",
+                  os.path.join(adir, "car_cbx_night.bin"))
     lvl_asset = os.path.join(adir, "dmg_levels.bin")   # C42 r3: D2 per-polygon damage kinds (.lvl.bin)
     lvl_src = [q + ".lvl.bin" for q in (args.chicago, args.night) if q and os.path.exists(q + ".lvl.bin")]
     if d2ply and lvl_src:
@@ -580,6 +591,8 @@ def city_assets_mode(adir: str, day: str, night: str | None, out_json: str) -> N
             os.remove(q)
     cars, d2ply = city_assets(day, night, adir, xd_src)
     mm = minimap_params(day) if os.environ.get("CHI_MAP_FRAME", "1") != "0" else None
+    import minimap_cal                                 # C154: calibrated frame + <adir>/mapcal.bin (exe c154 words)
+    mm = minimap_cal.apply(P.name, mm, adir)
     surf = os.path.join(adir, "d2_surface.bin")
     if os.environ.get("CHI_D2_SURF", "1") != "0":
         import d2surf_asset
@@ -594,9 +607,10 @@ def city_assets_mode(adir: str, day: str, night: str | None, out_json: str) -> N
         os.remove(prev_asset)
     skies = [polish_sky.sky_bmps(n) for n in ("day", "night", "rain")] if P.sky_raw else []
     pickle.dump(skies, open(out_json + ".skies", "wb"))
-    start = worldscale.to_d1(*P.start_d2)
+    drv = __import__("cityprofile").drive_start(P)     # C156: Driver 2's Take a Drive start (day, night, heading)
+    start, start_n = worldscale.to_d1(*drv[0]), worldscale.to_d1(*drv[1])
     json.dump({"city": P.name, "cars": cars, "d2ply": bool(d2ply), "mm": list(mm) if mm else None,
-               "stable_end": stable_pages_end(day), "start": list(start), "water": P.water_level, "rot": P.start_rot,
+               "stable_end": stable_pages_end(day), "start": list(start), "start_night": list(start_n), "water": P.water_level, "rot": drv[2],
                "xd": xd_src}, open(out_json, "w"))
     print("%s assets -> %s (cars 0x%X, start %s)" % (P.label, adir, cars, start))
 
@@ -741,6 +755,8 @@ def main():
         # minimap frame (C12) and Chicago's skies (C10, a relocated SKY.BIN with 3 more skies:
         # Driver 1's 13 stay byte-identical; CHI_SKY=0 keeps the original)
         mm = minimap_params(args.chicago) if os.environ.get("CHI_MAP_FRAME", "1") != "0" else None
+        import minimap_cal                             # C154: calibrated frame + assets/mapcal.bin (exe c154 words)
+        mm = minimap_cal.apply(__import__("cityprofile").P.name, mm, os.path.join(PKG, "assets"))
         print("minimap: %s" % ("Driver 2's map, CITY 3 frame %s" % (mm,) if mm else "LA's (level has LA's overlay)"))
         sky_asset = os.path.join(PKG, "assets", "sky.bin")
         sky = os.environ.get("CHI_SKY", "1") != "0"
@@ -894,10 +910,11 @@ def main():
             f.write(struct.pack("<8I4i8I6I3I", *entry, *LA_START, *CHICAGO_START, *(night or [0] * 8),
                                 *(mm or [0] * 6), (1 if sky else 0) | (2 if music else 0)
                                 | (4 if sky and laday else 0), stable_end, cars))
-            if laday or xd_entries:                      # C63: + LA day's 8 entry words (37 ints)
-                f.write(struct.pack("<8I", *(laday or [0] * 8)))
-            if xd_entries:                               # C101: + the extra-draw day / night entries (53 ints)
-                f.write(struct.pack("<16I", *xd_entries))
+            f.write(struct.pack("<8I", *(laday or [0] * 8)))   # C63: + LA day's 8 entry words (37 ints; zeros: none)
+            f.write(struct.pack("<16I", *(xd_entries or [0] * 16)))   # C101: + the extra-draw entries (53 ints; zeros: none)
+            f.write(struct.pack("<i", -int(__import__("cityprofile").P.water_level)))   # word 53: water surface (y up)
+            f.write(struct.pack("<i", int(CHICAGO_ROT)))   # word 54: the start heading (C156: D2's, Chicago 0)
+            f.write(struct.pack("<2i", *CHICAGO_START_NIGHT))   # words 55-56: the night start (C156; = day for Chicago)
         nsky = 13 + 3 + (1 if laday else 0)              # the first sky number after Chicago's (and LA day's)
         for dirn, hav in extras:                         # M3: each extra city's sidecar, chicago_slot.bin's layout (55 ints);
             hav_entry, hav_night, hav_xd = city_levels[dirn]   # flags: bit 0 sky, bit 1 music, bits 8-15 its first sky
@@ -908,6 +925,7 @@ def main():
                 f.write(struct.pack("<8I16I", *([0] * 8), *(hav_xd or [0] * 16)))
                 f.write(struct.pack("<i", -int(hav["water"])))   # word 53: the city's water surface (y up)
                 f.write(struct.pack("<i", int(hav.get("rot", 0))))   # word 54: the start heading (4096 = full turn)
+                f.write(struct.pack("<2i", *hav.get("start_night", hav["start"])))   # words 55-56: the night start (C156)
             print("%s slot: skies from %d, cars 0x%X" % (hav["name"].capitalize(), nsky, hav["cars"]))
             nsky += len(hav["skies"]) if sky else 0
         out += [

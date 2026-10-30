@@ -111,6 +111,10 @@ def _model_bytes(cm: bytes, off: int) -> bytes:
 FIT = os.environ.get("CHI_POLISH_CARS_FIT", "1") != "0"
 MAX_VERTS = 128
 FIT_ANGLE = float(os.environ.get("CHI_POLISH_CARS_FITANGLE", "30"))   # R33: max bend between paired triangles (deg)
+# C151 (Infrastructure 30.10.: the mini's roof strip vanished): Driver 1's car-quad drawer FUN_8003E244 culls a whole quad by
+# the NCLIP of its FIRST triangle; a bent merged pair can face away by its first and towards the camera by its second.
+# CHI_POLISH_FITLARGE=1: the larger triangle of every merged pair goes first (with CHI_POLISH_CARS_FITANGLE=5 for players).
+FIT_LARGE = os.environ.get("CHI_POLISH_FITLARGE", "") == "1"
 import math as _math
 FIT_COS = _math.cos(_math.radians(min(FIT_ANGLE, 180.0)))
 
@@ -250,6 +254,16 @@ def fit_model(clean: bytes, damage, fit_cos: float = -2.0):
             out.append(bytes(b))
             continue
         A, B = I[i], I[j]
+        if FIT_LARGE:                                  # C151: the quad drawer culls by its FIRST triangle (textured: A,
+            def _area(tri):                            # flat: B) -> the larger triangle decides the facing
+                p0, p1, p2 = (V[find(v)] for v in tri)
+                ax, ay, az = (p1[c] - p0[c] for c in range(3)); bx, by, bz = (p2[c] - p0[c] for c in range(3))
+                return (ay * bz - az * by) ** 2 + (az * bx - ax * bz) ** 2 + (ax * by - ay * bx) ** 2
+            first_is_a = A[0] != 0
+            if (_area(B[1]) > _area(A[1])) == first_is_a:
+                i, j = j, i
+                A, B = B, A
+                b = P2[i]
         sa_sb = [v for v in A[1] if v in B[1]]
         ux = [k for k in range(3) if A[1][k] not in B[1]][0]
         # A in its winding, rotated to start at its unique vertex: (x, s_a, s_b); B's unique vertex d
@@ -854,3 +868,39 @@ def write_damage_blob(den_path: str, out_path: str):
         layout.append("%s @%d (%d)" % (k, off, len(t[k])))
         off += len(t[k])
     return layout
+
+
+# --- C150 car-car boxes (convert.py CHI_POLISH_CARBOX=1 -> <lev>.cbx.bin; standalone: python polish_cars.py cbx LEV ...) ---
+def carbox_rows(lcf: bytes) -> list:
+    """Rows of 7 int16: kind (0 = Driver 1 resident model, index = AI slot + 1; 1 = player choice 0..3; 2 = special by Driver 2
+    model), index, Driver 2 model, half x, half z (colBox x SCALE), centre x, centre z (the body's cog shift, D1 units)."""
+    import polish_specials
+    offs = struct.unpack_from("<13i", lcf, 0)
+    rows = []
+    def row(kind, idx, d2m):
+        if d2m is None or offs[d2m] <= 0:
+            return
+        bx, _by, bz = struct.unpack_from("<3h", lcf, offs[d2m] + 212)
+        sh = cog_shift(d2m)
+        rows.append(struct.pack("<7h", kind, idx, d2m, int(round(bx * SCALE)), int(round(bz * SCALE)), sh[0], sh[1]))
+    for s in AI_SLOTS:
+        row(0, s + 1, slot_map().get(s))
+    for c in range(4):
+        row(1, c, slot_map().get(5 + c))
+    for m in polish_specials.SPECIALS:
+        row(2, m, m)
+    return rows
+
+
+def carbox_blob(rows) -> bytes:
+    return struct.pack("<4s2i", b"CBX1", 1, len(rows)) + b"".join(rows)
+
+
+import sys as _sys
+if __name__ == "__main__" and len(_sys.argv) > 2 and _sys.argv[1] == "cbx":
+    import inputs
+    lcf = inputs.read(__import__("cityprofile").P.lcf)
+    for path in _sys.argv[2:]:
+        rows = carbox_rows(lcf)
+        open(path + ".cbx.bin", "wb").write(carbox_blob(rows))
+        print(path, [struct.unpack("<7h", r) for r in rows])

@@ -4274,6 +4274,19 @@ shot, spu_*, audio_wav, fntrace / wtrace), the dev-mode watchdog dumps.
 - **C155 (b) fix (exe c155b, CHI_C155B=0 = off):** 0x8002374C (delay-slot nop) 'lw a0, MAPD2(gp)', 0x80023754 'sltiu a0,
   a0, 1': StartXM(!MAPD2) -> Driver 2 cities' music dry, Driver 1 cities wet as before. In game Las Vegas night eon 0x0.
 
+## C158 "AI spawn drop" at D2's Chicago start = runner artefact (Infrastructure #4 31.10.; no game change)
+- **Trace (runner c158_spawn, Chicago day, build-test 82b798c5 + chi10):** every model-5 car (the region's special; COS row
+  5 wheel y -282 vs civilians -133..-142) spawns AND stays at y 278-287 = its own ride height (spawn y = MapHeight - row 0
+  wheel y - 1 + the R35 lift row2 - row5 = 146). No car of any model moved > 120 in its first second (3 runs, ~200 cars).
+  D2 surface at the start: one plane (0, type 343); the nearest stacked cells (0 / -1024 deck) are 12 km east.
+- **Cause of the failures:** c144_wheels followed AI RECORD i (car i + 1) and started a new series only when it saw state 0;
+  Driver 1 reuses a record (despawn + spawn) within one 0.25 s sample, so a special at 281 followed by a civilian at 133
+  in the same record read as a 148 drop (and the reverse as a rise); a cleared car (0, 0, 0) mid-series read as a 135
+  drop. D2's Chicago start lies in a special-rich area (9 special spawns in 12 s), the old start had few. Record churn is
+  normal Driver 1 behaviour (Miami 86, Chicago 85-103, Havana 17 new cars per 12-s drive).
+- **Fix (test only):** c144_wheels reads the car via record byte 0 and starts a new series on a model change, a jump > 3000
+  or a cleared car. Chicago day x2 + night PASS (max swing 14), Havana / Miami PASS.
+
 ## HANDOVER (Infrastructure #3, 30.10. late; context size) - read this first
 - **Builds:** build-dev = fd1c0945 + 'd2 cities 7' package (unchanged). build-test = build-wip 82b798c5 (marked 30.10. 23:34,
   2175 patches) = ready for probe 'd2 cities 9' with chi10/hav12/vegas9/rio8 (env of d2 cities 8 + CHI_POLISH_D2TRAFFIC=1);

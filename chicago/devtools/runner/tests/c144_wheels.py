@@ -4,7 +4,8 @@ the exe words, WDY samples over 2 s (the last car drawn), start shot (compare wi
 D1 city (CITY=miami): WDY stays 0.
 Ride (C144 ride rows ship with the draw offset): the parked player's y over 2 s (swing <= 40, no fall after the start =
 no high spawn) and every AI car that appears during the drive: its y swing over its first 3 s (R35: civilians 0-20,
-specials 1-7 after the fix, 400 before) must stay <= 120."""
+specials 1-7 after the fix, 400 before) must stay <= 120. C158: a record reused between samples starts a new series
+(model change, jump > 3000 or a cleared car), so a special (ride 281 in Chicago) and the civilian after it are not one car."""
 import os, struct, time
 
 from runner.session import CARS, CAR_SIZE, AI_REC
@@ -40,7 +41,7 @@ def run(s):
         ys.append(s.car(0)[1]); time.sleep(0.1)
     s.check("player parked: no bounce / fall after the start", max(ys) - min(ys) <= 40, "y %d..%d" % (min(ys), max(ys)))
     x, y, z, h, _ = s.car(0)
-    seen, swing, hist = {}, {}, {}
+    seen, swing, hist, pos = {}, {}, {}, {}
 
     def tick(_s):
         rec = _s.d.ram(AI_REC, 0x50 * 22)
@@ -50,7 +51,15 @@ def run(s):
             st, model = rec[0x50 * i + 1], rec[0x50 * i + 0x10]
             if st == 0:
                 seen.pop(i, None); continue
-            cy = struct.unpack_from("<i", raw, CAR_SIZE * (i + 1) + 0x1C)[0]
+            cx, cy, cz = struct.unpack_from("<3i", raw, CAR_SIZE * (rec[0x50 * i] + 1) + 0x18)
+            if (cx | cy | cz) == 0:                    # cleared / not yet placed (a respawn in progress)
+                seen.pop(i, None); continue
+            # C158: a record reused between two samples (despawn + spawn within 0.25 s, frequent where specials spawn)
+            # is a NEW car: a model change or a jump > 3000 starts a new series (before, a special at its own ride
+            # height 281 followed by a civilian at 133 in the same record read as a 148 drop)
+            if i in seen and (seen[i][1] != model or abs(cx - pos[i][0]) + abs(cz - pos[i][1]) > 3000):
+                seen.pop(i)
+            pos[i] = (cx, cz)
             if i not in seen:
                 seen[i] = (now, model, [cy])
                 continue

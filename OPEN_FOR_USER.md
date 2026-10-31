@@ -10,12 +10,6 @@ None right now.
 
 ## Checks waiting for you
 
-### Probe "d2 cities 9" (since 31.10.; replaces "d2 cities 8", your save copied)
-1. Minimap: your car sits on the road in all 4 Driver 2 cities (C154); Show Map shows the whole map (C153).
-2. Start: Driver 2's start spot and facing in every city, Chicago now at Driver 2's own start (C156); Havana night music like Driver 2, all D2 music without echo (C155).
-3. Car-to-car contact without gaps (C150); tyre marks match your car (C149); Las Vegas night car no longer dark (C147); mini roof complete (C151); damage smoke from the front (C152).
-Known: at Chicago's new start, a few traffic cars may appear slightly in the air and drop (C158, being fixed).
-
 ### Not yet confirmed from earlier probes (optional, whenever you play)
 - Sky: each Driver 2 city shows its own sky, day and night (C126); no noise at the start of loading (C127).
 - Sounds: Driver 2 sirens; Havana chase music; Driver 2 engine sounds after moving the menu cursor over another city (C120/C121/C137).
@@ -35,6 +29,9 @@ Known: at Chicago's new start, a few traffic cars may appear slightly in the air
 - Havana map fixes: you said you'd send details later (27.10.).
 
 ## Answered (latest first)
+- 31.10. probe "d2 cities 9": minimap, Show Map, Havana night music, tyre marks, mini roof, damage smoke good. Open: Chicago
+  day start must equal Chicago night (C156), mini hitbox when ramming other cars (C150), idle exhaust smoke position for
+  every playable car (C159, part of the car select data), Las Vegas night shows no car at all (C147 regression, HIGH).
 - 30.10. probe "d2 cities 8": night lights per car good, Havana restart no longer drops the car (C148 OK). New: tyre/skid
   marks too wide (C149), car-car collision gaps (C150), mini hollow corner (C151), exhaust smoke position for all D2 cars
   (C152), Show Map cut off (C153), minimap position off in D2 cities (C154), Havana night music unlike D2 + all D2 music

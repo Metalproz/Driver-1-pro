@@ -93,6 +93,7 @@ def run(s):
     for _ in range(D2ROWS[CITY]):
         s.press("down", gap=0.8)
     s.press("cross"); time.sleep(3); s.press("cross")
+    s.car_list_pick()                                   # C157
     s.wait_for(s.in_level, 120, "in level (%s)" % CITY)
     s.wait_world(what=CITY)
     v = s.word(0x80093620) & 15

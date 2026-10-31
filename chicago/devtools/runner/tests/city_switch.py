@@ -35,6 +35,7 @@ def menu_again(s, first, city):
     s.press("cross"); time.sleep(3)
     if city in D2ROWS or city in ("miami", "frisco", "ny", "la"):
         s.press("cross")                                # Day / Night screen: Day (LA without a day level: harmless)
+    s.car_list_pick(d2=city in D2ROWS)                 # C157: the car list after Day / Night (row 0 = own car)
     s.wait_for(s.in_level, 120, "in level (%s, after %s)" % (city, first))
     time.sleep(3)
     if city in D2ROWS:

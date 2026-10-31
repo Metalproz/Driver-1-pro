@@ -50,6 +50,7 @@ def run(s):
     af0 = int(s.d.cmd("audio_stats")["taps"][0]["frames"])
     th = threading.Thread(target=watch, daemon=True); th.start()
     s.press("cross", gap=0.1)                             # Day confirm: the load starts
+    s.car_list_pick()                                     # C157: with car packs the load starts after the car list
     snaps = []
     for _ in range(6):
         time.sleep(0.15)

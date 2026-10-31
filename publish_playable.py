@@ -24,7 +24,7 @@ from pathlib import Path
 APP = Path(__file__).resolve().parent.parent
 DEV = APP / "build-dev"
 NAME = "Driver Chicago (playable)"
-DEFAULT_START_D2 = (9216, 106496)          # build_package.py's default CHICAGO_START_D2
+DEFAULT_START_D2 = (9216, 106496)          # pre-C156 start; spot_table() takes build_package's (Driver 2's Take a Drive)
 
 RUNTIME_FILES = ["Driver_Recompiled.exe", "game.toml", "game_options.toml", "input.ini", "keybinds.ini",
                  "settings.toml", "psx_game_version.txt", "psxrecomp_exe_name-psx-runtime.txt",
@@ -260,7 +260,11 @@ def spot_table() -> str:
     sys.path.insert(0, str(APP / "driver_personal" / "chicago"))
     import worldscale
     hexb = lambda x, z: " ".join("%02x" % c for c in struct.pack("<ii", int(x), int(z)))
-    rows = ["default|%s|normal start (downtown)" % hexb(*worldscale.to_d1(*DEFAULT_START_D2))]
+    # C156 (user 'd2 cities 9': Chicago day still started at the old downtown point): 'default' = the start build_package
+    # writes (cityprofile.drive_start = Driver 2's Take a Drive start), not the pre-C156 constant
+    import cityprofile
+    start = tuple(cityprofile.drive_start(cityprofile.PROFILES["CHICAGO"])[0])
+    rows = ["default|%s|normal start (Driver 2's Take a Drive)" % hexb(*worldscale.to_d1(*start))]
     for k, v in json.loads(SPOTS.read_text(encoding="utf-8")).items():
         note = " ".join(v.get("note", "").replace("|", "/").split())[:100]
         rows.append("%s|%s|%s" % (k, hexb(*worldscale.to_d1(*v["d2"])), note))

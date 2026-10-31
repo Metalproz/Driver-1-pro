@@ -23,6 +23,7 @@ def run(s):
         if CITY == "havana":
             s.press("down", gap=0.8)
         s.press("cross"); time.sleep(3); s.press("cross")
+        s.car_list_pick()                                   # C157
         s.wait_for(s.in_level, 120, "in level (second)")
         time.sleep(3)
     else:

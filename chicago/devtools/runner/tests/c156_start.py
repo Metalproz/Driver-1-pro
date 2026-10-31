@@ -34,5 +34,9 @@ def run(s):
     s.check("start position = D2's (%s)" % ("night" if NIGHT else "day"), abs(x - want[0]) < 600 and abs(z - want[1]) < 600,
             "car (%d, %d) want (%d, %d)" % (x, z, want[0], want[1]))
     if rot is not None:
-        s.check("start heading = D2's %d" % rot, h == rot & 4095 and h2 == rot & 4095, "heading %d -> %d" % (h, h2))
+        # C159: since the player has its D2 car-car box, passing traffic can hit the parked car at the Havana start; a car
+        # pushed > 200 in the 3 s is a collision, not a start heading fault (the heading at the start sample still counts)
+        pushed = abs(x2 - x) + abs(z2 - z) > 200
+        s.check("start heading = D2's %d" % rot, h == rot & 4095 and (h2 == rot & 4095 or pushed),
+                "heading %d -> %d%s" % (h, h2, " (pushed by traffic)" if pushed else ""))
         s.check("script heading rewritten", parsed == rot & 4095, "0x800C7030 = %d" % parsed)

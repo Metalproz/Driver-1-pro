@@ -921,6 +921,182 @@ static void d2sf_unload(void);
 static void sx_reset(void);
 static int s_prev_have, s_prev_state;
 static void preview_vblank(int chicago_row);
+/* ---- C157 car packs (Infrastructure #4 31.10.; NOTES 'C157 design' / 'car pack file format CPK1') ----------------------
+ * A pack replaces the player's car (resident 0 = lump 28 entry 5 + choice 0) through Driver 1's own loaders: H-tex (entry
+ * FUN_800516E4: the special PAIR pages' blocks), H-model (entry FUN_8003BBF8: clean / damage / low pointers of model 0)
+ * and the choice-0 rows of every per-choice table the plugin keeps (pack_apply_assets). Step (a): Driver 2 cities only.
+ * Dev / test: CHI_CARPACK=<file.cpk>. Host-only (M8: the pack becomes a CD file; the CD read of the pair and lump 28 entry 5
+ * point at it). */
+static uint8_t* s_pack; static uint32_t s_pack_n, s_pack_gen;
+static uint32_t s_pack_mem, s_pack_blk;                 /* guest memory: models (32 KB) / one page block (40 KB) */
+static int32_t s_pair_a = -1, s_pair_b = -1;           /* the pair pages seen by H-tex at this level load */
+static int chicago_active(void);
+static const uint8_t* pack_chunk(const char* tag, uint32_t* size) {
+    if (!s_pack || s_pack_n < 12u) return NULL;
+    uint32_t n = (uint32_t)le32(s_pack + 8), p = 12u;
+    for (uint32_t i = 0; i < n && p + 8u <= s_pack_n; i++) {
+        uint32_t sz = (uint32_t)le32(s_pack + p + 4);
+        if (p + 8u + sz > s_pack_n) return NULL;
+        if (!memcmp(s_pack + p, tag, 4)) { if (size) *size = sz; return s_pack + p + 8; }
+        p += 8u + ((sz + 3u) & ~3u);
+    }
+    return NULL;
+}
+static int pack_loaded(void) {
+    static int init;
+    if (!init) {
+        init = 1;
+        const char* e = getenv("CHI_CARPACK");
+        FILE* f = e && *e ? fopen(e, "rb") : NULL;
+        if (f) {
+            fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+            if (sz > 12 && sz < (1 << 20) && (s_pack = (uint8_t*)malloc((size_t)sz)) != NULL) s_pack_n = (uint32_t)fread(s_pack, 1, (size_t)sz, f);
+            fclose(f);
+            if (s_pack && (s_pack_n < 12u || memcmp(s_pack, "CPK1", 4))) { free(s_pack); s_pack = NULL; s_pack_n = 0; }
+            if (s_pack) { s_pack_gen++; fprintf(stdout, "driver.chicago: C157 car pack %s (%u bytes)\n", e, (unsigned)s_pack_n); }
+        }
+    }
+    return s_pack != NULL;
+}
+static int pack_active(void) { return pack_loaded() && chicago_active(); }
+/* the pack's rows become choice 0's in the loaded city set (call after city_assets_load) */
+static void pack_apply_assets(void) {
+    if (!pack_loaded()) return;
+    uint32_t n; const uint8_t* c;
+    if ((c = pack_chunk("COSR", &n)) && n == 100u)
+        for (int t = 0; t < 2; t++) if (s_cos_n[t] >= 25u) memcpy(&s_cos[t][0], c, 100);
+    if ((c = pack_chunk("WHEL", &n)) && n >= 2u) {
+        int16_t w = le16(c);
+        if (s_car_whl_n) s_car_whl[0] = w;
+        for (int t = 0; t < 2; t++) if (s_t_car_whl_n[t]) s_t_car_whl[t][0] = w;
+    }
+    if ((c = pack_chunk("CBOX", &n)) && n >= 8u) {
+        if (s_car_box_n >= 3u) { s_car_box[0] = le16(c); s_car_box[2] = le16(c + 2); }
+        for (int t = 0; t < 2; t++)
+            for (int r = 0; r < s_cbx_n[t]; r++)
+                if (s_cbx[t][r][0] == 1 && s_cbx[t][r][1] == 0) { s_cbx[t][r][3] = le16(c); s_cbx[t][r][4] = le16(c + 2); s_cbx[t][r][6] = le16(c + 4); }
+    }
+    if ((c = pack_chunk("SHDW", &n)) && n == 48u)
+        for (int t = 0; t < 2; t++) if (s_pps_n[t] >= 14u) memcpy(&s_pps[t][2], c, 48);
+    if ((c = pack_chunk("DMGR", &n)) && n == 4u + 4u * 180u && s_dmg_ply_n >= 720u) {
+        memcpy(&s_dmg_ply[0], c + 4, 4u * 75u); memcpy(&s_dmg_ply[300], c + 4 + 300, 4u * 105u);
+    }
+    if ((c = pack_chunk("LVLR", &n)) && n == 256u) {
+        uint32_t nai = s_dmg_lvl_n == 2304u ? 5u : (s_dmg_lvl_n == 1792u ? 3u : 0u);
+        if (nai) memcpy(s_dmg_lvl + 256u * nai, c, 256);
+        for (int t = 0; t < 2; t++) {
+            uint32_t na = s_t_dmg_lvl_n[t] == 2304u ? 5u : (s_t_dmg_lvl_n[t] == 1792u ? 3u : 0u);
+            if (na) memcpy(s_t_dmg_lvl[t] + 256u * na, c, 256);
+        }
+    }
+    if ((c = pack_chunk("SNDB", &n)) && n >= 4u && s_sfx && s_sfx_n >= 8u) {
+        /* engine / idle / horn of the pack: appended to the set's CSX2 as bank 200, the player choice 0's map entry -> 200 */
+        uint32_t mg, old_n; memcpy(&mg, s_sfx, 4); memcpy(&old_n, s_sfx + 4, 4);
+        uint32_t k = (uint32_t)le32(c), q = 4u, add = 0;
+        if (mg == 0x32585343u /* CSX2 */ && old_n <= 40u && k <= 4u) {
+            uint32_t hdr_end = 8u + 20u * old_n + 28u;
+            uint32_t ks[4], rt[4], lp[4], sz[4], at[4];
+            for (uint32_t i = 0; i < k && q + 16u <= n; i++) {
+                ks[i] = (uint32_t)le32(c + q); rt[i] = (uint32_t)le32(c + q + 4); lp[i] = (uint32_t)le32(c + q + 8); sz[i] = (uint32_t)le32(c + q + 12);
+                at[i] = q + 16u; q += 16u + ((sz[i] + 3u) & ~3u);
+                if (q > n) { k = i; break; }
+                add += (sz[i] + 15u) & ~15u;
+            }
+            uint32_t nn = old_n + k, nsz = 8u + 20u * nn + 28u + (s_sfx_n - hdr_end) + add;
+            uint8_t* nb = (uint8_t*)calloc(1, nsz + 16u);
+            if (nb && k) {
+                memcpy(nb, s_sfx, 4); memcpy(nb + 4, &nn, 4);
+                memcpy(nb + 8, s_sfx + 8, 20u * old_n);
+                for (uint32_t i = 0; i < k; i++) {
+                    int32_t h[5] = { 200, (int32_t)ks[i], (int32_t)sz[i], (int32_t)lp[i], (int32_t)rt[i] };
+                    memcpy(nb + 8u + 20u * (old_n + i), h, 20);
+                }
+                uint8_t* map = nb + 8u + 20u * nn;
+                memcpy(map, s_sfx + 8u + 20u * old_n, 28);
+                map[8] = 200;
+                uint32_t dp = 8u + 20u * nn + 28u;
+                memcpy(nb + dp, s_sfx + hdr_end, s_sfx_n - hdr_end); dp += s_sfx_n - hdr_end;
+                for (uint32_t i = 0; i < k; i++) { memcpy(nb + dp, c + at[i], sz[i]); dp += (sz[i] + 15u) & ~15u; }
+                free(s_sfx); s_sfx = nb; s_sfx_n = dp;
+                if (s_sx_map_night_ok) s_sx_map_night[8] = 200;
+                sx_reset();
+                fprintf(stdout, "driver.chicago: C157 car pack sounds: %u samples as bank 200\n", (unsigned)k);
+            } else free(nb);
+        }
+    }
+    s_pack_gen++;
+    fprintf(stdout, "driver.chicago: C157 car pack rows applied to choice 0\n");
+}
+/* H-tex: FUN_800516E4(vram xy *, clut xy *, page, block *) from the pair loader (ra 0x80051FE8) or the restart re-read of
+ * the first pair page (ra 0x80052228): a3 -> the pack's page block (Driver 1 then allocates its CLUTs and tpage itself) */
+static void pack_tex_entry(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    uint32_t ra = cpu->gpr[31];
+    if ((ra != 0x80051FE8u && ra != 0x80052228u) || !pack_active() || psx_mod_read_word(0x8009683Cu) != 0u) return;
+    int32_t page = (int32_t)cpu->gpr[6];
+    int is_a = ra == 0x80052228u || s_pair_a < 0 || page == s_pair_a;
+    if (ra == 0x80051FE8u) { if (is_a) s_pair_a = page; else s_pair_b = page; }
+    uint32_t n; const uint8_t* c = pack_chunk(is_a ? "PGA " : "PGB ", &n);
+    if (!c || n < 4u || n > 40960u) return;
+    if (!s_pack_blk) s_pack_blk = psx_mod_alloc_guest_memory(40960u, 16u);
+    if (!s_pack_blk) return;
+    for (uint32_t i = 0; i < n; i += 4u) {
+        uint32_t w = 0; memcpy(&w, c + i, (n - i) < 4u ? (n - i) : 4u);
+        psx_mod_write_word(s_pack_blk + i, w);
+    }
+    cpu->gpr[7] = s_pack_blk;
+    fprintf(stdout, "driver.chicago: C157 pair page %d <- pack %s (%u B)\n", (int)page, is_a ? "A" : "B", (unsigned)n); fflush(stdout);
+}
+static uint32_t pack_put_model(uint32_t dst, const uint8_t* blob, uint32_t n) {
+    /* blob = int size + MODEL; offsets +0x10..+0x1C made absolute (FUN_80052944), page bytes 0xFA / 0xFB -> the pair */
+    uint32_t size = (uint32_t)le32(blob);
+    if (size + 4u > n || size < 0x24u) return 0;
+    const uint8_t* m = blob + 4;
+    for (uint32_t i = 0; i < size; i += 4u) {
+        uint32_t w = 0; memcpy(&w, m + i, (size - i) < 4u ? (size - i) : 4u);
+        psx_mod_write_word(dst + i, w);
+    }
+    for (uint32_t o = 0x10u; o <= 0x1Cu; o += 4u) {
+        int32_t off = le32(m + o);
+        if (off > 0 && (uint32_t)off < size) psx_mod_write_word(dst + o, dst + (uint32_t)off);
+    }
+    static const uint8_t psize[32] = { 8, 12, 16, 24, 20, 20, 28, 32, 8, 12, 16, 16, 0, 0, 0, 0,
+                                       12, 12, 12, 16, 20, 20, 24, 24, 0, 0, 0, 0, 0, 0, 0, 0 };
+    uint32_t np = (uint32_t)(uint16_t)le16(m + 0xE), p = (uint32_t)le32(m + 0x14);
+    for (uint32_t i = 0; i < np && p + 2u < size; i++) {
+        uint32_t ty = m[p] & 31u;
+        /* textured types carry the page at +1: 4, 5, 9, 10, 11, 17 (low models too, Polish 31.10.) and 20-23 */
+        if ((0x00F00E30u >> ty) & 1u || ty == 17u) {
+            uint8_t pg = m[p + 1];
+            if (pg == 0xFAu && s_pair_a >= 0) psx_mod_write_byte(dst + p + 1u, (uint8_t)s_pair_a);
+            if (pg == 0xFBu && s_pair_b >= 0) psx_mod_write_byte(dst + p + 1u, (uint8_t)s_pair_b);
+        }
+        if (!psize[ty]) break;
+        p += psize[ty];
+    }
+    return (size + 15u) & ~15u;
+}
+/* H-model: FUN_8003BBF8 (group build; after FUN_800527BC loaded the 6 residents, before LoadCosmetics) */
+static void pack_model_entry(struct CPUState* cpu, uint32_t address) {
+    (void)cpu; (void)address;
+    if (!pack_active() || psx_mod_read_word(0x8009683Cu) != 0u) return;
+    if (s_pair_a < 0 || s_pair_b < 0) { fprintf(stdout, "driver.chicago: C157 pack models skipped (pair pages not seen)\n"); return; }
+    if (!s_pack_mem) s_pack_mem = psx_mod_alloc_guest_memory(32768u, 16u);
+    if (!s_pack_mem) return;
+    static const char* tags[3] = { "MCLN", "MDMG", "MLOW" };
+    static const uint32_t arr[3] = { 0x800A1AB0u, 0x800A11E0u, 0x800A11F8u };
+    uint32_t at = s_pack_mem;
+    for (int k = 0; k < 3; k++) {
+        uint32_t n; const uint8_t* c = pack_chunk(tags[k], &n);
+        if (!c) continue;
+        uint32_t used = (at - s_pack_mem) + n < 32768u ? pack_put_model(at, c, n) : 0u;
+        if (!used) { fprintf(stdout, "driver.chicago: C157 pack model %s rejected\n", tags[k]); continue; }
+        psx_mod_write_word(arr[k], at);
+        at += used;
+    }
+    fprintf(stdout, "driver.chicago: C157 pack models in (pair %d / %d, %u B)\n", (int)s_pair_a, (int)s_pair_b, (unsigned)(at - s_pack_mem)); fflush(stdout);
+    s_pair_a = s_pair_b = -1;
+}
 static int city_assets_load(int city) {
     int old = s_assets_city;
     preview_vblank(0);                               /* LA's picture back before another city's preview */
@@ -1055,6 +1231,7 @@ static int city_assets_load(int city) {
     s_prev_have = 0; s_prev_state = -1;
     preview_load();
     fprintf(stdout, "driver.chicago: %s assets loaded\n", s_d2c[city].name);
+    pack_apply_assets();                             /* C157: a car pack's rows become choice 0's */
     return 1;
 }
 
@@ -1631,8 +1808,201 @@ static void variant_parse(uint32_t mission) {
         apply_variant(0u, "not Take a Ride: Los Angeles");
 }
 
+/* ---- C157 car select screen (FRONTEND option B, Infrastructure #4 31.10.; NOTES 'C157 design' Menu) --------------------
+ * The Day/Night submenu 0x801C4AE4 reads its row table / drawn list through 11 overlay words that the plugin points at a
+ * guest block (and its confirm reads day / night from 0x801D2DBC instead of its cursor). Phase 1 = Day / Night as before;
+ * when the highlighted city has car packs (step a: a Driver 2 city), cross keeps the screen up (confirm NOP_FN) and the same
+ * screen becomes the car list (phase 2: 8 rows per page, left / right turn the page); cross on a car runs Driver 1's real
+ * confirm. Cars: assets/cars/index.bin ("CIX1", n, n x {file 32, name 48, game, city, model, flags}); row 0 of page 1 =
+ * the city's own car. Host-only (M8: a guest stub as the phase-1 confirm in a FRONTEND cave). CHI_C157_MENU=0: off. */
+#define DN_CURSOR    0x801D2DC0u
+#define DN_MIRROR    0x801D2DB8u
+#define DN_DAYNIGHT  0x801D2DBCu
+#define DN_HIGHLIGHT 0x001C4A2Cu
+#define DN_LEAVE     0x001C4A50u
+#define DN_CONFIRM   0x001C4A7Cu
+#define CM_ROWS      8
+typedef struct { char file[32]; char name[48]; uint8_t game, city, model, flags; } CarRow;
+static CarRow s_cars[160]; static int s_cars_n = -1;
+static int s_car_sel = -1;                                  /* chosen car (index into s_cars), -1 = the city's own */
+static uint32_t s_cm_blk;                                   /* guest: table +0 (12 x 16), list +0x100, strings +0x200 */
+static int s_cm_phase, s_cm_page, s_cm_open, s_cm_blk_armed;
+static uint32_t s_cm_pad_prev;
+static void cars_index_load(void) {
+    if (s_cars_n >= 0) return;
+    s_cars_n = 0;
+    FILE* f = fopen(ASSET_ROOT "cars/index.bin", "rb");
+    if (!f) return;
+    uint32_t h[2] = { 0, 0 };
+    if (fread(h, 4, 2, f) == 2u && h[0] == 0x31584943u)    /* "CIX1" */
+        s_cars_n = (int)fread(s_cars, sizeof(CarRow), h[1] < 160u ? h[1] : 160u, f);
+    fclose(f);
+    for (int i = 0; i < s_cars_n; i++) { s_cars[i].file[31] = 0; s_cars[i].name[47] = 0; }
+    fprintf(stdout, "driver.chicago: C157 %d cars in the select list\n", s_cars_n);
+}
+/* load (or drop) the chosen car's pack; the city's rows are reloaded so a dropped pack leaves no trace */
+static void pack_select(int idx) {
+    free(s_pack); s_pack = NULL; s_pack_n = 0;
+    if (idx >= 0 && idx < s_cars_n) {
+        char path[256];
+        snprintf(path, sizeof path, "%scars/%s", ASSET_ROOT, s_cars[idx].file);
+        FILE* f = fopen(path, "rb");
+        if (f) {
+            fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+            if (sz > 12 && sz < (1 << 20) && (s_pack = (uint8_t*)malloc((size_t)sz)) != NULL) s_pack_n = (uint32_t)fread(s_pack, 1, (size_t)sz, f);
+            fclose(f);
+        }
+        if (s_pack && (s_pack_n < 12u || memcmp(s_pack, "CPK1", 4))) { free(s_pack); s_pack = NULL; s_pack_n = 0; }
+        fprintf(stdout, "driver.chicago: C157 car %d '%s' (%s, %u bytes)\n", idx, s_cars[idx].name, path, (unsigned)s_pack_n);
+    } else fprintf(stdout, "driver.chicago: C157 the city's own car\n");
+    s_car_sel = s_pack ? idx : -1;
+    s_pack_gen++;
+    if (s_assets_city >= 0) city_assets_load(s_assets_city);   /* fresh rows (+ the pack's for choice 0) */
+}
+static uint32_t cm_str(uint32_t at, const char* s) {
+    size_t n = strlen(s) + 1;
+    for (size_t k = 0; k < n; k += 4) {
+        uint32_t w = 0;
+        for (size_t b = 0; b < 4 && k + b < n; b++) w |= (uint32_t)(uint8_t)s[k + b] << (8 * b);
+        psx_mod_write_word(at + (uint32_t)k, w);
+    }
+    return at + (uint32_t)((n + 3) & ~(size_t)3);
+}
+static int cm_rows_on_page(int page) {
+    int total = s_cars_n + 1, left = total - page * CM_ROWS;
+    return left < 0 ? 0 : (left > CM_ROWS ? CM_ROWS : left);
+}
+/* phase 1: Day / Night (Driver 1's rows); phase 2: car rows of s_cm_page */
+static void cm_tables(int car_mode) {
+    uint32_t tab = s_cm_blk, lst = s_cm_blk + 0x100u, str = s_cm_blk + 0x200u;
+    int n;
+    if (s_cm_phase == 0) {
+        n = 2;
+        for (int r = 0; r < 2; r++) {
+            psx_mod_write_word(tab + 16u * r + 0u, DN_HIGHLIGHT);
+            psx_mod_write_word(tab + 16u * r + 4u, DN_LEAVE);
+            psx_mod_write_word(tab + 16u * r + 8u, car_mode ? NOP_FN : DN_CONFIRM);
+            uint32_t o = (uint32_t)(1 - r);
+            psx_mod_write_word(tab + 16u * r + 12u, (uint32_t)r | ((uint32_t)r << 8) | (o << 16) | (o << 24));
+        }
+        static const uint32_t lab[2] = { 0x801C03BCu, 0x801C03B4u };   /* "Day", "Night" */
+        for (int r = 0; r < 2; r++) {
+            psx_mod_write_word(lst + 16u * r + 0u, ((240u + 60u * (uint32_t)r) << 16) | 320u);
+            uint32_t b = psx_mod_read_word(lst + 16u * r + 4u) & 0xFFu;
+            psx_mod_write_word(lst + 16u * r + 4u, 0x200u | (b == 1u ? 1u : 0u));   /* DN's highlight byte kept */
+            psx_mod_write_word(lst + 16u * r + 8u, lab[r]);
+            psx_mod_write_word(lst + 16u * r + 12u, 0xFFFFFFFFu);
+        }
+    } else {
+        n = cm_rows_on_page(s_cm_page);
+        uint32_t cur = psx_mod_read_word(DN_CURSOR);
+        uint32_t s = str;
+        for (int r = 0; r < n; r++) {
+            int idx = s_cm_page * CM_ROWS + r - 1;          /* -1 = the city's own car */
+            psx_mod_write_word(tab + 16u * r + 0u, DN_HIGHLIGHT);
+            psx_mod_write_word(tab + 16u * r + 4u, DN_LEAVE);
+            psx_mod_write_word(tab + 16u * r + 8u, DN_CONFIRM);
+            uint32_t up = (uint32_t)((r + n - 1) % n), dn = (uint32_t)((r + 1) % n);
+            psx_mod_write_word(tab + 16u * r + 12u, (uint32_t)r | ((uint32_t)r << 8) | (up << 16) | (dn << 24));
+            psx_mod_write_word(lst + 16u * r + 0u, ((uint32_t)(172 + 33 * r) << 16) | 320u);   /* below the DRIVER logo */
+            psx_mod_write_word(lst + 16u * r + 4u, 0x200u | ((uint32_t)r == cur ? 1u : 0u));
+            psx_mod_write_word(lst + 16u * r + 8u, s);
+            psx_mod_write_word(lst + 16u * r + 12u, 0xFFFFFFFFu);
+            s = cm_str(s, idx < 0 ? "Own car of this city" : s_cars[idx].name);
+        }
+        char title[48];
+        int pages = (s_cars_n + 1 + CM_ROWS - 1) / CM_ROWS;
+        snprintf(title, sizeof title, "Choose your car  (page %d / %d)", s_cm_page + 1, pages);
+        psx_mod_write_word(lst + 16u * n + 0u, (134u << 16) | 320u);
+        psx_mod_write_word(lst + 16u * n + 4u, 0x202u);      /* small font, centred */
+        psx_mod_write_word(lst + 16u * n + 8u, s);
+        psx_mod_write_word(lst + 16u * n + 12u, 0xFFFFFFFFu);
+        s = cm_str(s, title);
+        n++;
+    }
+    psx_mod_write_word(lst + 16u * n + 0u, 0xFFFFFFFFu);
+    psx_mod_write_word(lst + 16u * n + 4u, 0);
+    psx_mod_write_word(lst + 16u * n + 8u, 0);                /* label 0 ends the draw */
+    psx_mod_write_word(lst + 16u * n + 12u, 0xFFFFFFFFu);
+}
+static int cm_patch(int on) {
+    uint32_t tab = s_cm_blk, lst = s_cm_blk + 0x100u;
+    uint32_t ht = (tab + 0x8000u) >> 16, lt = tab & 0xFFFFu, hl = (lst + 0x8000u) >> 16, ll = lst & 0xFFFFu;
+    const uint32_t site[11][3] = {
+        { 0x801C4AECu, 0x3C12001Du, 0x3C120000u | ht }, { 0x801C4AF0u, 0x2644E0FCu, 0x26440000u | lt },
+        { 0x801C4B50u, 0x2644E0FCu, 0x26440000u | lt }, { 0x801C4B1Cu, 0x3C10001Du, 0x3C100000u | hl },
+        { 0x801C4B20u, 0x2605E0CCu, 0x26050000u | ll }, { 0x801C4B7Cu, 0x2604E0CCu, 0x26040000u | ll },
+        { 0x801C4A2Cu, 0x3C03001Du, 0x3C030000u | hl }, { 0x801C4A38u, 0x2463E0CCu, 0x24630000u | ll },
+        { 0x801C4A60u, 0x3C03001Du, 0x3C030000u | hl }, { 0x801C4A64u, 0x2463E0CCu, 0x24630000u | ll },
+        { 0x801C4AC4u, 0x8C442DC0u, 0x8C442DBCu } };
+    for (int i = 0; i < 11; i++) {                           /* only Driver 1's FRONTEND words (or ours) are touched */
+        uint32_t w = psx_mod_read_word(site[i][0]);
+        if (w != site[i][1] && w != site[i][2]) return 0;
+    }
+    for (int i = 0; i < 11; i++) {
+        uint32_t want = on ? site[i][2] : site[i][1];
+        if (psx_mod_read_word(site[i][0]) != want) psx_mod_write_code_word(site[i][0], want);
+    }
+    return 1;
+}
+static void car_menu_vblank(void) {
+    static int en = -1;
+    if (en < 0) { const char* e = getenv("CHI_C157_MENU"); en = !(e && *e == '0'); }
+    if (!en || !s_slot_enabled || s_classic || psx_mod_read_word(MENU_MARK) != 0x0172001Au) { s_cm_open = 0; s_cm_phase = 0; return; }
+    cars_index_load();
+    if (s_cars_n <= 0) return;
+    if (!s_cm_blk) s_cm_blk = psx_mod_alloc_guest_memory(0x600u, 16u);
+    if (!s_cm_blk) return;
+    int car_mode = chicago_active();                          /* step (a): Driver 2 cities */
+    uint32_t screen = psx_mod_read_word(CH_SCREEN);
+    uint32_t pad = psx_mod_read_word(PAD_PRESS) & 0xFFFFu, press = pad & ~s_cm_pad_prev;
+    s_cm_pad_prev = pad;
+    if (s_cm_phase == 0) psx_mod_write_word(DN_DAYNIGHT, psx_mod_read_word(DN_CURSOR) & 1u);   /* the confirm's day / night */
+    static uint32_t city_cur = 0xFFFFFFFFu;
+    uint32_t ccur = psx_mod_read_word(MENU_CURSOR);
+    if (s_cm_open && (screen != 6u || ccur != city_cur)) { s_cm_open = 0; s_cm_phase = 0; }   /* DN left */
+    city_cur = ccur;
+    if (!s_cm_open) {                                         /* the Day/Night screen is not up: keep its phase-1 tables ready */
+        s_cm_phase = 0; s_cm_page = 0;
+        uint32_t lst = s_cm_blk + 0x100u;
+        int armed = (psx_mod_read_word(lst + 4u) & 0xFFu) == 0u && (psx_mod_read_word(lst + 20u) & 0xFFu) == 0u;
+        /* DN's init runs row 0's highlight (0x801C4A2C: list[cursor].byte4 = 1 in OUR list): that is the open signal */
+        if (screen == 6u && !armed && s_cm_blk_armed) { s_cm_open = 1; s_cm_blk_armed = 0; }
+        else {
+            for (int r = 0; r < 2; r++) psx_mod_write_word(lst + 16u * r + 4u, 0x200u);   /* re-arm (byte4 0) */
+            cm_tables(car_mode);
+            if (!cm_patch(1)) return;
+            s_cm_blk_armed = 1;
+            return;
+        }
+    }
+    if (s_cm_phase == 0) {
+        if (car_mode && (press & 0x40u)) {                   /* cross on Day / Night: the car list */
+            s_cm_phase = 1; s_cm_page = 0;
+            psx_mod_write_word(DN_CURSOR, 0);
+            cm_tables(car_mode);
+        }
+        return;
+    }
+    int n = cm_rows_on_page(s_cm_page), pages = (s_cars_n + 1 + CM_ROWS - 1) / CM_ROWS;
+    if (press & (0x8000u | 0x2000u)) {                       /* left / right: turn the page */
+        s_cm_page = (s_cm_page + ((press & 0x2000u) ? 1 : pages - 1)) % pages;
+        n = cm_rows_on_page(s_cm_page);
+        if (psx_mod_read_word(DN_CURSOR) >= (uint32_t)n) psx_mod_write_word(DN_CURSOR, (uint32_t)(n - 1));
+        cm_tables(car_mode);
+    }
+    uint32_t cur = psx_mod_read_word(DN_CURSOR);
+    if (press & 0x40u) {                                     /* cross: Driver 1's confirm runs this frame -> the car */
+        int idx = s_cm_page * CM_ROWS + (int)cur - 1;
+        if (idx != s_car_sel || (idx >= 0 && !s_pack)) pack_select(idx);
+        fprintf(stdout, "driver.chicago: C157 car select: %s\n", idx < 0 ? "own car" : s_cars[idx].name); fflush(stdout);
+    }
+    (void)n;
+}
+
 static void chicago_slot_vblank(void) {
     cheats_vblank();
+    car_menu_vblank();                                   /* C157 */
     variant_vblank();
     if (s_menu && s_slot_enabled && psx_mod_read_word(MENU_ADDR) == 0)
         menu_tables();                                    /* before the menu's first init reads it */
@@ -2471,7 +2841,8 @@ static void glow_offsets_vblank(void) {
         static uint32_t lvl_choice = 0xFFFFFFFFu;
         if (ruleb && !s_lvl_block) s_lvl_block = psx_mod_alloc_guest_memory(1536u, 16u);
         uint32_t ch = psx_mod_read_word(0x8009683Cu) & 3u;
-        if (ruleb && s_lvl_block && lvl_choice != ch) {     /* row 0 = the player's choice, rows 1..5 = AI models 1..5; (L ^ 1) */
+        uint32_t chg = ch | s_pack_gen << 8;           /* C157: a new pack rewrites the rows of the same choice */
+        if (ruleb && s_lvl_block && lvl_choice != chg) {     /* row 0 = the player's choice, rows 1..5 = AI models 1..5; (L ^ 1) */
             for (uint32_t i = 0; i < 1536u; i += 4u) {
                 uint32_t v = 0;
                 for (uint32_t k = 0; k < 4u; k++) {
@@ -2481,7 +2852,7 @@ static void glow_offsets_vblank(void) {
                 }
                 psx_mod_write_word(s_lvl_block + i, v);
             }
-            lvl_choice = ch;
+            lvl_choice = chg;
             if (s_spc_cur) spd_write_row5(s_lvl_block, s_chi_night ? 1 : 0, s_spc_cur);   /* Q45 B: keep the special's row */
         }
         ruleb = ruleb && s_lvl_block;
@@ -3019,6 +3390,27 @@ static void sx_put(uint8_t* spu, int i, uint32_t dst, uint32_t slot) {
  * night's song: 35) has samples past its 32-entry table, so the table scan alone ends too early and the player's engine
  * landed on the song's last three instruments. Host-side (the car-sound placement is plugin logic, M8 list). */
 static uint32_t s_bank_len[8];
+/* C159 diagnostic (user 'd2 cities 9': the Havana mini stops with a gap before the car it rams): FUN_80067838(rec a, rec b,
+ * out) = Driver 1's car-car SAT on two box records built by FUN_80067C9C (+0x30.. centre, +0x40 / +0x44 half x / z). With
+ * CHI_BOXLOG=1 every pair that involves the player (a record centre within 1200 of car 0) is printed (half sizes, centre
+ * distance), at most 4 per second. Off by default (no cost beyond the hook call). */
+static void boxsat_entry(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    static int on = -1; static uint32_t last_vb, n_vb;
+    if (on < 0) { const char* e = getenv("CHI_BOXLOG"); on = e && *e == '1'; }
+    if (!on) return;
+    uint32_t a = cpu->gpr[4], b = cpu->gpr[5];
+    int32_t px = fr32(0x8009B0A4u + 0x18u), pz = fr32(0x8009B0A4u + 0x20u);
+    int32_t ax = fr32(a + 0x30u), az = fr32(a + 0x38u), bx = fr32(b + 0x30u), bz = fr32(b + 0x38u);
+    if (abs(ax - px) + abs(az - pz) > 1200 && abs(bx - px) + abs(bz - pz) > 1200) return;
+    uint32_t vb = psx_mod_read_word(0x80095250u);
+    if (vb / 15u != last_vb) { last_vb = vb / 15u; n_vb = 0; }
+    if (n_vb++ >= 1u) return;
+    fprintf(stdout, "driver.chicago: C159 box pair a(%d,%d half %d/%d) b(%d,%d half %d/%d) dist %.0f player (%d,%d)\n",
+            ax, az, fr32(a + 0x40u), fr32(a + 0x44u), bx, bz, fr32(b + 0x40u), fr32(b + 0x44u),
+            sqrt((double)(ax - bx) * (ax - bx) + (double)(az - bz) * (az - bz)), px, pz);
+    fflush(stdout);
+}
 static void soundbank_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     uint32_t bank = cpu->gpr[6], size = cpu->gpr[5], count = psx_mod_read_word(cpu->gpr[4] | 0x80000000u);
@@ -4483,5 +4875,8 @@ PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8003A698u, drawcar_entry);   /* C148 light sizes */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x80040BACu, beam_entry);      /* C148 light pool car */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8004E214u, soundbank_entry);  /* C155 bank sizes */
+    psx_mod_register_function_entry_plugin("driver.model-table", 0x80067838u, boxsat_entry);   /* C159 box diagnostic */
+    psx_mod_register_function_entry_plugin("driver.model-table", 0x800516E4u, pack_tex_entry);  /* C157 H-tex */
+    psx_mod_register_function_entry_plugin("driver.model-table", 0x8003BBF8u, pack_model_entry); /* C157 H-model */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8004EAC0u, rotpoint_entry);  /* C148 light pool scale */
 }

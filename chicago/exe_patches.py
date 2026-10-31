@@ -1838,7 +1838,9 @@ def c42m_patches(exe_path):
              # R33 BOXCAVE (C42B): the car-car box of the player (PBX / PBZ) or of the special, model 5 (SPBX / SPBZ:
              # Driver 2's colBox of the loaded special x 1.32, plugin; 0 = Driver 1's box); entered from c42e's box tail
              "j 0x800527a4", "nop",
-             "BOX:", "lui t2, 0x800a", "addiu t2, t2, -0x4f5c", "bne t5, t2, NPB", "lw t3, %d(gp)" % C42E_GP["PBX"],
+             # C159: GlobalTimeStep passes PHYSICAL car pointers (active_car_list 0x8009AC48 holds 0x0009B0A4): compare with
+             # 0x0009B0A4 (the KSEG0 form never matched, so the player always kept Driver 1's 186 x 520 car-car box)
+             "BOX:", "lui t2, 0xa", "addiu t2, t2, -0x4f5c", "bne t5, t2, NPB", "lw t3, %d(gp)" % C42E_GP["PBX"],
              "lw t4, %d(gp)" % C42E_GP["PBZ"], "beq zero, zero, SETB", "nop",
              "NPB:", "lbu v0, 2(t5)", "lw t3, %d(gp)" % C42B_SPBX_GP, "xori v0, v0, 5", "bne v0, zero, OUTB",
              "lw t4, %d(gp)" % C42B_SPBZ_GP,
@@ -3291,7 +3293,7 @@ def c150_patches(exe_path):
         if word(a) != 0:
             raise RuntimeError("C150: word %08X not zero" % a)
     g = C150_CBXT_GP
-    src = ["lui t2, 0x800a", "addiu t2, t2, -0x4f5c", "lbu v0, 2(t5)", "beq t5, t2, PL",
+    src = ["lui t2, 0xa", "addiu t2, t2, -0x4f5c", "lbu v0, 2(t5)", "beq t5, t2, PL",   # C159: physical car pointer
            "sltiu at, v0, 5", "beq at, zero, OUT", "sll at, v0, 3",
            "addu at, at, gp", "lh t3, %d(at)" % g, "lh t4, %d(at)" % (g + 2), "lh v0, %d(at)" % (g + 4),
            "beq t3, zero, OUT", "lw t2, 0x40(a1)",
@@ -3363,11 +3365,30 @@ def c149_apply(out):
 # DAT_800974B4 texture 0 (CLUT 0x80087030[page * 32], tpage 0x80086F30[page] | 0x20). With a BLANK special pair (Las Vegas /
 # Rio choice 0, C124) that page never gets a CLUT: the word stays at the loader default 0x043C = VRAM (960, 16), texels of
 # area slot 7 (Las Vegas night: area page 12's dark opaque texels -> the whole car near-black; by day a faint wrong
-# brightening). Cave K147 (0x80094100, seeded; from 0x8003A630): when that CLUT word is 0x043C the two semi passes are
-# skipped (nothing to draw from an unloaded page), else Driver 1's code. PS1: pure exe. CHI_C147A=0 = off.
+# brightening). Cave K147 (0x8008A678, seeded; from 0x8003A630): when that CLUT word is 0x043C the two passes run without
+# the reflection (s0 = 0; C159: skipping them hid the car), else Driver 1's code. PS1: pure exe. CHI_C147A=0 = off.
 C147_CAVE, C147_CAVE_END = 0x8008A678, 0x8008A6A0   # after C150's CBOX in the MAPC tail
 C147_ON = os.environ.get("CHI_C147A", "1") != "0"
 
+
+
+# --- C157 car packs: the car group builder accepts models in mod memory (Infrastructure #4 31.10.) -------------------------
+# FUN_8003BDC8 (car polygon groups) treats a model pointer p as missing when (p & 0x0FFFFFFF) > 0x800000 (main RAM only), so
+# a car pack's model 0 in guest mod memory (0x9F0A....) built no polygons (wheels only). The limit 0x80 << 16 -> 0xFF0 << 16:
+# mod memory (masked 0x0F0.....) passes, -1 (0x0FFFFFFF) is still rejected, main-RAM models unchanged. PS1: the pack lives
+# in main RAM there (the limit is irrelevant). CHI_C157_EXE=0 = off.
+C157_ON = os.environ.get("CHI_C157_EXE", "1") != "0"
+
+
+def c157_patches(exe_path):
+    if not C157_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    old = asm(0x8003BE04, ["lui v0, 0x80"])[0]
+    if word(0x8003BE04) != old or word(0x8003BE00) != asm(0x8003BE00, ["and v1, s2, v1"])[0]:
+        raise RuntimeError("C157: FUN_8003BDC8 model pointer check")
+    return [(0x8003BE04, old, asm(0x8003BE04, ["lui v0, 0xff0"])[0], "C157: car group builder accepts mod-memory models")]
 
 def c147a_patches(exe_path):
     if not C147_ON:
@@ -3380,8 +3401,12 @@ def c147a_patches(exe_path):
     old = asm(0x8003A630, ["addiu s0, zero, 1", "sw zero, 0x10(sp)"])
     if [word(0x8003A630), word(0x8003A634)] != old or word(0x8003A66C) != asm(0x8003A66C, ["lui v1, 9"])[0]:
         raise RuntimeError("C147: FUN_8003A45C semi pass site")
-    src = ["lhu at, 0x2e(sp)", "addiu s0, zero, 1", "addiu v0, zero, 0x43c", "beq at, v0, SKIP", "sw zero, 0x10(sp)",
-           "j 0x8003a638", "nop", "SKIP:", "j 0x8003a66c", "nop"]
+    # C159 (user 'd2 cities 9': no player car in Las Vegas / Rio): lists +0x20 / +0x28 are the car's main textured polygons;
+    # with s0 = 1 (param_6) FUN_8003DF94 emits an extra reflection prim from page texture 0 BEFORE each body prim, it does
+    # not replace it. Skipping both calls (the first K147) dropped the whole body of a blank-pair car. Now an unloaded page
+    # (CLUT 0x043C) only turns the reflection off (s0 = 0): the body draws, without the garbage reflection (C147 a).
+    src = ["lhu at, 0x2e(sp)", "addiu s0, zero, 1", "addiu v0, zero, 0x43c", "bne at, v0, GO", "sw zero, 0x10(sp)",
+           "move s0, zero", "GO:", "j 0x8003a638", "nop"]
     cw = asm(C147_CAVE, src, C147_CAVE_END)
     out = [(C147_CAVE + 4 * i, 0, w, "C147: K147 %d" % i) for i, w in enumerate(cw) if w]
     new = asm(0x8003A630, ["j %#x" % C147_CAVE, "nop"])
@@ -3425,7 +3450,8 @@ def _all_patches(exe_path):
             + s1_cave_patches(exe_path) + s4_patches(exe_path) + c82_patches(exe_path) + c87_patches(exe_path) + c88_patches(exe_path)
             + c94_all(exe_path) + c113_patches(exe_path) + c114_patches(exe_path) + c109_patches(exe_path) + c122_patches(exe_path) + c133_patches(exe_path) + c132_patches(exe_path) + c143_patches(exe_path) + c144_patches(exe_path) + c148_patches(exe_path) + c129_patches(exe_path)
             + c154_patches(exe_path) + c155a_patches(exe_path)
-            + c150_patches(exe_path) + c155b_patches(exe_path) + c147a_patches(exe_path))
+            + c150_patches(exe_path) + c155b_patches(exe_path) + c147a_patches(exe_path)
+            + c157_patches(exe_path))
 
 
 def apply(exe_in, exe_out):

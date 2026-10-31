@@ -34,6 +34,7 @@ def run(s):
         if NIGHT:
             s.press("down")
         s.press("cross")
+        s.car_list_pick()                                   # C157
         s.wait_for(s.in_level, 120, "in level (second city)")
         time.sleep(3)
     else:

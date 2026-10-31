@@ -6,9 +6,16 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
-None right now.
+| # | Impact | Question | Recommendation |
+|---|--------|----------|----------------|
+| Q76 | gameplay (Havana start, traffic AI) | Havana start (C160): Driver 2 itself parks you in the inner lane of the oncoming traffic; Driver 2's traffic steers around you, Driver 1's traffic doesn't, so oncoming cars push your parked car away. Our road conversion is correct. **A** keep the exact spot and accept the pushes until Driver 2's own traffic code reaches Havana (C129); **B** keep the exact spot and teach Driver 1 traffic in Driver 2 cities to brake / steer around a standing player car, like Driver 2 (engine change, replaced later by C129); **C** move the Havana start one lane to the right (same street, same heading) until C129. | **B** |
 
 ## Checks waiting for you
+
+### Probe "d2 cities 11" (on your desktop, 31.10.; includes everything from "d2 cities 10")
+1. Car select (C157 a): in a Driver 2 city, after Day/Night pick cars from the list (left/right = page, triangle = back). Does each car look, sound and drive right (wheels, lights, shadow, own engine + horn)? Police cars have no siren for you yet; big vehicles keep Driver 1's camera distance.
+2. Las Vegas and Rio, day and night: your car is there again (C147); Chicago day starts where Chicago night does (C156).
+3. Ramming traffic hits at your car's real size, e.g. the Havana mini (C150); white exhaust puff at the back of a standing, undamaged car (C159).
 
 ### Not yet confirmed from earlier probes (optional, whenever you play)
 - Sky: each Driver 2 city shows its own sky, day and night (C126); no noise at the start of loading (C127).
@@ -29,9 +36,13 @@ None right now.
 - Havana map fixes: you said you'd send details later (27.10.).
 
 ## Answered (latest first)
+- 31.10. "d2 cities 9" stalls at 01:34 / 01:36 (no answer needed): both were 2-second waits on the graphics card driver, not a game bug;
+  the game recovered and ran on until you closed it. If it happens often on the same PC, a graphics driver update is worth a try.
+- 31.10. Q75: Driver 1 has an idle exhaust puff (your Miami snapshot, undamaged car); every Driver 2 car gets its own
+  exhaust point for it (C159, with the car select data). Damage smoke stays at the bonnet.
 - 31.10. probe "d2 cities 9": minimap, Show Map, Havana night music, tyre marks, mini roof, damage smoke good. Open: Chicago
   day start must equal Chicago night (C156), mini hitbox when ramming other cars (C150), idle exhaust smoke position for
-  every playable car (C159, part of the car select data), Las Vegas night shows no car at all (C147 regression, HIGH).
+  every playable car (C159, part of the car select data), Las Vegas night and Rio show no car at all (C147 regression, HIGH).
 - 30.10. probe "d2 cities 8": night lights per car good, Havana restart no longer drops the car (C148 OK). New: tyre/skid
   marks too wide (C149), car-car collision gaps (C150), mini hollow corner (C151), exhaust smoke position for all D2 cars
   (C152), Show Map cut off (C153), minimap position off in D2 cities (C154), Havana night music unlike D2 + all D2 music

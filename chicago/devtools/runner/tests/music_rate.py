@@ -42,6 +42,7 @@ def run(s):
         s.press("cross"); time.sleep(1.5)
         for _ in range(7): s.press("down", gap=0.6)
         s.press("cross", gap=1.0); time.sleep(1); s.press("cross"); time.sleep(3); s.press("cross")
+        s.car_list_pick()                                   # C157
         s.wait_for(s.in_level, 120, "in level (%s)" % b); time.sleep(3)
     s.wait_world(what=b); time.sleep(8)
     state(s, b); s.screenshot(b)

@@ -287,6 +287,16 @@ class Session:
         if len(parts) > 2 and parts[2] == "night":
             self.press("down")
         self.press("cross")
+        if city in d2rows and os.environ.get("CHI_CARPACKS"):
+            # C157: with car packs the Day/Night screen turns into the car list (8 rows a page, row 0 of page 1 = the
+            # city's own car); path part car=N picks list entry N (0 = own car)
+            car = next((int(p[4:]) for p in parts if p.startswith("car=")), 0)
+            time.sleep(1.5)
+            for _ in range(car // 8):
+                self.press("right", gap=0.6)
+            for _ in range(car % 8):
+                self.press("down", gap=0.6)
+            self.press("cross")
         self.wait_for(self.in_level, 120, "in level (%s)" % path)
         time.sleep(3)
         self.record("menu", detail="%s city %d" % (path, self.word(CITY)))
@@ -295,6 +305,18 @@ class Session:
             v = self.word(0x80093620)
             if (v >> 24) == 0x56 and (v & 15) not in want:
                 raise StepFailed("menu %s: loaded variant %d, not %s" % (path, v & 15, want))
+
+    def car_list_pick(self, car=0, d2=True):
+        """C157: with car packs packaged (CHI_CARPACKS) the Day / Night confirm of a Driver 2 city opens the car list;
+        pick entry `car` (0 = the city's own car). No-op without packs or for Driver 1 cities."""
+        if not (d2 and os.environ.get("CHI_CARPACKS")):
+            return
+        time.sleep(1.5)
+        for _ in range(car // 8):
+            self.press("right", gap=0.6)
+        for _ in range(car % 8):
+            self.press("down", gap=0.6)
+        self.press("cross")
 
     def _write_pose(self, x, y, z, heading):
         tmp = str(self.pose_file) + ".t"

@@ -174,6 +174,12 @@ LIGHTCOG = os.environ.get("CHI_POLISH_LIGHTCOG", "") == "1"
 # Driver 2 has no exhaust emitter (REDRIVER2's AddExhaustSmoke is an [A] addition): copying slots 0-7 put the damage smoke
 # at the rear bumper. CHI_POLISH_SMOKEFIX=1: slot 6 <- D2 smoke, slot 7 <- D2 fire (+ the C145 light shift).
 SMOKEFIX = os.environ.get("CHI_POLISH_SMOKEFIX", "") == "1"
+# C159 (user Q75, snapshot 20261031-023710 Miami: white idle puff at the rear): Driver 1 HAS an exhaust emitter, FUN_800467DC
+# (from DrawCar 0x8003AD68, every 4th frame per car), reading row slot 5 (+0x28 / +0x2C; z - car +0x120 >> 6). Driver 1's 8
+# points = head, front ind, back ind, brake, reverse, EXHAUST, damage smoke, fire (no police slot: the cop bar is
+# FUN_80046000's own table). Our rows copied Driver 2's slot 5 = policeLight (roof bar on cops, (0, 0, 0) elsewhere).
+# CHI_POLISH_EXHAUST=1: slot 5 <- Driver 2's exhaust (CAR_COSMETICS +0x30, one point per model; x 1.32 + the C145 shift).
+EXHAUST = os.environ.get("CHI_POLISH_EXHAUST", "") == "1"
 
 
 def light_shift(m: int):
@@ -193,6 +199,9 @@ def d1_row(d2: dict, tail: bytes, f: float = 1.0, sh=(0, 0, 0)) -> bytes:
     pts = d2["lights"][:8]                            # D2 order = D1 order for 0-5 (head .. police)
     if SMOKEFIX:                                      # C152: Driver 1's slots 6 / 7 = engine smoke / fire, not exhaust / smoke
         pts = list(d2["lights"][:6]) + [d2["lights"][7], d2["lights"][8]]
+    if EXHAUST:                                       # C159: Driver 1's slot 5 = exhaust, not Driver 2's policeLight
+        pts = list(pts)
+        pts[5] = d2["lights"][6]
     for vx, vy, vz, pad in pts:
         out += struct.pack("<4h", r(vx * f + sh[0]), r(vy * f + sh[1]), r(vz * f + sh[2]), 0)
     for i, (vx, vy, vz, pad) in enumerate(d2["wheels"]):

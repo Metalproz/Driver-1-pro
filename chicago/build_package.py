@@ -659,6 +659,92 @@ def extra_cities():
             shutil.rmtree(os.path.join(PKG, "assets", dirn))
     return got
 
+
+# C157 car select (Infrastructure #4 31.10.; NOTES 'C157 design'): CHI_CARPACKS=<dir of CPK1 packs named
+# <game>_<city>_m<NN>.cpk> -> assets/cars/*.cpk + assets/cars/index.bin ("CIX1", n, n x {file 32, name 48, game, city,
+# model, flags}); menu order Driver 1 Miami, San Francisco, Los Angeles, New York, Newtown, then Driver 2 Chicago, Havana,
+# Las Vegas, Rio, by model. Names: design/previews/car_names.json ('<stem>.png' -> name; the user corrects it there),
+# made menu-font safe (FONT1: no & ' " < > # % * ; _ @ [ ]), '(body: ...)' notes dropped, at most 30 characters.
+CAR_CITY_ORDER = {"d1": ["miami", "frisco", "la", "ny", "newtown"], "d2": ["chicago", "havana", "vegas", "rio"]}
+
+
+def car_menu_name(name, stem):
+    import re
+    name = re.sub(r"\s*\((body|PC|unsure)[^)]*\)", "", name or stem).replace("&", "and")
+    name = "".join(ch for ch in name if ch not in "'\"<>#%*;_@[]")
+    name = " ".join(name.split())
+    return name if len(name) <= 30 else name[:29].rstrip() + "."
+
+
+
+def car_pack_sndb(data, city, model):
+    """C157: a pack without an SNDB chunk gets its Driver 2 car bank (VOICES2 bank = cityprofile car_banks[model] of the
+    pack's city, CHI_POLISH_D2BANKS rules included): engine / idle resampled to CAR_SFX_RATE, horn as is (CSX2 sample
+    conventions). Returns the pack bytes (unchanged when it has sound or no bank is known)."""
+    import vag, cityprofile
+    n = struct.unpack_from("<I", data, 8)[0]
+    p = 12
+    for _ in range(n):
+        if data[p:p + 4] == b"SNDB":
+            return data
+        p += 8 + ((struct.unpack_from("<I", data, p + 4)[0] + 3) & ~3)
+    prof = cityprofile.PROFILES.get({"chicago": "CHICAGO", "havana": "HAVANA", "vegas": "VEGAS", "rio": "RIO"}.get(city, ""))
+    bank = prof.car_banks.get(model) if prof else None
+    if not bank:
+        return data
+    v2 = inputs.read("d2_VOICES2.BLK")
+    offs = struct.unpack_from("<73I", v2, 0)
+    blk = v2[offs[bank]: offs[bank + 1]]
+    cnt = struct.unpack_from("<I", blk, 0)[0]
+    body = blk[4 + 16 * cnt:]
+    smp = []
+    for kind in range(min(cnt, 3)):
+        o, size, loop, rate = struct.unpack_from("<4I", blk, 4 + 16 * kind)
+        s = body[o: o + size]
+        if kind < 2 and CAR_SFX_RATE and CAR_SFX_RATE != rate:
+            s, rate = vag.convert(s, rate, CAR_SFX_RATE, bool(loop)), CAR_SFX_RATE
+        smp.append(struct.pack("<4I", kind, rate, loop, len(s)) + s + bytes(-len(s) % 4))
+    ch = struct.pack("<I", len(smp)) + b"".join(smp)
+    out = data[:8] + struct.pack("<I", n + 1) + data[12:] + b"SNDB" + struct.pack("<I", len(ch)) + ch + bytes(-len(ch) % 4)
+    return out
+
+def car_packs_assets(pkg):
+    src = os.environ.get("CHI_CARPACKS")
+    if not src:
+        return 0
+    import glob, json, shutil
+    names = {}
+    nj = os.path.join(os.path.dirname(HERE), "design", "previews", "car_names.json")
+    if os.path.isfile(nj):
+        names = json.load(open(nj, encoding="utf-8"))
+    rows = []
+    for f in glob.glob(os.path.join(src, "*.cpk")):
+        stem = os.path.splitext(os.path.basename(f))[0]
+        parts = stem.split("_")
+        if len(parts) != 3 or parts[0] not in CAR_CITY_ORDER or parts[1] not in CAR_CITY_ORDER[parts[0]] or not parts[2].startswith("m"):
+            print("C157: skipped pack %s (name must be <game>_<city>_m<NN>.cpk)" % f)
+            continue
+        game = 1 if parts[0] == "d1" else 2
+        order = (game, CAR_CITY_ORDER[parts[0]].index(parts[1]), int(parts[2][1:]))
+        rows.append((order, f, stem, car_menu_name(names.get(stem + ".png", {}).get("name"), stem)))
+    rows.sort()
+    dst = os.path.join(pkg, "assets", "cars")
+    os.makedirs(dst, exist_ok=True)
+    out = [b"CIX1", struct.pack("<I", len(rows))]
+    for (game, city, model), f, stem, nm in rows:
+        with open(f, "rb") as fh:
+            pk = fh.read()
+        if game == 2:
+            pk = car_pack_sndb(pk, CAR_CITY_ORDER["d2"][city], model)
+        with open(os.path.join(dst, stem + ".cpk"), "wb") as fh:
+            fh.write(pk)
+        out.append((stem + ".cpk").encode("ascii").ljust(32, b"\0")[:32] + nm.encode("latin-1", "replace").ljust(48, b"\0")[:47] + b"\0"
+                   + bytes([game, city, model, 0]))
+    open(os.path.join(dst, "index.bin"), "wb").write(b"".join(out))
+    print("C157: %d car packs -> %s" % (len(rows), dst))
+    return len(rows)
+
+
 def main():
     if not os.path.isfile(EXE):
         raise SystemExit("missing %s (copy of the stock boot EXE)" % EXE)
@@ -682,6 +768,7 @@ def main():
         raise SystemExit("build_package: no CHI_PKG_DIR (test copy) and no --install: refusing to write %s" % PKG)
 
     os.makedirs(PKG, exist_ok=True)
+    car_packs_assets(PKG)                             # C157: CHI_CARPACKS
     out = [
         "format_version = 5",
         'id = "driver.chicago"',

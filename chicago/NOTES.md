@@ -643,6 +643,13 @@ New engine features need a PS1-native path (guest MIPS in the exe, data within 2
   list, PBUF/PCAP). The six-model tables sit in the old model-table area 0x800A0E20.. (free only because the model table
   moved to 0x9F000000, itself host-only). PS1 path: a 22 KB main-RAM buffer (or smaller fitted models) + the rows in RAM.
 - **C37 phase 1 surface lookup** (driver_chicago.c d2sf_entry + assets/d2_surface.bin, 2.2 MB in host memory): Milestone 8 phase 2 = the same lookup as guest code in audited dead space (dead-code audit needed) + per-region surface blocks streamed with the region spool (~11-30 KB per Driver 1 region).
+- **C157 car select** (31.10.): host-only = pack files read by the plugin, the pair blocks / models copied into mod memory
+  (H-tex / H-model entry hooks), the rows overlay on the plugin's choice tables, the SNDB bank appended to the host CSX2,
+  the menu re-lay (11 FRONTEND words + tables in guest memory written by the plugin). PS1 path: packs as one CARS file on the
+  CD; the pair loader's CD read (0x80051F94 LBA / sectors + saved 0x80097580/84) and lump 28 entry 5 point into it; the
+  rows ship in the pack and a small guest copy loop writes them; the menu = a FRONTEND cave stub (phase-1 confirm + page
+  turn). The c157 exe limit (mod-memory models) is not needed on PS1 (packs in main RAM).
+
 ## Option A: discs as inputs (Infrastructure 16.10., R25; Milestone 3)
 Every Driver 1 / Driver 2 input is read from the player's own disc images; nothing derived ships. One version each:
 D1 USA v1.1 (SLUS_008.42), D2 USA v1.1 disc 1 (SLUS_011.61) + disc 2 (SLUS_013.18).
@@ -4600,3 +4607,247 @@ shot, spu_*, audio_wav, fntrace / wtrace), the dev-mode watchdog dumps.
   note: Rio's special-slot placeholder model 10 fits to 152 > 150 already before this change). Levels chi10 / hav12 /
   vegas9 / rio8 (= chi9 / hav11 / vegas8 / rio7 + these): only lump 28 + .dmg / .lvl / .spc differ. In game (polish 4470):
   Havana mini day + night roof complete from the chase view, Havana choice 2 (bus, model 10) rear / roof complete.
+
+## C157 design: car select (Infrastructure #4 31.10.; studies: lev-analyst 'D1 player car load path', FRONTEND study)
+**Goal (user):** any car of either game in any city, with everything that is car-specific; names from a data file.
+**Principle:** one CAR PACK per model replaces the player's car = resident 0 = lump 28 entry 5 + choice, at level load,
+through Driver 1's own loaders (no extra VRAM: the pack takes the player's special page PAIR). The target choice is
+always 0 (avoids choice 2 = player-cop flag in CITY 3 / 5 and Miami's choice-3 thrust rule). No pack chosen = today's game.
+
+### Driver 1 load path (static facts; lev-analyst 31.10., scratch c157/pairs.py, cluts.py, dx.py)
+- Take a Ride: 0x80068600 / script 0x80068A38 set choice 0x8009683C = 0 before the level load 0x80022BEC (FUN_8002258C).
+- Textures FUN_80051ADC: all tpages / CLUT words to defaults (CLUT 0x043C), car palettes FUN_80056610, permanent pages,
+  then the PAIR: special entries [2c], [2c + 1] from the CD (read to the heap top, 0x80051F94), each through
+  FUN_800516E4(vram xy *, clut xy *, page, block *): block = int n, n x 32-B CLUT, texels RLE-packed backwards; it allocates
+  n CLUT positions (CLUT words 0x80087030[page * 32 + i]) and writes tpage 0x80086F30[page]. The pair is allocated LAST.
+  First pair page = 0x800974B4 / 0x8009754C; saved LBA / sectors 0x80097580 / 84 (restart re-read FUN_80052198 -> the same
+  FUN_800516E4). n > 32 spills into the next page's words.
+- Models (INMEMORY lump 28, FUN_800527BC -> FUN_80052944 each): blob = int size + MODEL (header 36 B: +0xA pnorm count,
+  +0xC verts, +0xE polys, offsets +0x10 verts / +0x14 polys / +0x18 normals / +0x1C pnorms, made absolute; no pointers in
+  polygons). Clean polys stay in the LOADTIME buffer (read only by the group build), damage = header + verts, low = all.
+  Arrays clean 0x800A1AB0[6], DAMG 0x800A11E0, LOWM 0x800A11F8. Then the group build FUN_8003BBF8 (jal at 0x80052904),
+  then LoadCosmetics (0x8005290C).
+- Car polygons carry their own page byte (FT3/FT4 +1 page, +2 texture; GT3/GT4 same) -> any page works; the builder bakes
+  CLUT 0x80087030[page * 32 + tex] and tpage 0x80086F30[page]; flat polys take the player's first FT3's words.
+  Driver 1 player cars use both pair pages + texture UNDER on a permanent page; our D2 cars the pair + permanent page 5.
+- **First pair page in Driver 1 cities is an engine page:** texture 0 = BIGSKY (u0..127 v0..127, the reflection of every
+  car's semi pass FUN_8003A45C, world objects, minimap), u128..255 v0..127 = 20 film-director icons (InitDebrisNames by
+  name; the minimap tile cache overwrites them in play), v128..255 = the car's 12 damage-stage textures (CLUTs 1..12).
+  Converted D2 levels have no BIGSKY / icons (CHI_SPECIAL_FLIP keeps u128.. v0..127 empty).
+- CLUT room after the pair (estimate): Miami ~168, SF ~227, LA ~148, NY ~199; chi10 ~50, hav12 ~76, vegas9 ~39, rio8 ~47.
+- Side finds (FINDINGS candidates, unverified in game): Driver 1's own 33-CLUT first pages spill one word into the next
+  page (SF c3, LA c1, Newtown c1/c2); chi10 choice 1 has 2 GT3 polys with page 255.
+
+### Engine hooks (plugin first; PS1 path per hook)
+1. **H-tex** entry hook FUN_800516E4 when `page` is a pair page (call sites 0x80051FE0 / restart 0x80052220): a3 -> the pack's
+   block in guest memory. D2-city target: both blocks replaced whole. D1-city target: page A = the target's block with
+   v128..255 texels and CLUTs 1..12 from the pack (BIGSKY + icons kept), page B = the pack's. PS1: the CD read's (LBA,
+   sectors) at 0x80051F94 + the saved 0x80097580 / 84 point into a CARS file (pack A stored pre-merged per target kind).
+2. **H-model** entry hook FUN_8003BBF8: clean[0] / DAMG[0] / LOWM[0] -> the pack's models (relocated like FUN_80052944),
+   pack page bytes A / B / UNDER -> *0x800974B4, its +1, the target's UNDER page (GetTextureDetails by name). PS1: the pack
+   models replace lump 28 entry 5 in the LOADTIME buffer before FUN_800527BC (same CD-file route).
+3. **H-rows**: every per-choice table the plugin already keeps (cosmetics rows, wheels, dmg_player, LTAB row 0, car_boxes /
+   PBX PBZ, CBXT[0] cz, THRS, pps shadow, light ratio, car_sfx player bank) takes the pack's row for choice 0. D1-city
+   targets (car set != 4) get the same words once a pack is active (PCAP 1400 buffer, LoadCosmetics row from the pack).
+4. Menu (FRONTEND option B, below).
+
+### Car pack = the per-car data table (user 31.10.: every per-car detail written down)
+| # | field | engine site today | D2 car source | D1 car source |
+|---|---|---|---|---|
+| 1 | identity: game, city, model, name id, flags (police, taxi, big) | menu, flags | LCF / list | lump 28 entry |
+| 2 | model clean / damage / low (player fit <= 128 verts, <= 260 polys) | lump 28 entry 5 + choice | polish_cars fit (player) | as is |
+| 3 | textures: page A low half + CLUTs 1..12, page B + CLUTs (D2 targets: A whole) | pair pages | D2 special pages / civ pages (base paint, not palettised) | its pair |
+| 4 | UNDER texture | permanent page by name | own copy or target's | target's by name |
+| 5 | damage: DentCar zone rows (per choice 75 vertex / 105 polygon words), rule PDMG (D1 3 x 64 / D2 +128 twin), LTAB row (L^1) | dmg_player, PDMG 0x80093380, LTAB 0x8009339C | DEN rows (fit maps) | D1 DTL row + PDMG 0 |
+| 6 | cosmetics row 100 B: head / indicator / brake / reverse / police light points, wheel disp x 4 (ride height) | COS row 0 (0x800A0E20) | LCF x 1.32 + cog shift (polish_cosmetics) | exe table 0x800853D8 |
+| 7 | damage smoke point (D1 slot 6, emitted only at low speed with front damage > 2000) + engine fire point (slot 7) | COS row 0 +0x30 / +0x38 | D2 smoke / fire (SMOKEFIX) | its row |
+| 8 | **exhaust point** (user Q75: Driver 1's idle puff, FUN_800467DC) | COS row 0 slot 5 (+0x28) | D2 exhaust (rear) | its row slot 5 |
+| 9 | wheels: size R (tread / hub / rim WHEEL_RIM), draw offset WDY = 73 - R, tyre-track row (C149) | wheels_entry, 0x80093748, SKC | LCF wheelSize x 1.32 | 73 / 101 |
+| 10 | light sizes (head / brake / tail / indicator / reverse) + ground light pool scale | LSZ words, pool hooks | D2 sizes x ratio (pps) | Driver 1's |
+| 11 | shadow quad (4 corners) | SHD 0x80093480 (C138) | .pps.bin row | Driver 1's 370 x 1040 |
+| 12 | car-car box half x / z + centre offset cz; scenery box; broad reach | PBX / PBZ, CBXT[0], PBS, car +0x16 pad | colBox x 1.32, cog | 186 / 520 |
+| 13 | handling: thrust (THRS), yaw twist, (mass / traction: no Driver 1 site yet) | THRS 0x800933B8 (cos tail +96) | powerRatio, twistRateY | 4096 (Miami c3 4864) |
+| 14 | sounds: engine loop, idle loop, horn (+ siren for police), pitch rule | car_sfx player bank, music-block tail | D2 bank (VOICES2, MapCarIndexToBank) 11 kHz | D1 bank 0 s1 / s2 (D2 cities: trimmed) |
+| 15 | police: light bar points (COPW), siren, player-cop flag 0x80096840 | FUN_80046000, flag | policeLight | D1 cop |
+| 16 | camera distance / height (big vehicles) | not yet | colBox length | Driver 1's |
+
+### Menu (FRONTEND study, option B; host-only, M8: a small guest stub in a FRONTEND cave)
+- Day/Night submenu 0x801C4AE4 = a modal loop over row table 0x801CE0FC (16 B: highlight, leave, confirm, bytes left /
+  right / up / down) and drawn list 0x801CE0CC (16 B: y<<16|x, font byte, flags, label, tint); confirm 0x801C4A7C adds the
+  cursor 0x801D2DC0 to the mission and returns (game starts). Tables relocated to mod memory by 11 FRONTEND words + the
+  confirm's lw 0x2dc0 -> 0x2dbc (day / night kept in 0x801D2DBC). Phase 1 = Day / Night (confirm = NOP_FN, the plugin
+  stores the choice and lays car page 0), phase 2 = 8 car rows + page turn with left / right; cross = the real confirm.
+  Triangle in the car list goes back to the city list (no hook without new guest code). Only in the paged Take a Ride
+  menu (classic menu and other modes untouched); LA night-only: row through Miami's confirm like C63.
+- Font (FONT1 / FONT3): A-Z a-z 0-9 space ! ( ) + , - . / : = ? and Latin-1 accents; no & ' " < > # % * ; _ @ [ ] ->
+  names sanitised by the package (car_names.json -> cars index).
+
+### Steps (each a playable probe)
+a) D2 cars in D2 cities: packs for all 39 D2 models, H-tex (whole blocks) + H-model + H-rows + menu.
+b) D1 cars in D1 cities (car set != 4 path: H-rows words outside car set 4, PCAP, D1 damage rule; page A merge).
+c) Cross-game: D2 cars in D1 cities (A low half only, D2 sounds in the D1 SPU map), D1 cars in D2 cities (trimmed D1 engine).
+Risks: CLUT room in D2 cities (~40), D2 civilian textures as player textures (repacking), big vehicles (camera, ride,
+box), police (siren, flag), the 666 buffer in D1 cities (PCAP), SPU tails in D1 cities.
+
+## C159 'd2 cities 9' review fixes (Infrastructure #4 31.10., build-wip 3c54848e)
+- **Invisible player car (Las Vegas / Rio, day + night; every blank-pair choice):** FUN_8003A45C draws the car's main
+  textured lists +0x20 / +0x28 through FUN_8003DF94 with param_6 = s0 = 1, which emits an EXTRA reflection prim (page 0x800974B4
+  texture 0: env UVs from the scratchpad table, CLUT sp+0x2C, tpage sp+0x28) before each body prim; the body prim itself
+  is linked unless sp+0x38 (a1) is set. C147a's K147 skipped both calls on CLUT 0x043C = no body at all (the 'near-black'
+  night car before K147 was the garbage reflection drawn over the body). K147 now sets s0 = 0 there (body without
+  reflection). Runner c159_player_car (textured prims in the chase-view car box, verts minus the draw offset): Vegas /
+  Rio day + night 105-141 (was ~40 = wheels + glows).
+- **Player car-car box never used (since C42E):** GlobalTimeStep passes PHYSICAL car pointers (active_car_list 0x8009AC48 =
+  0x0009B0A4 ...); BOXCAVE / CBOX compared t5 with 0x8009B0A4 -> the player always kept 186 x 520 (user dump 012424: mini
+  pushing a model-2 car at 1056 = 520 + 520 + 16). Both now compare 0x0009B0A4 (like exe c42s at 2660 / 3214). Diagnostic:
+  game.toml entry hook 0x80067838 + plugin boxsat_entry (CHI_BOXLOG=1 prints the pairs with the player, 4 per second):
+  before {186/520, centre = car}, after {124/277, centre +4} (Havana mini). Runner c159_ram_gap / c159_boxtrace are
+  measurement aids (sampled gaps are noisy; the scratchpad stack is not in the RAM write trace).
+- **Chicago day start (C156):** publish_playable's spot.ps1 'default' (run by every 'Play probe.bat') wrote the pre-C156
+  start (9216, 106496) into chicago_slot.bin words 10-11; spot_table now takes cityprofile.drive_start (D1 (165929, -380741)).
+- **'Idle exhaust smoke':** no exhaust emitter in Driver 1 or PS1 Driver 2. DrawCar FUN_8003A698 calls FUN_80046A1C (slot 6,
+  damage smoke) only when a front zone > 2000 (white) / 3000 (black) AND speed <= ~97 (s0 = speed << 13 vs 0x124F7E -
+  0x61A7F) -> the puffs seen while standing are damage smoke at D2's smoke point (C152). Decision asked (Strategy).
+  **Correction (user Q75, snapshot 20261031-023710 Miami: white puff at the rear, no damage):** Driver 1 HAS an exhaust
+  emitter: FUN_800467DC (from DrawCar 0x8003AD68) reads cosmetics slot 5 (+0x28 / +0x2C; z - car +0x120 >> 6) and adds the
+  puff via FUN_80047A90. Driver 1's 8 points = head, front ind, back ind, brake, reverse, EXHAUST, damage smoke, fire (no
+  police slot; the cop bar is FUN_80046000's table / COPW). Our D2 rows copy D2's slot 5 = policeLight -> puffs from the roof
+  light / origin. Fix = data (Polish, polish_cosmetics.d1_row slot 5 <- D2 exhaust x 1.32 + body shift); C157 COSR carries it.
+
+### C157 car pack file format "CPK1" (Infrastructure #4 31.10.; writer = Polish polish_carpack.py, reader = plugin / later guest)
+- One file per car: `assets/cars/<game>_<city>_m<NN>.cpk` (+ `assets/cars/index.bin`: count, then per car {id, file name 32 B,
+  name 48 B (font-safe), game, city, model, flags}; menu order = D1 Miami .. Newtown, then D2 Chicago .. Rio; names from
+  design/previews/car_names.json at package time, so the user's corrections need only a repackage).
+- Layout: "CPK1", u32 version 1, u32 chunk count, then chunks {char tag[4], u32 size, data, pad to 4}. Little endian,
+  Driver 1 units (D2 x 1.32), player-car conventions (as a converted choice k of today's D2 levels).
+  | tag | content |
+  |---|---|
+  | INFO | game (1/2), city id, model, flags (1 police, 2 taxi, 4 big vehicle, 8 palettised source), D2 bank id, name 48 B |
+  | MCLN / MDMG / MLOW | model blobs exactly as in lump 28 (int size + MODEL, offsets relative); polygon page bytes symbolic: 0xFA = pack page A, 0xFB = pack page B, 0xFC = the target level's UNDER texture page (texture index by name at load); nothing else |
+  | PGA / PGB | page blocks in the CD format of FUN_800516E4 (int n <= 32, n x 32-B CLUT, texels RLE-packed backwards); PGA uses only v128..255 unless INFO flag 16 ('A top used', D2-city targets only); texture index = CLUT index on its page |
+  | COSR | the 100-B cosmetics row (lights, smoke slot 6 / fire slot 7 points, wheel disp, tail +96 = THRS powerRatio) |
+  | WHEL | int16 wheel size (D1 units; Driver 1 cars 73 / rim 101) |
+  | CBOX | int16 half x, half z, centre z, scenery half x (player car-car box PBX / PBZ, CBXT[0] cz, PBS low) |
+  | SHDW | the .pps.bin row: 4 x (x, z), box x / z, light ratio |
+  | DMGR | DentCar player rows of ONE choice: 75 vertex-zone words + 105 polygon-zone words (dmg_player.bin holds 4 x; fit-mapped); u32 rule (0 = Driver 1 3 x 64 shift, 2 = Driver 2 +128 twins) |
+  | LVLR | 256-B damage level row (L ^ 1 per polygon, Driver 2 rule) |
+  | SNDB | u32 count, per sample {u32 kind (0 engine loop, 1 idle loop, 2 horn), u32 rate word, u32 loop word, u32 size, VAG bytes, pad 4} = the CSX2 sample headers (11025 Hz engines, 8 kHz horn); the plugin appends them to the set as bank 200 = player choice 0 |
+  | EXHP | (dropped: the exhaust point is COSR slot 5, Driver 1's own emitter FUN_800467DC) |
+  | HNDL | twist (yaw kick scale, D2 twistRateY), mass / traction placeholders (no Driver 1 site yet) |
+- Budgets per pack: models <= 128 verts / 260 polys (clean); PGA + PGB <= 1.5 pages (D1 targets) / 2 pages (D2 targets); CLUTs
+  <= 12 on A (D1 targets: entries 1..12) and <= 32 on B; sound <= 19 KB engine + idle (SPU tail), horn <= 6.3 KB.
+- First test pack without Polish: a converted level's own choice k (same city) re-targeted to choice 0 (pages 5 refs stay valid).
+
+## C159 exhaust point (Polish 31.10., data; CHI_POLISH_EXHAUST=1, default off)
+- polish_cosmetics.d1_row: slot 5 (+0x28, Driver 1's exhaust, FUN_800467DC) <- Driver 2's exhaust (CAR_COSMETICS +0x30, the
+  7th SVECTOR; REDRIVER2 dr2types.h / d2_types.h CAR_COSMETICS_D2) x 1.32 + the C145 light shift; slots 0-4 / 6 / 7 unchanged.
+  Every row d1_row builds: player choices, specials (.spc.bin), AI slots 0-4 (cops, civilians, special), day and night.
+- Driver 2 has ONE exhaust point per model (no dual / none case; PS1 Driver 2 never emits it: REDRIVER2's AddExhaustSmoke is
+  an [A] addition: every 4th frame per car, WheelSpeed <= 512 * 64, not for parked civilians; black when damage > 3000).
+  Driver 2's x is +68..+112 (right side as Driver 2 / our lights are drawn); Driver 1's own rows use x -100 (other side) and
+  sit 20-50 behind the brake lights (z 540-580); ours lie 5-60 inside the rear body extent, 0-35 above the body bottom.
+- Offline check (scratch c159/exh_check.py, all 4 cities, every model): all at the rear and low except Rio model 12 (1967 IH
+  Fleetstar: (109, -197, -53) = the vertical stack behind the cab, real) and Chicago 9 / Havana 9 / Vegas 8 / Rio 10 x 107-112
+  (wider trucks). Cops' light bar is not slot 5 (plugin COPW / x table), so cops lose nothing.
+- Levels chi11 / hav13 / vegas10 / rio9 (day / night / xd) = chi10 / hav12 / vegas9 / rio8 recipe + CHI_POLISH_EXHAUST=1.
+  Recipe (reconstructed, byte-verified vs chi10..): setup_chicago.RECIPE with CHI_POLISH_D2TRAFFIC=1 + CHI_POLISH_SMOKEFIX=1
+  CHI_POLISH_CARHDR=day CHI_POLISH_FITLARGE=1 CHI_POLISH_CARS_FITANGLE=5; nights + CHI_NIGHT_MOON=1; xd + CHI_POLISH_XDRAW=1;
+  Las Vegas + CHI_CLUT_MARGIN=3; CHI_D2_LEV=day/night. Byte check: every .lev and sidecar identical to chi10 / hav12 / vegas9 /
+  rio8 except .cos.bin (row bytes 40-45 only = slot 5) and .spc.bin; .cbx.bin / .cyc.bin (separate switches) copied over.
+- In game (build-test 82b798c5, devtest/polish 4470, idle Take a Ride day, no input; scratch c159/rt/idle_puff.py: smoke
+  particle spawns 0x800B92A0 in the car frame + L2 side-view shots): Las Vegas puffs median (92, z 431) vs slot 5 (90, 420),
+  Rio (93, 443) vs (90, 437), Chicago (123, 576) vs (90, 466) (drifted), white puff visible behind the rear bumper in the
+  Las Vegas / Rio side views. Havana inconclusive: both runs the mini was rammed at the start (front damage smoke, debris).
+  Calibration Miami (Driver 1 car, slot 5 (-100, 80, 560)): puffs at x -103, z 651. NB the car-frame formula of runner
+  c159_exhaust (lx = m00 dx + m20 dz, lz = m02 dx + m22 dz) gives Miami's rear puffs as x +103 / z -651, i.e. its sign is
+  flipped (its Chicago FAIL 'z -477' is the rear); its cross+square taps also add wheelspin smoke at the wheels.
+  Las Vegas' player car was invisible in these build-test shots (the C159 K147 bug, fixed in build-wip 3c54848e).
+
+## C157 car packs: polish_carpack.py (Polish 31.10., offline, Driver 2 inputs only)
+- `python polish_carpack.py OUTDIR [--city ...] [--models ...]` -> OUTDIR/d2_<city>_m<NN>.cpk, all 39 Driver 2 models
+  (Chicago 0-4, 8-10, 12; Havana / Las Vegas / Rio 0-4, 8-12), one process per city, the probe level switches as defaults
+  (incl. EXHAUST). Output: chicago/work/polish_carpacks_1 (1.9 MB; *.cpk git-ignored). Deterministic.
+- Chunks INFO MCLN MDMG MLOW PGA PGB COSR WHEL CBOX SHDW DMGR LVLR (no SNDB yet). INFO = 5 x int32 {2, city (D2 order 0 Chicago,
+  1 Havana, 2 Las Vegas, 3 Rio), model, flags, D2 bank (profile car_banks with CHI_POLISH_D2BANKS=1)} + name 48 B (car_names.json,
+  font-safe). Flags: 1 police (name), 4 big (body length > 1500: buses, fire engines, limousines), 8 palettised source
+  (main page is a permanent page: models 0-4), 16 A top-left quarter used.
+- Textures: PGB = the model's main page verbatim (civilian / cop page with its base paint, or the special's major page;
+  CLUT = detail index; Las Vegas page 59 has 32 details -> CLUT 31 (WINDBC) moves to A). PGA: the minor special page's
+  used half copied whole-width to v 128..255 (u and the u+128 twins unchanged, CLUT = detail index), further textures by a
+  u-keeping column skyline below it. The underside (UNDER / Havana CHEUNDER, on the city's shared car page) goes into A's
+  bottom half, else a free spot of B (halved up to 3 x), else A's top-left quarter (flag 16: 6 packs, Chicago 8 / 9 / 12,
+  Las Vegas 9 / 10, Rio 12; Driver 2-city targets only); no 0xFC page byte is used. A's top-right quarter (minimap tile
+  cache) is never used. LVLR = the converted level's L ^ 1, 3 for textures without a damage copy (the underside, skyline
+  extras without a twin): 12-28 polygons per car.
+- Check (scratch c157p/check.py + cmp.py): only page bytes 0xFA / 0xFB, CLUT index < the page's CLUT count, page blocks
+  <= 30 KB (< 40960), models <= 15.4 KB (< 32 KB), MCLN <= 128 verts / 260 polys. Each current player choice's pack vs the
+  converted level (chi10 / hav12 / vegas9 / rio8): model vertices and polygon counts, COSR (except slot 5 = exhaust), WHEL,
+  SHDW, DMGR identical; LVLR differs only where it is 3.
+- **For the plugin (pack_put_model):** low models also use textured type 4 polygons (Havana 0 / 4, Las Vegas 12: 1-32 per
+  model) with page byte 0xFB / 0xFA; the loop rewrites page bytes only for types 20-23 -> extend it to every textured type
+  (4, 5, 9, 10, 11, 17, 20-23).
+
+### C157 step (a) built (Infrastructure #4 31.10., build-wip 32a7fee6; Polish packs work/polish_carpacks_1, 39 D2 models)
+- **Exe c157_patches:** FUN_8003BDC8 (car polygon groups) rejected model pointers with (p & 0x0FFFFFFF) > 0x800000 (main RAM
+  only): a pack's model 0 in mod memory built no polygons (wheels + shadow only). 0x8003BE04 'lui v0, 0x80' -> 0xFF0 (mod
+  memory passes, -1 still rejected). PS1: the pack sits in main RAM (lump 28 entry 5 route), no change needed there.
+- **Plugin:** pack_tex_entry (hook 0x800516E4, ra 0x80051FE8 / 0x80052228), pack_model_entry (hook 0x8003BBF8), page bytes
+  0xFA / 0xFB rewritten for every textured type (4, 5, 9, 10, 11, 17, 20-23); pack_apply_assets after every
+  city_assets_load (cos rows incl. exhaust slot 5, wheels, boxes incl. CBXT kind 1, pps, dmg, LTAB, SNDB as CSX2 bank 200 =
+  player map[8]); car_menu_vblank (Day/Night two phases, 11 FRONTEND words written at runtime with psx_mod_write_code_word
+  only when they hold Driver 1's or our values; open signal = DN's own highlight byte in our list; CHI_C157_MENU=0 off).
+  Dev: CHI_CARPACK=<file> forces a pack.
+- **Package:** CHI_CARPACKS=<dir> -> assets/cars (index.bin + packs); a D2 pack without SNDB gets its city's car bank from
+  VOICES2 (cityprofile car_banks[model], D2BANKS rules; engine / idle 11025 Hz, horn).
+- **Runner:** Session.menu with CHI_CARPACKS: after Day/Night the car list, path part car=N (0 = own car); tests
+  c157_carpack (CAR=N: log, model 0 in 0x9F.., prims from the pair pages' tpages >= 60, drive), c157_menu_shot (list
+  screenshots). In game: Chicago bus (own city), Havana mini in Chicago, Chicago 442 in Las Vegas night, Rio limo in Rio
+  (Las Vegas m08) - all drawn with their textures, wheels, shadow; exhaust puff at the rear.
+- **C160 Havana start:** c160_start_lanes: the D2 start lies on a Driver 1 lane with ONCOMING traffic (lateral -50..+100),
+  same-direction lanes at -150 / -1500; Chicago / Las Vegas / Rio clean. Strategy: no start move, no guard; Polish checks
+  d1roads' lane directions there (C160 b).
+
+## C160 lane check (Polish 31.10., offline; scratch c160/d2lanes.py, lanecmp.py, startcells.py)
+- **No lane-direction bug.** Driver 2 lanes (REDRIVER2 dr2roads.h / GetLaneByPositionOnRoad): lane = NumLanes - ((perp + 512)
+  >> 9), perp = dx cos(a) - dz sin(a); LaneDirs / AILanes one bit per lane pair (lane / 2), bit 0 = along the angle. In all
+  four cities the along pairs lie on the + perp side (right-hand: Chicago 957 / 958 vs 11 exceptions, Havana 576 / 568 vs 34,
+  Las Vegas 613 / 606 vs 8, Rio 599 / 590 vs 28). d1roads puts the base-direction lanes (+z / +x) on the high cell side =
+  the same right-hand rule; D1 rot 0 / 1 / 2 / 3 = travel -z / -x / +z / +x, identical mapping in every city.
+- Sampling every D2 AI lane centre against the D1 cell it falls in: same direction 91.9 % Chicago, 88.9 % Las Vegas, 80.8 %
+  Havana, 79.7 % Rio. The rest are D2's INNER lanes (+-338 D1 from the centre line) on roads whose D1 lane boundary snapped
+  to the 1500 grid more than 338 away from D2's centre line (D1 roads are whole cells; the boundary is the grid line nearest
+  the D2 centre, <= 750 off), plus D2's own odd lanes. Straights with > 50 % of their lane samples in an opposite cell:
+  Havana 5 / 405, Chicago 7 / 505, Las Vegas 14 / 306, Rio 8 / 407. Moving a boundary one more cell would put that road's
+  traffic beside the drawn street, so there is nothing to fix there.
+- **Havana start** (C156, (-238668, -235595), heading 1025 = +x): Driver 2 straight 327 (ang 1024, NumLanes 2, LaneDirs 0x02:
+  pair 0 +x, pair 1 -x), perp -436 -> lane 2 = pair 1 = traffic to -x: Driver 2's own start sits in the inner ONCOMING lane,
+  436 left of the centre line (Driver 2's AI brakes / steers round the parked player; Driver 1's does not). D1 cells there:
+  row 758 (-x) holds the start (577 north of the D2 centre line), row 759 (+x); the D1 lane boundary is 214 south of D2's
+  centre line, i.e. well aligned. Las Vegas' start is also in Driver 2's oncoming inner lane (straight 139, lane 1) but there
+  is no D1 road cell within 3 cells of it (that straight is not a kept road), so no traffic passes; Chicago / Rio starts are
+  in a with-lane.
+
+## HANDOVER (Infrastructure #4, 31.10. morning; context size) - read this first
+- **Builds:** build-dev = fd1c0945 ('d2 cities 7', untouched). Probe 'd2 cities 10' = build-test 3c54848e (backup
+  scratchpad build-wip_3c54848e.exe). build-test NOW = build-wip 32a7fee6 (marked, 2177 patches) = ready for probe 'C157 a'
+  (levels chi11 / hav13 / vegas10 / rio9 + CHI_POLISH_EXHAUST=1 + CHI_CARPACKS=work/polish_carpacks_1; Strategy publishes).
+- **Shared state this session (WORKLOG windows):** exe c147a K147 = reflection off (not skip), c42m BOXCAVE + c150 CBOX player
+  test on the PHYSICAL pointer 0x0009B0A4, c157 (0x8003BE04 builder limit 0xFF0 << 16); game.toml hooks 0x80067838 (C159
+  CHI_BOXLOG diag), 0x800516E4 (H-tex), 0x8003BBF8 (H-model). Root + build-wip game.toml carry them (build-test's list is
+  shorter: generate-time only). publish_playable.spot_table default = cityprofile.drive_start (C156 Chicago day).
+- **C157 code:** driver_chicago.c 'C157 car packs' block (pack_chunk / pack_apply_assets / pack_tex_entry / pack_put_model /
+  pack_model_entry) before city_assets_load, 'C157 car select screen' block (car_menu_vblank, cm_tables, cm_patch,
+  pack_select) before chicago_slot_vblank; build_package car_packs_assets + car_pack_sndb + car_menu_name (CHI_CARPACKS);
+  devtools/carpack_dev.py (same-city dev packs). Runner: Session.menu car=N + Session.car_list_pick() (used by city_switch,
+  special_swap, car_sounds, music_rate, sky_check, d2_load_sound); tests c157_carpack, c157_menu_shot, c159_player_car,
+  c159_exhaust (rear = +z after the sign flip; exhaust column filter), c159_ram_gap / c159_boxtrace (aids), c158_spawn,
+  c160_start_lanes. Scripts: scratchpad regress11.sh / regress_jobs11.txt (env11.sh = chi11 set), jobs2.sh, shared_apply.sh
+  (NOCOPY=1 = build-wip only).
+- **Open / next:** C157 step (b) D1 cars in D1 cities: D1 packs (pair A = BIGSKY + icons kept: merge v128..255 + CLUTs 1..12,
+  NOTES 'C157 design' H-tex), plugin rows for car set != 4 (cos row via LoadCosmetics, PCAP 1400, PDMG 0 rule, THRS 4096),
+  menu car_mode for D1 cities, list order D1 first; then (c) cross-game (D1 engine trimmed for D2 SPU tails, D2 cars in D1
+  SPU map). Police player siren / light bar (flag 0x80096840), big-vehicle camera: not done. setup_chicago must build packs
+  before a ship. C160 Havana start (oncoming D1 lane = D2's own inner lane, Polish 'C160 lane check'): waits for Q76 (A C129 /
+  B D1 AI brakes for a standing player / C move). Perf step + C129 phase 2 when Strategy says.
+- **Superseded levels:** chi9/chi10 sets stay until 'C157 a' replaces probe 'd2 cities 10'; then point runner SESSION defaults
+  at chi11.. and delete the old ones (check probes.json first).

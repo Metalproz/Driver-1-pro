@@ -139,8 +139,20 @@ def ride_extras() -> dict:
     for m in (int(v) for v in RIDE_MODELS.split(",") if v.strip()):
         if m in ymax:
             _RIDE[m] = int(round(pc.SCALE * (rel(m) - ref)))
+    if RIDEEXACT:                                   # C162: Driver 2's own clearance for every model, no civilian anchor
+        for m in ymax:
+            _RIDE[m] = int(round(pc.SCALE * (d2_clearance(d2[m], ymax[m]) - 14) - (CLEARANCE - 1)
+                                 + (wheel_road(d2[m]) if WHEELROAD else 0)))
     _RIDE.setdefault(-1, 0)
     return _RIDE
+
+
+# C162 (user 31.10.: 'height of the car is not correct'; NOTES 'C162 ride height audit'): Driver 2 at rest has its wheel points
+# on the ground (compression 14.3 for every car), so the body clearance is -wheelDisp.vy - cog.vy - lowest vertex. Our body
+# sits CLEARANCE - 1 (- (73 - R) with WHEELROAD) + extra above the road; the civilian anchor above left every car of a city
+# the same 16-29 too low (tyres up in the arches). CHI_POLISH_RIDEEXACT=1: extra = Driver 2's clearance x 1.32 - that, for
+# every model (draw-only body raise like R35; the light / exhaust / smoke / fire rows follow through light_shift).
+RIDEEXACT = os.environ.get("CHI_POLISH_RIDEEXACT", "") == "1"
 
 
 def d2_clearance(d2: dict, ymax: float) -> float:

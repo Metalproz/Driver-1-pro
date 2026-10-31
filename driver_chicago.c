@@ -972,6 +972,7 @@ static void pack_apply_assets(void) {
     }
     if ((c = pack_chunk("CBOX", &n)) && n >= 8u) {
         if (s_car_box_n >= 3u) { s_car_box[0] = le16(c); s_car_box[2] = le16(c + 2); }
+        if (s_car_box_n >= 3u && n >= 10u && le16(c + 8) > 0) s_car_box[1] = le16(c + 8);   /* C163: colBox.vy x 1.32 (packs_2) */
         for (int t = 0; t < 2; t++)
             for (int r = 0; r < s_cbx_n[t]; r++)
                 if (s_cbx[t][r][0] == 1 && s_cbx[t][r][1] == 0) { s_cbx[t][r][3] = le16(c); s_cbx[t][r][4] = le16(c + 2); s_cbx[t][r][6] = le16(c + 4); }
@@ -1077,8 +1078,38 @@ static uint32_t pack_put_model(uint32_t dst, const uint8_t* blob, uint32_t n) {
     return (size + 15u) & ~15u;
 }
 /* H-model: FUN_8003BBF8 (group build; after FUN_800527BC loaded the 6 residents, before LoadCosmetics) */
+/* C162 (cop light bar height): the cop's roof top measured from the loaded cop model (resident 1 = lump model 0, clean
+ * model valid at the group build): COPW y = top + 3, z = the middle of the top vertices, x pair = min(50, their half span).
+ * Chicago chi11 gives Driver 2's hand-set -120 / 46 / 50 (R32); every city / ride-height build follows its own body
+ * (RIDEEXACT moved the bodies 16-29 up: a fixed bar sat inside the roof). Read when FUN_8003BBF8 starts. */
+static int32_t s_cop_y = -120, s_cop_z = 46, s_cop_x = 50; static int s_cop_ok;
+static void cop_bar_measure(void) {
+    uint32_t m = psx_mod_read_word(0x800A1AB4u);             /* clean[1] */
+    s_cop_ok = 0;
+    if ((m & 0x0FFFFFFFu) < 0x200000u) m = 0x80000000u | (m & 0x1FFFFFu);   /* KUSEG / KSEG0 main RAM */
+    else if ((m >> 24) != 0x9Fu) return;
+    uint32_t nv = psx_mod_read_half(m + 0xCu), vo = psx_mod_read_word(m + 0x10u);
+    if ((vo & 0x0FFFFFFFu) < 0x200000u) vo = 0x80000000u | (vo & 0x1FFFFFu);
+    if (nv == 0u || nv > 512u || ((vo >> 24) != 0x80u && (vo >> 24) != 0x9Fu)) return;
+    int32_t ymin = 32767, zl = 32767, zh = -32768, xh = 0;
+    for (uint32_t i = 0; i < nv; i++) { int32_t y = (int16_t)psx_mod_read_half(vo + 8u * i + 2u); if (y < ymin) ymin = y; }
+    for (uint32_t i = 0; i < nv; i++) {
+        int32_t x = (int16_t)psx_mod_read_half(vo + 8u * i), y = (int16_t)psx_mod_read_half(vo + 8u * i + 2u), z = (int16_t)psx_mod_read_half(vo + 8u * i + 4u);
+        if (y > ymin + 6) continue;
+        if (z < zl) zl = z;
+        if (z > zh) zh = z;
+        if (abs(x) > xh) xh = abs(x);
+    }
+    if (ymin < -400 || ymin > -40) return;
+    s_cop_y = ymin + 3; s_cop_z = (zl + zh) / 2; s_cop_x = xh < 50 ? xh : 50;
+    if (s_cop_z < 0) s_cop_z = 0;
+    if (s_cop_z > 255) s_cop_z = 255;
+    s_cop_ok = 1;
+    fprintf(stdout, "driver.chicago: C162 cop light bar y %d z %d x %d (cop roof top %d)\n", (int)s_cop_y, (int)s_cop_z, (int)s_cop_x, (int)ymin);
+}
 static void pack_model_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
+    if (chicago_active()) cop_bar_measure();
     if (!pack_active() || psx_mod_read_word(0x8009683Cu) != 0u) return;
     if (s_pair_a < 0 || s_pair_b < 0) { fprintf(stdout, "driver.chicago: C157 pack models skipped (pair pages not seen)\n"); return; }
     if (!s_pack_mem) s_pack_mem = psx_mod_alloc_guest_memory(32768u, 16u);
@@ -1872,6 +1903,19 @@ static int cm_rows_on_page(int page) {
     int total = s_cars_n + 1, left = total - page * CM_ROWS;
     return left < 0 ? 0 : (left > CM_ROWS ? CM_ROWS : left);
 }
+static int cm_pages(void) { return (s_cars_n + 1 + CM_ROWS - 1) / CM_ROWS; }
+/* C161 (b): the name of the running Driver 2 city's own car (player choice 0): the index row the package marked (flags 0x80 =
+ * choice 0 of its city, cityprofile d1_from_d2[5]), else Driver 2's model by city (Chicago / Havana 12, Las Vegas / Rio 1) */
+static const char* cm_own_name(void) {
+    static const uint8_t own_model[D2C_N] = { 12, 12, 1, 1 };
+    int city = s_assets_city, hit = -1;
+    if (city < 0 || city >= D2C_N) return "Own car of this city";
+    for (int i = 0; i < s_cars_n && hit < 0; i++)
+        if (s_cars[i].game == 2u && s_cars[i].city == (uint8_t)city && (s_cars[i].flags & 0x80u)) hit = i;
+    for (int i = 0; i < s_cars_n && hit < 0; i++)
+        if (s_cars[i].game == 2u && s_cars[i].city == (uint8_t)city && s_cars[i].model == own_model[city]) hit = i;
+    return hit >= 0 ? s_cars[hit].name : "Own car of this city";
+}
 /* phase 1: Day / Night (Driver 1's rows); phase 2: car rows of s_cm_page */
 static void cm_tables(int car_mode) {
     uint32_t tab = s_cm_blk, lst = s_cm_blk + 0x100u, str = s_cm_blk + 0x200u;
@@ -1894,25 +1938,33 @@ static void cm_tables(int car_mode) {
             psx_mod_write_word(lst + 16u * r + 12u, 0xFFFFFFFFu);
         }
     } else {
-        n = cm_rows_on_page(s_cm_page);
+        /* C161 (a) (user 31.10.): a page hint at the top and, like the cheats / city pages, a page row at the bottom (cross
+         * on it = the next page; left / right turn the page anywhere). The menu font has no arrow glyphs (no < >). */
+        int cars = cm_rows_on_page(s_cm_page), pages = cm_pages();
+        n = cars + (pages > 1 ? 1 : 0);
         uint32_t cur = psx_mod_read_word(DN_CURSOR);
         uint32_t s = str;
         for (int r = 0; r < n; r++) {
             int idx = s_cm_page * CM_ROWS + r - 1;          /* -1 = the city's own car */
+            int page_row = r == cars;
             psx_mod_write_word(tab + 16u * r + 0u, DN_HIGHLIGHT);
             psx_mod_write_word(tab + 16u * r + 4u, DN_LEAVE);
-            psx_mod_write_word(tab + 16u * r + 8u, DN_CONFIRM);
+            psx_mod_write_word(tab + 16u * r + 8u, page_row ? NOP_FN : DN_CONFIRM);
             uint32_t up = (uint32_t)((r + n - 1) % n), dn = (uint32_t)((r + 1) % n);
             psx_mod_write_word(tab + 16u * r + 12u, (uint32_t)r | ((uint32_t)r << 8) | (up << 16) | (dn << 24));
-            psx_mod_write_word(lst + 16u * r + 0u, ((uint32_t)(172 + 33 * r) << 16) | 320u);   /* below the DRIVER logo */
+            psx_mod_write_word(lst + 16u * r + 0u, ((uint32_t)(162 + 29 * r + (page_row ? 6 : 0)) << 16) | 320u);   /* below the DRIVER logo; 9 rows fit the frame */
             psx_mod_write_word(lst + 16u * r + 4u, 0x200u | ((uint32_t)r == cur ? 1u : 0u));
             psx_mod_write_word(lst + 16u * r + 8u, s);
             psx_mod_write_word(lst + 16u * r + 12u, 0xFFFFFFFFu);
-            s = cm_str(s, idx < 0 ? "Own car of this city" : s_cars[idx].name);
+            if (page_row) {
+                char pg[24];
+                snprintf(pg, sizeof pg, "Page %d", (s_cm_page + 1) % pages + 1);
+                s = cm_str(s, pg);
+            } else s = cm_str(s, idx < 0 ? cm_own_name() : s_cars[idx].name);
         }
-        char title[48];
-        int pages = (s_cars_n + 1 + CM_ROWS - 1) / CM_ROWS;
-        snprintf(title, sizeof title, "Choose your car  (page %d / %d)", s_cm_page + 1, pages);
+        char title[64];
+        if (pages > 1) snprintf(title, sizeof title, "Page %d / %d   -   Left / Right: change page", s_cm_page + 1, pages);
+        else snprintf(title, sizeof title, "Choose your car");
         psx_mod_write_word(lst + 16u * n + 0u, (134u << 16) | 320u);
         psx_mod_write_word(lst + 16u * n + 4u, 0x202u);      /* small font, centred */
         psx_mod_write_word(lst + 16u * n + 8u, s);
@@ -1984,15 +2036,18 @@ static void car_menu_vblank(void) {
         }
         return;
     }
-    int n = cm_rows_on_page(s_cm_page), pages = (s_cars_n + 1 + CM_ROWS - 1) / CM_ROWS;
-    if (press & (0x8000u | 0x2000u)) {                       /* left / right: turn the page */
-        s_cm_page = (s_cm_page + ((press & 0x2000u) ? 1 : pages - 1)) % pages;
-        n = cm_rows_on_page(s_cm_page);
-        if (psx_mod_read_word(DN_CURSOR) >= (uint32_t)n) psx_mod_write_word(DN_CURSOR, (uint32_t)(n - 1));
-        cm_tables(car_mode);
-    }
+    int n = cm_rows_on_page(s_cm_page), pages = cm_pages();
     uint32_t cur = psx_mod_read_word(DN_CURSOR);
-    if (press & 0x40u) {                                     /* cross: Driver 1's confirm runs this frame -> the car */
+    int page_row = pages > 1 && (int)cur == n;               /* C161: the 'Page N' row (confirm = NOP_FN) */
+    if ((press & (0x8000u | 0x2000u)) || (page_row && (press & 0x40u))) {   /* left / right / cross on 'Page N': turn */
+        s_cm_page = (s_cm_page + ((press & 0x8000u) ? pages - 1 : 1)) % pages;
+        int m = cm_rows_on_page(s_cm_page);
+        if (page_row) psx_mod_write_word(DN_CURSOR, (uint32_t)m);             /* stay on the page row */
+        else if (cur >= (uint32_t)m) psx_mod_write_word(DN_CURSOR, (uint32_t)(m - 1));
+        cm_tables(car_mode);
+        return;
+    }
+    if ((press & 0x40u) && !page_row) {                      /* cross: Driver 1's confirm runs this frame -> the car */
         int idx = s_cm_page * CM_ROWS + (int)cur - 1;
         if (idx != s_car_sel || (idx >= 0 && !s_pack)) pack_select(idx);
         fprintf(stdout, "driver.chicago: C157 car select: %s\n", idx < 0 ? "own car" : s_cars[idx].name); fflush(stdout);
@@ -2266,6 +2321,47 @@ static void minimap_vblank(int chi) {
  * offset (its box stays PBX / PBZ), 1-4 = models 1-4 (cop, civilians) from the city's car_cbx rows (kind 0 = AI slot + 1,
  * kind 1 = player choice); zeros = Driver 1's boxes (LA, Driver 1 cities, packages without the rows). */
 #define CBXT 0x80093770u
+/* C163 (user 31.10.: "the players pov must match the camera position of the car like in driver 2"): Driver 1's chase camera
+ * FUN_8003CFE8 is Driver 2's retail PlaceCameraFollowCar with constants: height 0x8008A1E0 = -300 (above the physics origin),
+ * max distance 0x80096A64 = 1600 (current 0x80096A60 grows by 10 / 20 per frame, CheckScenaryCollisions pulls it in), angle 25;
+ * the level init FUN_80022818 writes those. Driver 2 takes them per car from colBox (REDRIVER2 camera.c, retail parts):
+ * carheight = colBox.vy x -3 + 85 above where (Driver 2's origin = the wheel points = 30 above the road), max distance =
+ * colBox.vz x 2 + colBox.vy + 248. In Driver 1 units (box = colBox x 1.32, our origin = -row 0 wheel y - 1 above the road):
+ * H = origin - 3 box.y + 73, D = 2 box.z + box.y + 327 (civilian 1450, Havana mini 1040, bus 2330; Driver 1: 1600 / 464 above
+ * the road). The in-car (bumper) eye 0x80096A84 (Driver 1: 500 of a 520 half length) = box.z - 20. Written in a Driver 2
+ * city whenever the words hold Driver 1's init values or the last values written here (other camera states - replay
+ * director, end-of-chase zoom - are left alone); 500 back elsewhere. Host-only (M8: the init site reads a per-car word
+ * pair from the cosmetics row tail). CHI_C163=0: Driver 1's camera. */
+static void cam_vblank(int chi) {
+    static int en = -1;
+    static int32_t last_d, last_h;
+    if (en < 0) { const char* e = getenv("CHI_C163"); en = !(e && *e == '0'); }
+    int32_t fwd = 500;
+    uint32_t c = psx_mod_read_word(0x8009683Cu) & 3u;
+    int ok = en && chi && d2_city() >= 0 && s_car_box_n == 12u && s_car_box[3 * c + 1] > 0 && s_car_box[3 * c + 2] > 0;
+    if (ok) {
+        int32_t by = s_car_box[3 * c + 1], bz = s_car_box[3 * c + 2];
+        int32_t origin = -(int32_t)(int16_t)psx_mod_read_half(0x800A0E20u + 66u) - 1;
+        int32_t h = origin - 3 * by + 73, d = 2 * bz + by + 327;
+        if (h > -40) h = -40;
+        if (d < 600) d = 600;
+        if (d > 4000) d = 4000;
+        fwd = bz - 20;
+        int32_t cd = (int32_t)psx_mod_read_word(0x80096A64u), ch = (int32_t)psx_mod_read_word(0x8008A1E0u);
+        if ((cd == 1600 && ch == -300) || (cd == last_d && ch == last_h)) {
+            if (cd != d || ch != h) {
+                if ((int32_t)psx_mod_read_word(0x80096A60u) == cd) psx_mod_write_word(0x80096A60u, (uint32_t)d);
+                psx_mod_write_word(0x80096A64u, (uint32_t)d);
+                psx_mod_write_word(0x8008A1E0u, (uint32_t)h);
+                if (d != last_d || h != last_h)
+                    fprintf(stdout, "driver.chicago: C163 chase camera distance %d height %d (box y %d z %d, origin %d), in-car %d\n",
+                            (int)d, (int)h, (int)by, (int)bz, (int)origin, (int)fwd);
+            }
+            last_d = d; last_h = h;
+        }
+    }
+    if ((int32_t)psx_mod_read_word(0x80096A84u) != fwd) psx_mod_write_word(0x80096A84u, (uint32_t)fwd);
+}
 static void cbx_vblank(int chi) {
     int16_t want[24];
     memset(want, 0, sizeof want);
@@ -2628,6 +2724,7 @@ static void glow_offsets_vblank(void) {
     }
     minimap_vblank(chi);
     cbx_vblank(chi);
+    cam_vblank(chi);                                     /* C163 */
     /* C149 (exe c149: the player's tyre-track wheel row = SKC 0x800937A4; zero block, cleared at boot, so no image value): the
      * player's own cosmetics row 0 (C42M layout) while a Driver 2 city runs, else row 1 as Driver 1. Written only once the exe
      * data is in RAM (a write during boot made the runtime's expected-byte guard reject the mod plan, 22:28 build-wip). */
@@ -2783,7 +2880,7 @@ static void glow_offsets_vblank(void) {
          * lump model 0: x +-50, y -120, z 46 vs Driver 1's -164 / 15) */
         int d2c = cs == 4u;
         {
-            uint32_t cw = d2c ? ((uint32_t)44u << 16) | 46u : 15u;
+            uint32_t cw = d2c ? (((uint32_t)(s_cop_y + 164) & 0xFFFFu) << 16) | (uint32_t)s_cop_z : 15u;   /* C162: measured */
             if (psx_mod_read_word(0x800933A8u) != cw) psx_mod_write_word(0x800933A8u, cw);
         }
         if (psx_mod_read_word(0x800932C8u) == 0x8F87CC30u) {
@@ -2793,7 +2890,8 @@ static void glow_offsets_vblank(void) {
                 for (int k = 0; k < 4; k++) w |= (uint32_t)(d2c ? (uint8_t)(1 + (4 * i + k) % 5) : pal_d1[k]) << (8 * k);
                 if (psx_mod_read_word(0x800932ECu + 4u * (uint32_t)i) != w) psx_mod_write_word(0x800932ECu + 4u * (uint32_t)i, w);
             }
-            uint32_t x0 = d2c ? 0x32323232u : 0x40506070u, x1 = d2c ? 0x32323232u : 0x70605040u;   /* "p`P@" "@P`p" */
+            uint32_t xb = (uint32_t)(s_cop_x & 0xFF) * 0x01010101u;   /* C162: Havana / Rio cops' narrow top (Driver 2: one centre light) */
+            uint32_t x0 = d2c ? xb : 0x40506070u, x1 = d2c ? xb : 0x70605040u;   /* "p`P@" "@P`p" */
             if (psx_mod_read_word(0x8008A8D8u) != x0) psx_mod_write_word(0x8008A8D8u, x0);
             if (psx_mod_read_word(0x8008A8DCu) != x1) psx_mod_write_word(0x8008A8DCu, x1);
         }
@@ -3142,7 +3240,16 @@ static void specials_vblank(uint32_t cs) {
     static int32_t last_x[25], last_z[25]; static uint8_t last_m[25]; static uint32_t last_vb;   /* C88: 24 AI cars */
     int contiguous = (s_spc_vb == last_vb + 1u);      /* this loop also ran on the previous vblank */
     last_vb = s_spc_vb;
-    int32_t dyw = (int32_t)(int16_t)psx_mod_read_half(0x800A0E20u + 200u + 66u) - (int32_t)(int16_t)psx_mod_read_half(0x800A0E20u + 500u + 66u);
+    /* C162 (Infrastructure #5 31.10., runner c162_ride): the spawn (FUN_80020A64 with the car's model byte still 0) puts a new
+     * AI car at the PLAYER's ride height (COS row 0), not the civilians': R35's row 2 - row 5 was the same number only while
+     * the player drove a civilian-sized car. With a car pack (bus as the player: row 0 -282) every civilian spawned ~146
+     * high and dropped. Now a fresh car of model m (1..5) gets row 0 - row m (y and the x16 copy) = it spawns at its own
+     * ride height. Host-only (M8: FUN_80020A64 indexes COS by the AI record's model). CHI_C162_SPAWN=0: R35's model-5 rule. */
+    static int c162_spawn = -1;
+    if (c162_spawn < 0) { const char* e = getenv("CHI_C162_SPAWN"); c162_spawn = !(e && *e == '0'); }
+    int32_t wy0 = (int32_t)(int16_t)psx_mod_read_half(0x800A0E20u + 66u), wym[6];
+    for (int m = 0; m < 6; m++) wym[m] = (int32_t)(int16_t)psx_mod_read_half(0x800A0E20u + 100u * (uint32_t)m + 66u);
+    int32_t dyw = wym[2] - wym[5];                       /* R35 rule (CHI_C162_SPAWN=0) */
     for (uint32_t i = 1; i < 25u; i++) {
         uint32_t car = 0x8009B0A4u + 0x18Cu * i, rec = 0x80098950u + 0x50u * (i - 1u);
         int32_t cx = fr32(car + 0x18u), cz = fr32(car + 0x20u);
@@ -3150,7 +3257,13 @@ static void specials_vblank(uint32_t cs) {
         int live = (cx | fr32(car + 0x1Cu) | cz) != 0;
         int fresh = contiguous && live && (last_m[i] != cm || abs(cx - last_x[i]) + abs(cz - last_z[i]) > 3000);
         last_x[i] = live ? cx : 0; last_z[i] = live ? cz : 0; last_m[i] = live ? cm : 0xFF;
-        if (fresh && cm == 5u && dyw > 0 && dyw < 1000) {
+        if (fresh && c162_spawn && cm >= 1u && cm <= 5u) {
+            int32_t d = wy0 - wym[cm];
+            if (d != 0 && d > -1000 && d < 1000) {
+                psx_mod_write_word(car + 0x1Cu, (uint32_t)(fr32(car + 0x1Cu) + d));
+                psx_mod_write_word(car + 0x28u, (uint32_t)(fr32(car + 0x28u) + d * 16));
+            }
+        } else if (fresh && cm == 5u && dyw > 0 && dyw < 1000) {
             psx_mod_write_word(car + 0x1Cu, (uint32_t)(fr32(car + 0x1Cu) + dyw));
             psx_mod_write_word(car + 0x28u, (uint32_t)(fr32(car + 0x28u) + dyw * 16));
         }

@@ -636,6 +636,7 @@ New engine features need a PS1-native path (guest MIPS in the exe, data within 2
 | C94 Extra draw distance (25.10.): 27 x 27 PVS buffer + 4096-entry object list in mod memory, 2 x 0x50000 primitive buffers in the GPU-DMA aperture 0x00F00000, ~2x guest CPU per frame (needs Uncap) | driver_gameplay.c extra-draw, exe c94 words | none at 1.5x (RAM + CPU); the toggle off is the PS1 reference |
 | C96 / C101 (25.10.): Nightmare / Hell levels on the 2 x 0x50000 aperture primitive buffers; the _xd level pair + XTMP buffer for Extra draw distance | driver_gameplay.c dp_big_prim_buffers, driver_chicago.c | Nightmare: Driver 1 buffers + its own car budget (near cars low-poly beyond ~11 full models); xd: none (feature host-only) |
 | C129 D2 traffic (30.10., Strategy decision): the Driver 2 civ-AI core (REDRIVER2 civ_ai.c road following, chicago/c129) runs host-side in the plugin, hooked at Driver 1's per-car AI (FUN_80013D88), D2 cities only; needs ~50 KB guest RAM as an overlay (12 KB code, 21-29 KB road blob, ~7 KB state) | driver_chicago.c (hook) + chicago/c129 | the identical core built for mipsel (verified against the host path in every C129 test) as a recompiled overlay at a fixed main-RAM window once the RAM diet frees ~50 KB in D2 cities; diet candidate: Driver 1's replay recording buffer (0x801E0000.., up to ~80 KB in play) shrunk in D2 cities |
+| C162 / C163 (31.10.): AI spawn height per model (fresh AI car lifted by row 0 - row m), cop light bar measured from the cop model, per-car chase camera / in-car eye words | driver_chicago.c specials_vblank, cop_bar_measure, cam_vblank | spawn site FUN_80020A64 indexes COS by the AI record model; converter writes COPW + x table; the camera init site reads a per-car word pair from the cosmetics row tail |
 
 - **C42 r3 (b) six resident car models** (exe c42m is guest code + fixed RAM): host-only are the car polygon buffer for car
   set 4 (mod memory, 1400 entries = 34 KB; 6 Driver 2 models use ~900 entries = 22 KB, Driver 1's buffer 0x800AB728 holds
@@ -4727,7 +4728,7 @@ box), police (siren, flag), the 666 buffer in D1 cities (PCAP), SPU tails in D1 
   | PGA / PGB | page blocks in the CD format of FUN_800516E4 (int n <= 32, n x 32-B CLUT, texels RLE-packed backwards); PGA uses only v128..255 unless INFO flag 16 ('A top used', D2-city targets only); texture index = CLUT index on its page |
   | COSR | the 100-B cosmetics row (lights, smoke slot 6 / fire slot 7 points, wheel disp, tail +96 = THRS powerRatio) |
   | WHEL | int16 wheel size (D1 units; Driver 1 cars 73 / rim 101) |
-  | CBOX | int16 half x, half z, centre z, scenery half x (player car-car box PBX / PBZ, CBXT[0] cz, PBS low) |
+  | CBOX | int16 half x, half z, centre z, scenery half x (player car-car box PBX / PBZ, CBXT[0] cz, PBS low); +8 int16 colBox.vy x 1.32 (C163 camera height, packs v2 = polish_carpacks_2 on; 8-byte CBOX = older packs) |
   | SHDW | the .pps.bin row: 4 x (x, z), box x / z, light ratio |
   | DMGR | DentCar player rows of ONE choice: 75 vertex-zone words + 105 polygon-zone words (dmg_player.bin holds 4 x; fit-mapped); u32 rule (0 = Driver 1 3 x 64 shift, 2 = Driver 2 +128 twins) |
   | LVLR | 256-B damage level row (L ^ 1 per polygon, Driver 2 rule) |
@@ -4851,3 +4852,102 @@ box), police (siren, flag), the 666 buffer in D1 cities (PCAP), SPU tails in D1 
   B D1 AI brakes for a standing player / C move). Perf step + C129 phase 2 when Strategy says.
 - **Superseded levels:** chi9/chi10 sets stay until 'C157 a' replaces probe 'd2 cities 10'; then point runner SESSION defaults
   at chi11.. and delete the old ones (check probes.json first).
+
+## C162 ride height audit (Polish 31.10., offline; scratch c162/ride.py over work/polish_carpacks_1 = the level rows)
+- **Driver 2 at rest (REDRIVER2):** physics origin `where`; wheel contact points where + R wheelDisp[i] (wheelforces.c);
+  spring per wheel 230 c_new - 100 c_old, force.vy = 130 c at rest, 4 wheels vs GRAVITY_FORCE 7456 -> c = 14.3 for EVERY car
+  (acc not divided by mass) and newCompression = ground - wheelPos.y + 14 -> the wheel points sit on the ground: origin height
+  = -wheelDisp.vy. Body drawn at where + R cog (DrawCarObject); wheels drawn at where + R (+-17 - vx, -wheelSize - vy - c + 14,
+  -vz) -> wheel centre wheelSize above the ground. FixCarCos: wheel vz += dz, cog.vz -= dz. Body clearance = -vy - cog.vy -
+  lowest vertex. No Driver 2 car has front / rear wheelDisp.vy differences (pitch 0 for all 39), one wheelSize per car.
+- **Ours (D1 rows):** origin height = -vy1 - 1 with vy1 = -(depth + 34) + (73 - R) (C144), wheels drawn R above the road
+  (Infrastructure WDY = 73 - R), body = D2 x 1.32 + cog shift with dy = -ride extra (d2wheel relation anchored on the
+  civilians' mean). Algebra and the per-car table agree: our clearance - D2's = 1.32 x 14 - 40 - 1.32 x ref (ref = the
+  civilians' mean of clearance - wheelSize) = the SAME constant for every model of a city: Chicago -17, Havana -16 / -17,
+  Las Vegas -24 / -26, Rio -27 / -29 (D1 units; roof the same). Wheel x / z and R: exact (0 error, 39 / 39).
+  -> every D2 car (player choices, packs, traffic, specials) sits 16-29 lower than in Driver 2 while its wheels stay right:
+  the tyres reach 16-29 up into the arches ('wheel size / position / height wrong'); the low cars come out at 5-14 clearance
+  (Rio Corcel 5, Havana Bel Air 10, Chicago GSX 12, Las Vegas Ranchero 12 / Challenger 14). The relative D2 differences
+  (trucks / buses / K-10 high, sports cars low) are all in the data.
+- **Proposed data fix (switch, not applied):** CHI_POLISH_RIDEEXACT=1 in polish_cosmetics.ride_extras: extra = D2 clearance -
+  (R - 40) per model (no civilian anchor) -> body / light rows of every car up by the city constant, D2-exact. Moves with it
+  automatically (light_shift = cog_shift incl. dy): head / indicator / brake / reverse lights, exhaust (slot 5), damage smoke
+  (6), fire (7). Unchanged: wheel rows / ride (physics, spawn), WHEL, SHDW (ground corners), CBOX (x / z), DMGR / LVLR.
+  Needs new levels + packs (.cos / .spc / lump 28 car models / packs).
+- **Engine side (Infrastructure #5):** StepOneCar reads the per-model cosmetics row (car_cosmetics + model byte x 100, wheel
+  points +0x40) for every car, so per-model ride already reaches the physics IF every car's row is the converted one and
+  WDY = 73 - R is applied per model (AI models 1-5 too). A runner check of body-bottom height over the road per car vs this
+  table settles it; if heights come out equal, the row / WDY path is the engine gap. D2-exact physics origin (-vy x 1.32
+  instead of our depth + R - 40) would only matter for the camera pivot / collision height, not for the look.
+- **C163 camera note (REDRIVER2 camera.c, retail parts):** chase: carheight = colBox.vy x -3 + 85, max distance =
+  colBox.vz x 2 + colBox.vy + 248 (REDRIVER2's max(248, colBox.vy x 3) is an [A] change), expands faster above speed 9;
+  camera_angle.vx 25; the pivot = the physics origin (REDRIVER2 [A] subtracts cog). In-car: viewer y -40, z moved by
+  colBox.vz - 250 along the car. Per car only colBox (LCF +212, x / y / z) is needed; our CBOX carries half x / z, not
+  colBox.vy -> add it (x 1.32) to CBOX or a CAMR chunk when C163 starts.
+- **C162 fix (Polish 31.10.):** CHI_POLISH_RIDEEXACT=1 (polish_cosmetics.ride_extras): extra = round(1.32 x (D2 clearance) - (CLEARANCE - 1)
+  + (73 - R with WHEELROAD)) for every model, no civilian anchor. Packs work/polish_carpacks_2 (+ CBOX +8 colBox.vy x 1.32) and
+  levels chi12 / hav14 / vegas11 / rio10 (day / night / xd) = chi11.. + the switch. Check (scratch c162/ride.py, follow.py):
+  clearance / roof / bumper heights vs Driver 2 within +-1 for all 39; body raise per model Chicago / Havana 16-17, Las Vegas
+  24-25, Rio 27-29 = the y shift of COSR slots 0-7 (lights, exhaust, smoke, fire) and of the low model; wheel rows, WHEL,
+  SHDW, DMGR, LVLR, pages unchanged.
+
+## C161-C163 (Infrastructure #5 31.10., build-wip; user review 'd2 cities 11')
+- **C161 car list text:** the menu font has NO arrow glyphs (runner probe: < > [ ] { } ~ ^ _ | and 0x80..0xBF draw nothing; the
+  string is cut there). Layout: small top line "Page N / M - Left / Right: change page", 8 car rows (y 162 + 29 r), a 9th row
+  "Page N+1" (confirm NOP_FN; cross on it = next page, like the cheats / city pages; left / right still turn anywhere), row 1
+  of page 1 = the city's own car by name: build_package marks the index row of player choice 0's model (cityprofile
+  d1_from_d2[5]: Chicago / Havana 12, Las Vegas / Rio 1) with flags 0x80, the plugin falls back to that model table.
+  Runner c157_menu_shot (+ step 'cars_pagerow').
+- **C162 engine gap 1 - stilts reset (exe c162_patches, 4 words):** LoadCosmetics' tail FUN_8001BA14 and every GlobalTimeStep
+  (0x8001BC74) set the PLAYER row's four wheel y to -165 whenever row 0 wheel y <= -201 (Driver 1's 'stilts off' rule; its
+  own cars are -165, STILTS writes -245). Every Driver 2 truck / bus / fire engine / Tradesman / K5 Blazer pack (wheel y
+  -207..-331, 13 of 39) drove with the physics origin at 164 = body 42-166 too low. Now 'addiu v0, v0, 0xf5' + 'bne' at
+  0x8001BA9C / 0x8001BC7C: only the exact -245 is reset (bit-exact for every Driver 1 row). STILTS on a Driver 2 car still
+  sets -245 (cheat; not adapted). PS1-native. CHI_C162_EXE=0: off.
+- **C162 engine gap 2 - AI spawn height:** the spawn FUN_80020A64 indexes COS by the car's model byte (+2), still 0 for a new AI
+  car -> every AI car is placed at the PLAYER's ride height (R35's 'row 2 - row 5' lift only held while the player drove a
+  civilian). With the bus as the player civilians spawned ~146 high (runner: m4 swing 187). Plugin (specials loop): a fresh
+  AI car of model m gets row 0 - row m on y (+ the x16 copy). CHI_C162_SPAWN=0: R35's model-5 rule. Host-only (M8: the spawn
+  site indexes COS by the AI record's model, +0x10).
+- **Verified per car:** StepOneCar / DrawCarWheels read COS row = model (0 player, 1..5 AI incl. the special); wheels_entry
+  WDY = 73 - R per drawn car (player: s_car_whl[choice], pack WHEL; AI 1..5 from car_wheels.bin, model 5 = the loaded
+  special); WDY (0x80093748) holds only the LAST car drawn, so samples rarely show the player's value (record only).
+  Shadow / light pool / skid marks take the ground (MapHeight) or the row's wheel points; lights, exhaust (5), smoke (6),
+  fire (7) are row points = data (Polish RIDEEXACT moves them with the body).
+- **C162 cop light bar:** COPW (y delta << 16 | z, low byte) + the x table were Chicago's hand values (-120 / 46 / 50) for all
+  cities. Now measured when FUN_8003BBF8 (group build) starts: the cop model (clean[1], KUSEG pointer) top vertex y + 3, z = the
+  middle of the top vertices, x = min(50, their half span). chi11: -120 / 46 / 50 (= the hand values), hav13 -112 / 10 / 12,
+  vegas10 -102 / 14 / 50, rio9 -154 / 0 / 18; RIDEEXACT levels follow their raised bodies. Host-only (M8: converter writes it).
+- **C163 camera:** Driver 1's chase camera FUN_8003CFE8 + CheckScenaryCollisions' camera part ARE Driver 2's retail
+  PlaceCameraFollowCar (angle 25, expand 10 / 20 above speed 9, map-height clamp - 100) with constants from the level init
+  FUN_80022818: height 0x8008A1E0 = -300 (above the physics origin), max distance 0x80096A64 = 1600, current 0x80096A60.
+  Driver 2: carheight = colBox.vy x -3 + 85 above where (= 30 above the road), max = colBox.vz x 2 + colBox.vy + 248.
+  Mapped (box = colBox x 1.32, our origin = -row 0 wheel y - 1): H = origin - 3 box.y + 73, D = 2 box.z + box.y + 327.
+  Chicago GSX 1423 / -118 (275 above the road, D2 276), Havana mini 968 / -82, school bus 2303 / -354 (Driver 1's: 1600 /
+  464 above the road). In-car (bumper) eye 0x80096A84 (Driver 1 500 = its 520 half length - 20; data, read-only) = box.z - 20;
+  its height (immediates 10 / -60 in FUN_8003D810) is Driver 1's. Plugin cam_vblank writes the words in a Driver 2 city
+  when they hold Driver 1's init values or its own last values (replay director / end zoom untouched); box y from the pack's
+  CBOX +8 (polish_carpacks_2) or car_boxes.bin. CHI_C163=0: Driver 1's camera. Host-only (M8: the init site reads a per-car
+  pair from the cosmetics row tail).
+- **Boot spin_freeze (d2 cities 11, 13:11; dev/dumps/probe_d2_cities_11_freezes):** ~1 s host stall at boot frame 242 (main
+  thread NtWaitForSingleObject) while the guest busy-waited in VSync's loop 0x80079CAC (VSYNC_OBJ_178); frames resumed. Benign.
+- **C162 sweep (runner c162_ride, all 39 packs of polish_carpacks_2 in their own city, chi12 / hav14 / vegas11 / rio10 =
+  RIDEEXACT, build-wip):** 39 / 39 PASS: COS row 0 = the pack's wheel y (-97..-331), the parked player rests at exactly
+  -wy - 1 above the road (Chicago / Las Vegas / Rio start y 0, Havana 2705), four suspension bytes level (19-23), fresh AI cars
+  without a spawn drop. Side views (L2) all on their wheels (scratch c162e/side39.png). c162_start (bus, Havana mini): Take a
+  Ride start and Pause -> Restart place the car at its own ride height (the +164 branch FUN_800148C4 0x80014A1C is not
+  used there). Scripts: scratch sweep162.sh, c162e/sweep_sum.py.
+- **Regression (build-wip = build-test 6ac2dff0, 2180 patches, chi12 / hav14 / vegas11 / rio10 + polish_carpacks_2):** regress_jobs11
+  (49) + 5 x c157_carpack PASS; city_switch 'far cars drawn' is flaky (failed once with CHI_C163=0 as well, passed on rerun);
+  c159_player_car's car box (screen x 205..315, y 135..205) assumed Driver 1's camera -> x 170..342, y 100..210.
+
+## HANDOVER (Infrastructure #5, 31.10. afternoon) - read this first
+- **Builds:** build-test = build-wip 6ac2dff0 (marked) = candidate probe 'd2 cities 12' = 'd2 cities 11' env with chi12 / hav14 /
+  vegas11 / rio10 (CHI_POLISH_RIDEEXACT=1, Polish) + CHI_CARPACKS=work/polish_carpacks_2. build-dev untouched (fd1c0945).
+- **This session:** C161 menu text, C162 exe c162 (stilts reset) + AI spawn per model + cop bar measure, C163 per-car camera
+  (all above, 'C161-C163'). Runner tests: c162_ride (CAR=N; sweep scratch sweep162.sh), c162_start, c157_menu_shot (page row).
+  Scratch: env12.sh, jobs5.sh (infra5 / 4463), regress12.sh, c162e/.
+- **Open:** player police car (pack m00) has no siren / light bar (flag 0x80096840; C157 leftover); STILTS on a Driver 2 car
+  writes -245; in-car eye height is Driver 1's; Havana / Rio cops draw Driver 1's pair at a narrow x instead of Driver 2's
+  single centre light; C157 steps (b) / (c). After 'd2 cities 12' replaces 'd2 cities 11': delete chi11 / hav13 / vegas10 /
+  rio9 + polish_carpacks_1 (check probes.json first) and point runner SESSION defaults at chi12.

@@ -27,4 +27,9 @@ def run(s):
     s.screenshot("cars_p2")
     s.press("left", gap=0.8); s.press("left", gap=1.0)
     s.screenshot("cars_last")
+    s.press("right", gap=1.0)                                  # back to page 1
+    for _ in range(3):                                         # cursor on row 3 (index 2) -> row 1 -> wrap to 'Page 2'
+        s.press("up", gap=0.6)
+    s.press("cross", gap=1.2)                                  # C161: cross on the bottom 'Page N' row = next page
+    s.screenshot("cars_pagerow")
     s.check("still in the menu", not s.in_level())

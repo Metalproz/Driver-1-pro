@@ -1,6 +1,6 @@
 """C159 (user 'd2 cities 9': no player car in Las Vegas / Rio): Take a Ride CITY (default vegas), NIGHT=1|0, CHOICE (poked
 before the menu like car_choice; default: the script's 0). After the world is up: one GPU frame; the textured polygons
-inside the chase camera's player-car box (screen x 205..315, y 135..205 of 512 x 240 at the start) must number >= MIN (100;
+inside the chase camera's player-car box (screen x 170..342, y 100..210 of 512 x 240 at the start; C163: Driver 2 per-car camera, lower and closer for small cars) must number >= MIN (100;
 a drawn car gives 150-190 there, a missing body ~40: wheels + glows). POKES="addr=val,.."
 (32-bit) are applied before the capture (A/B tests). Records the pair page, its CLUT word 0 and the textured count."""
 import os, sys, time
@@ -22,7 +22,7 @@ def count(prims):
             if not v or not p.get("textured"):
                 continue
             xs = [q[0] for q in v]; ys = [q[1] - oy for q in v]
-            if 205 <= min(xs) and max(xs) <= 315 and 135 <= min(ys) and max(ys) <= 205:
+            if 170 <= min(xs) and max(xs) <= 342 and 100 <= min(ys) and max(ys) <= 210:
                 n += 1; semi += 1 if p.get("semi") else 0
         best = max(best, (n, semi))
     return best

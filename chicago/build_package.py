@@ -731,6 +731,12 @@ def car_packs_assets(pkg):
     dst = os.path.join(pkg, "assets", "cars")
     os.makedirs(dst, exist_ok=True)
     out = [b"CIX1", struct.pack("<I", len(rows))]
+    import cityprofile
+    own = {}                                   # C161 (b): flags 0x80 = player choice 0 of its city (the menu's 'own car' name)
+    for ci, cn in enumerate(CAR_CITY_ORDER["d2"]):
+        prof = cityprofile.PROFILES.get({"chicago": "CHICAGO", "havana": "HAVANA", "vegas": "VEGAS", "rio": "RIO"}[cn])
+        if prof and prof.d1_from_d2.get(5) is not None:
+            own[(2, ci)] = prof.d1_from_d2[5]
     for (game, city, model), f, stem, nm in rows:
         with open(f, "rb") as fh:
             pk = fh.read()
@@ -739,7 +745,7 @@ def car_packs_assets(pkg):
         with open(os.path.join(dst, stem + ".cpk"), "wb") as fh:
             fh.write(pk)
         out.append((stem + ".cpk").encode("ascii").ljust(32, b"\0")[:32] + nm.encode("latin-1", "replace").ljust(48, b"\0")[:47] + b"\0"
-                   + bytes([game, city, model, 0]))
+                   + bytes([game, city, model, 0x80 if own.get((game, city)) == model else 0]))
     open(os.path.join(dst, "index.bin"), "wb").write(b"".join(out))
     print("C157: %d car packs -> %s" % (len(rows), dst))
     return len(rows)

@@ -3390,6 +3390,29 @@ def c157_patches(exe_path):
         raise RuntimeError("C157: FUN_8003BDC8 model pointer check")
     return [(0x8003BE04, old, asm(0x8003BE04, ["lui v0, 0xff0"])[0], "C157: car group builder accepts mod-memory models")]
 
+# C162 (Infrastructure #5 31.10.): Driver 1's stilts-off rule resets the PLAYER's cosmetics row (COS row 0) wheel y to -165
+# whenever it is <= -201 (LoadCosmetics' tail FUN_8001BA14 and every GlobalTimeStep 0x8001BC74): Driver 1's cars are -165 and
+# STILTS writes -245, so it only ever undid the cheat. A Driver 2 truck / bus / fire engine as the player car (C157 packs:
+# wheel y -207..-331) was put back to -165 = the body 42-166 units too low. Now only the exact stilts value -245 is reset
+# ('addiu v0, v0, 0xf5' + 'bnez' instead of 'slti v0, v0, -0xc8' + 'beqz'): bit-exact for every Driver 1 row. PS1-native.
+C162_ON = os.environ.get("CHI_C162_EXE", "1") != "0"
+
+
+def c162_patches(exe_path):
+    if not C162_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    out = []
+    for site, skip in ((0x8001BA9C, 0x8001BAB8), (0x8001BC7C, 0x8001BC98)):
+        old = asm(site, ["slti v0, v0, -0xc8", "beq v0, zero, %#x" % skip, "addiu v0, zero, -0xa5"])
+        if [word(site), word(site + 4), word(site + 8)] != old:
+            raise RuntimeError("C162: stilts reset site %08X" % site)
+        new = asm(site, ["addiu v0, v0, 0xf5", "bne v0, zero, %#x" % skip])
+        out += [(site, old[0], new[0], "C162: stilts reset only for wheel y -245 (keeps Driver 2 ride heights)"),
+                (site + 4, old[1], new[1], "C162: stilts reset only for wheel y -245")]
+    return out
+
 def c147a_patches(exe_path):
     if not C147_ON:
         return []
@@ -3451,7 +3474,7 @@ def _all_patches(exe_path):
             + c94_all(exe_path) + c113_patches(exe_path) + c114_patches(exe_path) + c109_patches(exe_path) + c122_patches(exe_path) + c133_patches(exe_path) + c132_patches(exe_path) + c143_patches(exe_path) + c144_patches(exe_path) + c148_patches(exe_path) + c129_patches(exe_path)
             + c154_patches(exe_path) + c155a_patches(exe_path)
             + c150_patches(exe_path) + c155b_patches(exe_path) + c147a_patches(exe_path)
-            + c157_patches(exe_path))
+            + c157_patches(exe_path) + c162_patches(exe_path))
 
 
 def apply(exe_in, exe_out):

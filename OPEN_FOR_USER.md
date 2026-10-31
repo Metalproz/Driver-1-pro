@@ -6,16 +6,14 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
-| # | Impact | Question | Recommendation |
-|---|--------|----------|----------------|
-| Q76 | gameplay (Havana start, traffic AI) | Havana start (C160): Driver 2 itself parks you in the inner lane of the oncoming traffic; Driver 2's traffic steers around you, Driver 1's traffic doesn't, so oncoming cars push your parked car away. Our road conversion is correct. **A** keep the exact spot and accept the pushes until Driver 2's own traffic code reaches Havana (C129); **B** keep the exact spot and teach Driver 1 traffic in Driver 2 cities to brake / steer around a standing player car, like Driver 2 (engine change, replaced later by C129); **C** move the Havana start one lane to the right (same street, same heading) until C129. | **B** |
+None right now.
 
 ## Checks waiting for you
 
-### Probe "d2 cities 11" (on your desktop, 31.10.; includes everything from "d2 cities 10")
-1. Car select (C157 a): in a Driver 2 city, after Day/Night pick cars from the list (left/right = page, triangle = back). Does each car look, sound and drive right (wheels, lights, shadow, own engine + horn)? Police cars have no siren for you yet; big vehicles keep Driver 1's camera distance.
-2. Las Vegas and Rio, day and night: your car is there again (C147); Chicago day starts where Chicago night does (C156).
-3. Ramming traffic hits at your car's real size, e.g. the Havana mini (C150); white exhaust puff at the back of a standing, undamaged car (C159).
+### Probe "d2 cities 12" (on your desktop, 31.10.; includes everything from "d2 cities 11")
+1. Car heights and wheels (C162): pick several cars incl. a bus/truck and the Havana mini. Tyres inside the arches and on the road, lights / exhaust puff / damage smoke on the body; traffic cars no longer drop after spawning.
+2. Camera per car (C163): further back on buses/trucks, closer on the mini. Note: the camera is now lower for every car (Driver 2's height), not only big or small ones. Is that how it should feel?
+3. Car list (C161): "Page N / M - Left / Right" at the top (the font has no arrow symbols), a "Page N" row at the bottom, real car name in row 1.
 
 ### Not yet confirmed from earlier probes (optional, whenever you play)
 - Sky: each Driver 2 city shows its own sky, day and night (C126); no noise at the start of loading (C127).
@@ -36,6 +34,8 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 - Havana map fixes: you said you'd send details later (27.10.).
 
 ## Answered (latest first)
+- 31.10. Q76 = A: keep the exact Driver 2 start in Havana and accept oncoming traffic pushing the parked car until Driver 2's own traffic code reaches Havana (C129).
+- 31.10. probe "d2 cities 11": car select good. New: page hint + real name for row 1 (C161), per-car ride height / wheels as in D2 (C162), per-car camera distance as in D2 (C163).
 - 31.10. "d2 cities 9" stalls at 01:34 / 01:36 (no answer needed): both were 2-second waits on the graphics card driver, not a game bug;
   the game recovered and ran on until you closed it. If it happens often on the same PC, a graphics driver update is worth a try.
 - 31.10. Q75: Driver 1 has an idle exhaust puff (your Miami snapshot, undamaged car); every Driver 2 car gets its own

@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RECIPE = {"CHI_POLISH_D2CARS": "1", "CHI_POLISH_LIGHTCOG": "1", "CHI_POLISH_WHEELROAD": "1", "CHI_POLISH_SPCRIDE": "d2wheel",
+RECIPE = {"CHI_POLISH_D2CARS": "1", "CHI_POLISH_RIDEEXACT": "1", "CHI_POLISH_LIGHTCOG": "1", "CHI_POLISH_WHEELROAD": "1", "CHI_POLISH_SPCRIDE": "d2wheel",
           "CHI_POLISH_SMOKEFIX": "1", "CHI_POLISH_EXHAUST": "1", "CHI_POLISH_FITLARGE": "1", "CHI_POLISH_CARS_FITANGLE": "5",
           "CHI_POLISH_D2BANKS": "1"}
 CITIES = {"CHICAGO": (0, "chicago"), "HAVANA": (1, "havana"), "VEGAS": (2, "vegas"), "RIO": (3, "rio")}
@@ -310,9 +310,9 @@ def build_city(outdir: str, models=None) -> list:
         tail = struct.pack("<h", cos.thrust_scale(d2[m])) + tail0[2:] if cos.THRUST else tail0
         cosr = cos.d1_row(d2[m], tail, cos.scale(), cos.light_shift(m))
         whl = int(round(struct.unpack_from("<h", lcf, lofs[m] + 114)[0] * pc.SCALE))
-        bx, _by, bz = struct.unpack_from("<3h", lcf, lofs[m] + 212)
-        bx, bz = int(round(bx * pc.SCALE)), int(round(bz * pc.SCALE))
-        cbox = struct.pack("<4h", bx, bz, sh[1], (bx * 169 + 93) // 186)
+        bx, by, bz = struct.unpack_from("<3h", lcf, lofs[m] + 212)
+        bx, by, bz = int(round(bx * pc.SCALE)), int(round(by * pc.SCALE)), int(round(bz * pc.SCALE))
+        cbox = struct.pack("<5h", bx, bz, sh[1], (bx * 169 + 93) // 186, by)   # +8: colBox.vy x 1.32 (C163 camera)
         pts = [struct.unpack_from("<3h", lcf, lofs[m] + 116 + 8 * k) for k in range(4)]
         length = (max(p_[2] for p_ in pts) - min(p_[2] for p_ in pts)) * pc.SCALE
         shdw = struct.pack("<i", m) + b"".join(struct.pack("<2i", int(round(cx * pc.SCALE)), int(round(cz * pc.SCALE)))

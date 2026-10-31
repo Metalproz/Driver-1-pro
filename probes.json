@@ -1,8 +1,8 @@
 {
  "_comment": "Current probes (Strategy keeps this up to date). name -> level (relative to driver_personal/chicago), optional build (exe folder, default build-dev). python driver_personal/probes.py sync publishes each as a self-contained copy in <Desktop>/Driver Probe Tests/NAME (OneDrive -> laptop). NOTE: 'env' only feeds the PACKAGE BUILD (converter/build_package switches); runtime/plugin switches (e.g. CHI_C88_*) are NOT passed to the running game, so a runtime variant needs its own build/default.",
- "d2 cities 11": {
-  "lev": "work/var_polish_chi11_day.lev",
-  "night": "work/var_polish_chi11_night.lev",
+ "d2 cities 12": {
+  "lev": "work/var_polish_chi12_day.lev",
+  "night": "work/var_polish_chi12_night.lev",
   "build": "build-test",
   "slot": true,
   "menu": "pages",
@@ -10,18 +10,18 @@
    "CHI_POLISH_MUSIC": "1",
    "CHI_LA_DAY_LEV": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_la_day_15.lev",
    "CHI_XD_LEVELS": "1",
-   "CHI_HAVANA_DAY": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_hav13_day.lev",
-   "CHI_HAVANA_NIGHT": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_hav13_night.lev",
-   "CHI_VEGAS_DAY": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_vegas10_day.lev",
-   "CHI_VEGAS_NIGHT": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_vegas10_night.lev",
-   "CHI_RIO_DAY": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_rio9_day.lev",
-   "CHI_RIO_NIGHT": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_rio9_night.lev",
+   "CHI_HAVANA_DAY": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_hav14_day.lev",
+   "CHI_HAVANA_NIGHT": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_hav14_night.lev",
+   "CHI_VEGAS_DAY": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_vegas11_day.lev",
+   "CHI_VEGAS_NIGHT": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_vegas11_night.lev",
+   "CHI_RIO_DAY": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_rio10_day.lev",
+   "CHI_RIO_NIGHT": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/var_polish_rio10_night.lev",
    "CHI_POLISH_PLAYERSHADOW": "1",
    "CHI_POLISH_D2BANKS": "1",
    "CHI_POLISH_D2TRAFFIC": "1",
    "CHI_POLISH_EXHAUST": "1",
-   "CHI_CARPACKS": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/polish_carpacks_1"
+   "CHI_CARPACKS": "D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago/work/polish_carpacks_2"
   },
-  "what": "d2 cities 11 (build-test 32a7fee6) = d2 cities 10 + car select (C157 a): after Day/Night pick any Driver 2 car in any Driver 2 city (left/right = page, triangle = back), each with its own D2 engine/idle/horn; exhaust puff at each D2 car's rear (C159). Also: car visible in Vegas/Rio, player car-car box per car, Chicago day start = night start."
+  "what": "d2 cities 12 (build-test 6ac2dff0) = d2 cities 11 + car list page hint / Page N row / real name in row 1 (C161), every D2 car at its exact Driver 2 ride height incl. big trucks/buses, lights/exhaust/smoke follow, AI spawn at own height, cop light bar per city (C162), per-car chase camera from Driver 2's formulas (C163)."
  }
 }

@@ -30,10 +30,7 @@ def run(s):
     s.drive(60.0, s.car(0)[3], on_tick=tick)
     s.record("recorded", detail="frames %s" % {F: rec[F][0] for F in rec})
     open(OC, "w").write("100"); time.sleep(0.5)
-    s.press("start", gap=1.0)
-    for _ in range(5): s.press("down", gap=0.4)
-    s.press("cross", gap=0.8)
-    s.press("left", gap=0.4); s.press("cross", gap=0.3)        # "Are You Sure?" -> Yes
+    s.quick_replay()                                  # C447 (#152): C442 lost-press safety (was start, 5 x down, cross, left, cross)
     s.wait_for(lambda: s.word(0x800970D8) < 100, 40, "replay restarted (frame counter reset)")
     f0 = s.word(0x800970D8)
     rep = {}

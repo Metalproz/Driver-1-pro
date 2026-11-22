@@ -24,6 +24,68 @@ def max_span():
     return int(v) if v.isdigit() else 0
 
 
+# C548 (Infrastructure #187 r3 / r4, 20.11.; default OFF): CHI_C548_TRI=MAXEDGE (D1 units, e.g. 1000). The user's stadium ramp
+# floor (Chicago model 1118, snaps 6 / 9): flat FT3 floor triangles with ~2400-unit edges right under Tanner. Driver 1 near-splits
+# QUADS flagged 0x40 / 0x60 (C67's LQ cave: 4 x 4 + the piece loop that re-splits pieces with a corner off screen and drops the
+# ones behind), but a triangle reaches the GPU as one primitive: seen from the on-foot camera ~460 above it, corners behind the
+# camera saturate and the PS1 GPU rejects the oversize primitive -> street / sky through the floor (not a piece drop:
+# CHI_C70_NEAR has no say). PS1-native fix = level data, every textured triangle (FT3 10 / 20) with an edge above MAXEDGE:
+#   1. paired with a neighbour triangle sharing one of its edges (same type / flags / page / texture, same UVs at the shared
+#      corners, coplanar, convex union) into ONE quad (FT4 11 / 21, same record size) - no new vertex, no new edge;
+#   2. else split into 3 edge quads (v_i, v_i+1, p_i+1, p_i) around a small inner triangle (p_i 85 % of the way to the
+#      centroid): every original edge stays whole, the new points are interior and shared by the pieces;
+#   unless the model would pass 128 vertices (#186: screen-cache indices >= 132 read garbage) or a new point / inner edge would
+#   touch other geometry of the model (coplanar overlays / twins: T-junctions) - then the triangle stays.
+# The quads take the quads' near path. Tried and dropped (r3 / r4): 4-way midpoint splits (pieces under a close camera still
+# saturate; midpoints ON shared edges = T-junction cracks, white dashes) and a doubled-corner quad (v0 v1 v2 v2: not drawn).
+C548_VMAX = 128
+
+
+def c548_tri():
+    v = os.environ.get("CHI_C548_TRI", "")
+    return int(v) if v.isdigit() else 0
+
+
+C548_INNER = 0.85                                # interior points: v_i + 0.85 x (centroid - v_i) -> inner triangle at 15 %
+
+
+def _split_tri(p: bytes, verts: list, added: list, edge: int):
+    """p: one FT3 (type 10 / 20) polygon; returns [p] or 3 edge QUADS (v_i, v_i+1, p_i+1, p_i) + the small inner triangle
+    (p0, p1, p2): every original edge stays whole on its quad (no T-junction cracks against the neighbours, #187 r4), the new
+    points are interior only and shared by the pieces; the quads take the quads' near path (C67 LQ 4 x 4 + piece loop)."""
+    vi = list(p[4:7])
+    allv = verts + added
+    if max(vi) >= len(allv):
+        return [p]
+    P = [allv[i] for i in vi]
+    if max(math.dist(P[a], P[b]) for a, b in ((0, 1), (1, 2), (2, 0))) <= edge:
+        return [p]
+    if len(allv) + 3 > C548_VMAX:
+        return [p]
+    uv = [(p[8 + 2 * k], p[9 + 2 * k]) for k in range(3)]
+    c = tuple((P[0][k] + P[1][k] + P[2][k]) / 3 for k in range(3))
+    cu = tuple((uv[0][k] + uv[1][k] + uv[2][k]) / 3 for k in range(2))
+    ip, iu = [], []
+    for k in range(3):
+        added.append(_lerp(P[k], c, C548_INNER)); ip.append(len(verts) + len(added) - 1)
+        iu.append(_lerp(uv[k], cu, C548_INNER))
+    quad_t = 11 if (p[0] & 31) == 10 else 21
+
+    def quad(r, t):                              # ring order 0-1-2-3, the triangle's winding kept
+        q = bytearray(p)
+        q[0] = (p[0] & 0xE0) | quad_t
+        for k in range(4):
+            q[4 + k] = r[k]
+            q[8 + 2 * k] = max(0, min(255, t[k][0])); q[9 + 2 * k] = max(0, min(255, t[k][1]))
+        return bytes(q)
+    out = [quad((vi[k], vi[(k + 1) % 3], ip[(k + 1) % 3], ip[k]), (uv[k], uv[(k + 1) % 3], iu[(k + 1) % 3], iu[k])) for k in range(3)]
+    inner = bytearray(p)
+    inner[4], inner[5], inner[6] = ip
+    for k in range(3):
+        inner[8 + 2 * k] = max(0, min(255, iu[k][0])); inner[9 + 2 * k] = max(0, min(255, iu[k][1]))
+    return out + [bytes(inner)]
+
+
 def _lerp(a, b, t):
     return tuple(int(round(x + (y - x) * t)) for x, y in zip(a, b))
 
@@ -89,8 +151,115 @@ def _split_quad(p: bytes, t: int, verts: list, span: int):
     return out, newv
 
 
-def tessellate(data: bytes, span: int):
-    """One model (own vertices): (new data, number of polygons split) - unchanged when nothing is long."""
+def _pair_tris(polys: list, verts: list, edge: int):
+    """C548 r4: a big triangle (longest edge > edge) and a triangle sharing one of its edges become ONE quad when both have
+    the same type / flags / page / texture (bytes 0..3), the same UVs at the shared corners, lie in one plane (normals within
+    ~2.5 degrees) and the union is convex: no new vertex and no new edge = no crack (Driver 2's floors often store a quad as
+    two triangles). Returns (polygons, pairs merged); the quad takes the first triangle's place."""
+    def tri_pts(p):
+        return [verts[i] for i in p[4:7]] if max(p[4:7]) < len(verts) else None
+
+    def nrm(P):
+        u = [P[1][k] - P[0][k] for k in range(3)]; v = [P[2][k] - P[0][k] for k in range(3)]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        ln = math.sqrt(sum(c * c for c in n))
+        return tuple(c / ln for c in n) if ln else None
+    tris = [i for i, p in enumerate(polys) if (p[0] & 31) in (10, 20) and tri_pts(p)]
+    used, out, merged = set(), list(polys), 0
+    for i in tris:
+        if i in used:
+            continue
+        p = polys[i]; P = tri_pts(p)
+        if max(math.dist(P[a], P[b]) for a, b in ((0, 1), (1, 2), (2, 0))) <= edge:
+            continue
+        n1 = nrm(P)
+        best = None
+        for j in tris:
+            if j == i or j in used or polys[j][:4] != p[:4]:
+                continue
+            q = polys[j]; Q = tri_pts(q); n2 = nrm(Q)
+            if not n1 or not n2 or sum(a * b for a, b in zip(n1, n2)) < 0.999:
+                continue
+            for e in range(3):                      # edge (a, b) of p, walked b -> a in q (same winding)
+                a, b = e, (e + 1) % 3
+                for f in range(3):
+                    c, d = f, (f + 1) % 3
+                    if Q[c] == P[b] and Q[d] == P[a] and q[8 + 2 * c: 10 + 2 * c] == p[8 + 2 * b: 10 + 2 * b]                             and q[8 + 2 * d: 10 + 2 * d] == p[8 + 2 * a: 10 + 2 * a]:
+                        best = (j, e, f)
+                        break
+                if best:
+                    break
+            if best:
+                break
+        if not best:
+            continue
+        j, e, f = best
+        q = polys[j]
+        a, b, o = e, (e + 1) % 3, (e + 2) % 3     # p: shared edge a-b, own corner o
+        x = (f + 2) % 3                            # q: its own corner
+        ring = [(p[4 + o], p[8 + 2 * o: 10 + 2 * o]), (p[4 + a], p[8 + 2 * a: 10 + 2 * a]),
+                (q[4 + x], q[8 + 2 * x: 10 + 2 * x]), (p[4 + b], p[8 + 2 * b: 10 + 2 * b])]   # o, a, x, b
+        R = [verts[r[0]] for r in ring]
+        crs = []                                   # convex: all turns the same way around the plane normal
+        for k in range(4):
+            u = [R[(k + 1) % 4][m] - R[k][m] for m in range(3)]; v = [R[(k + 2) % 4][m] - R[(k + 1) % 4][m] for m in range(3)]
+            c3 = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+            crs.append(sum(c3[m] * n1[m] for m in range(3)))
+        if not (all(c > 0 for c in crs) or all(c < 0 for c in crs)):
+            continue
+        quad = bytearray(p[:4] + bytes(len(p) - 4))
+        quad[0] = (p[0] & 0xE0) | (11 if (p[0] & 31) == 10 else 21)
+        for k, (vi, uv) in enumerate(ring):
+            quad[4 + k] = vi
+            quad[8 + 2 * k: 10 + 2 * k] = uv
+        if len(p) > 16:                            # type 20 / 21: the trailing colour word
+            quad[16:20] = p[16:20]
+        out[i] = bytes(quad); out[j] = None
+        used.update((i, j)); merged += 1
+    return [p for p in out if p is not None], merged
+
+
+def _c548_overlap(parts, allv, oldv, polys):
+    """True when the split would touch other geometry of the model: a new (interior) point on an existing polygon edge, or an
+    existing vertex on a new inner edge (coplanar overlays / twins through the triangle) - then the triangle stays whole
+    (r4: 3 Las Vegas models got T-junctions that way)."""
+    def on_seg(p, a, b):
+        ab = [b[i] - a[i] for i in range(3)]; L2 = sum(c * c for c in ab)
+        if not L2:
+            return False
+        ap = [p[i] - a[i] for i in range(3)]; t = sum(ap[i] * ab[i] for i in range(3)) / L2
+        if not 0.001 < t < 0.999:
+            return False
+        return sum((ap[i] - t * ab[i]) ** 2 for i in range(3)) < 4
+    nv = len(oldv)
+    newpts = [allv[i] for i in range(nv, len(allv))]
+    old_edges = set()
+    for q in polys:
+        t = q[0] & 31
+        if t not in (10, 11, 20, 21, 22, 23):     # textured types with their corners at +4
+            continue
+        k = 4 if t in (11, 21, 23) else 3
+        idx = [i for i in q[4:4 + k]]
+        if max(idx) >= nv:
+            continue
+        for a in range(k):
+            old_edges.add((idx[a], idx[(a + 1) % k]))
+    for p in newpts:
+        if any(on_seg(p, oldv[a], oldv[b]) for a, b in old_edges):
+            return True
+    new_edges = set()
+    for q in parts:
+        k = 4 if (q[0] & 31) in (11, 21) else 3
+        idx = list(q[4:4 + k])
+        for a in range(k):
+            if idx[a] >= nv or idx[(a + 1) % k] >= nv:
+                new_edges.add((idx[a], idx[(a + 1) % k]))
+    return any(on_seg(v, allv[a], allv[b]) for v in oldv for a, b in new_edges)
+
+
+def tessellate(data: bytes, span: int, tri: int = 0):
+    """One model (own vertices): (new data, number of polygons split) - unchanged when nothing is long.
+    tri = C548's triangle edge limit (0 = triangles untouched)."""
     m = Model.parse(-1, data)
     if m.instance_number >= 0 or m.num_polys == 0 or m.vertices <= 0 or m.poly_block >= len(data):
         return data, 0
@@ -102,9 +271,20 @@ def tessellate(data: bytes, span: int):
         q += POLY_SIZES[t]
     poly_end = q
     newpolys, added, split = [], [], 0
+    if tri:                                       # C548 r4: big triangles paired with an edge neighbour into one quad first
+        polys, merged = _pair_tris(polys, verts, tri)
+        split += merged
     for p in polys:
         t = p[0] & 31
-        if t in (11, 21):
+        if tri and t in (10, 20):
+            n0 = len(added)
+            parts = _split_tri(p, verts, added, tri)
+            if len(parts) > 1 and not _c548_overlap(parts, verts + added, verts + added[:n0], polys):
+                newpolys += parts
+                split += 1
+                continue
+            del added[n0:]
+        if span and t in (11, 21):
             pts = [verts[i] for i in p[4:8] if i < len(verts)]
             if max((math.dist(a, b) for a in pts for b in pts), default=0) > span:
                 parts, nv = _split_quad(p, t, verts + added, span)
@@ -147,12 +327,13 @@ def tessellate(data: bytes, span: int):
 def tessellate_all(models: dict):
     """{index: data} -> ({index: data}, stats). Instances of a tessellated model keep their own polygons."""
     span = max_span()
-    if not span:
+    tri = c548_tri()
+    if not span and not tri:
         return models, {}
     out, split, nm = {}, 0, 0
     for i, d in models.items():
-        nd, s = tessellate(d, span)
+        nd, s = tessellate(d, span, tri)
         out[i] = nd
         if s:
             split += s; nm += 1
-    return out, {"tess_polys": split, "tess_models": nm}
+    return out, {"tess_polys": split, "tess_models": nm, "c548_tri": tri}

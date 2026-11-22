@@ -1,0 +1,241 @@
+{
+ "d1_frisco_m05": {
+  "verts": 52,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1212,
+  "high_polys": 200,
+  "high_verts": 102,
+  "name": "Traffic Car 5",
+  "left_as_high_polys": []
+ },
+ "d1_frisco_m06": {
+  "verts": 58,
+  "polys": 39,
+  "textured": 23,
+  "quads": 22,
+  "flat": 16,
+  "bytes": 1400,
+  "high_polys": 146,
+  "high_verts": 89,
+  "name": "San Francisco Taxi",
+  "left_as_high_polys": [
+   [
+    251,
+    26,
+    1
+   ],
+   [
+    251,
+    26,
+    1
+   ]
+  ]
+ },
+ "d1_frisco_m07": {
+  "verts": 70,
+  "polys": 56,
+  "textured": 40,
+  "quads": 22,
+  "flat": 16,
+  "bytes": 1972,
+  "high_polys": 242,
+  "high_verts": 126,
+  "name": "1981 Dodge Ram (pickup)",
+  "left_as_high_polys": [
+   [
+    251,
+    8,
+    18
+   ]
+  ]
+ },
+ "d1_frisco_m08": {
+  "verts": 52,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1212,
+  "high_polys": 218,
+  "high_verts": 111,
+  "name": "Traffic Car 8",
+  "left_as_high_polys": []
+ },
+ "d1_interview_m07": {
+  "verts": 52,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1212,
+  "high_polys": 201,
+  "high_verts": 127,
+  "name": "Traffic Car 7 (beta, ny paint)",
+  "left_as_high_polys": []
+ },
+ "d1_la_m06": {
+  "verts": 54,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1228,
+  "high_polys": 249,
+  "high_verts": 126,
+  "name": "1974 Chevrolet Camaro",
+  "left_as_high_polys": []
+ },
+ "d1_la_m07": {
+  "verts": 58,
+  "polys": 40,
+  "textured": 24,
+  "quads": 24,
+  "flat": 16,
+  "bytes": 1428,
+  "high_polys": 250,
+  "high_verts": 127,
+  "name": "Los Angeles Police Car (player cop)",
+  "left_as_high_polys": []
+ },
+ "d1_la_m08": {
+  "verts": 54,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1228,
+  "high_polys": 218,
+  "high_verts": 111,
+  "name": "Traffic Car 8",
+  "left_as_high_polys": []
+ },
+ "d1_miami_m05": {
+  "verts": 50,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1196,
+  "high_polys": 233,
+  "high_verts": 126,
+  "name": "1970 Buick Skylark",
+  "left_as_high_polys": []
+ },
+ "d1_miami_m06": {
+  "verts": 50,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1196,
+  "high_polys": 237,
+  "high_verts": 121,
+  "name": "1980 Oldsmobile Cutlass Supreme",
+  "left_as_high_polys": []
+ },
+ "d1_miami_m07": {
+  "verts": 53,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1220,
+  "high_polys": 210,
+  "high_verts": 107,
+  "name": "Traffic Car 7",
+  "left_as_high_polys": []
+ },
+ "d1_miami_m08": {
+  "verts": 59,
+  "polys": 33,
+  "textured": 17,
+  "quads": 17,
+  "flat": 16,
+  "bytes": 1240,
+  "high_polys": 248,
+  "high_verts": 126,
+  "name": "1969 Chevrolet Camaro Z28",
+  "left_as_high_polys": []
+ },
+ "d1_newtown_m05": {
+  "verts": 54,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1228,
+  "high_polys": 233,
+  "high_verts": 126,
+  "name": "1974 Jaguar XJ6",
+  "left_as_high_polys": []
+ },
+ "d1_ny_m05": {
+  "verts": 55,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1236,
+  "high_polys": 239,
+  "high_verts": 126,
+  "name": "Traffic Car 5",
+  "left_as_high_polys": []
+ },
+ "d1_ny_m06": {
+  "verts": 58,
+  "polys": 39,
+  "textured": 23,
+  "quads": 23,
+  "flat": 16,
+  "bytes": 1400,
+  "high_polys": 146,
+  "high_verts": 89,
+  "name": "New York Taxi",
+  "left_as_high_polys": [
+   [
+    250,
+    4,
+    3
+   ]
+  ]
+ },
+ "d1_ny_m07": {
+  "verts": 58,
+  "polys": 40,
+  "textured": 24,
+  "quads": 24,
+  "flat": 16,
+  "bytes": 1428,
+  "high_polys": 250,
+  "high_verts": 127,
+  "name": "New York Police Car (player cop)",
+  "left_as_high_polys": []
+ },
+ "d1_ny_m08": {
+  "verts": 52,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1212,
+  "high_polys": 222,
+  "high_verts": 113,
+  "name": "Traffic Car 8",
+  "left_as_high_polys": []
+ },
+ "d1_ny_m09": {
+  "verts": 52,
+  "polys": 34,
+  "textured": 18,
+  "quads": 18,
+  "flat": 16,
+  "bytes": 1212,
+  "high_polys": 236,
+  "high_verts": 120,
+  "name": "1979 Cadillac Sedan DeVille",
+  "left_as_high_polys": []
+ }
+}

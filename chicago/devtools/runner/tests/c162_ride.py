@@ -16,7 +16,7 @@ CITY = os.environ.get("CITY", "chicago")
 NIGHT = os.environ.get("NIGHT", "0") == "1"
 CAR = int(os.environ.get("CAR", "0"))
 IDLE = float(os.environ.get("IDLE", "8"))
-SESSION = dict(day="var_polish_chi12_day.lev", night="var_polish_chi12_night.lev", s4=True)
+SESSION = dict(day="var_polish_chi13_day.lev", night="var_polish_chi13_night.lev", s4=True)
 COS = 0x800A0E20
 
 

@@ -55,6 +55,20 @@ PLAYCAM PLAYPAU SAVE2CA RESTREP SEA""".split())
 EXTRA_MODELS = {}   # C42 r3 (c): key -> (Model, areas) whose textures join those areas' sets (convert sets it)
 SKY_SLOTS = 4   # every Driver 1 city keeps its sky models in slots 0..3
 ENGINE_MODEL_NAMES = "CLEANWHEEL FASTWHEEL DAMWHEEL HUBCAP1 PEDHEAD1 PEDHEAD2 PEDHEAD3 PEDHEAD4 BOEING".split()
+# C240 (Infrastructure #62, 08.11.): Driver 2 event models that are never placed in cells but drawn moving in free roam
+# (Chicago ELTRAIN: the plugin draws the 6 El trains through Driver 1's event list, c240_events.c). Their textures were left
+# out (no placement = no area) and the polygons fell back to the first remap entry (grey / pink trains). CHI_C240_EVTEX=1:
+# they stay resident everywhere like in Driver 2 (ELTRAIN + UNDER on D2's permanent pages 0 / 1); 70x32 + 32x64 texels.
+# An added UNDER is renamed '_NDER' so the Driver 1 car code's lookup by name keeps the car set's UNDER. Default off.
+C240_EVTEX = __import__("os").environ.get("CHI_C240_EVTEX", "0") == "1"
+EVENT_TEX_MODELS = ("ELTRAIN",)
+# C268 #89 r2 (Infrastructure #89, 10.11.): the Driver 2 mission event models the plugin draws as Driver 1 event records
+# (chicago/u2/u2_events2.c: Las Vegas TRAIN (M22), DETONATOR (M30 / M35), Rio CHOPPERCLEAN / CHOPPERDAM (M40), FOAM) are
+# never placed in our cells: their textures fell back to the first remap entry (perm:5.0). CHI_U2_EVTEX=1: they stay
+# resident like CHI_C240_EVTEX's ELTRAIN, plus the ROTOR texture by name (event.c DrawRotor's quad). Default off.
+U2_EVTEX = __import__("os").environ.get("CHI_U2_EVTEX", "0") == "1"
+U2_EVENT_TEX_MODELS = ("TRAIN", "DETONATOR", "CHOPPERCLEAN", "CHOPPERDAM", "FOAM")
+U2_EVENT_TEX_NAMES = ("ROTOR",)
 
 
 def model_texrefs(m: Model, allm: dict) -> set:
@@ -237,7 +251,13 @@ def water_from_miami(items, night=False):
                 it.rows, it.w, it.h = pages[p].rect(x, y, w, h), w, h
                 it.clut = pages[p].cluts[k]
                 f = float(os.environ.get("CHI_NIGHT_WATER", NIGHT_WATER))
-                if night and f < 1.0:
+                import c330_water                  # C330 (#107): Driver 2's water colour per city (CHI_C330_WATER=1, default off)
+                _city = __import__("cityprofile").P.name
+                if c330_water.enabled(_city, night):
+                    _t, _g = c330_water.target(_city, night)
+                    it.clut = c330_water.tint_clut(it.rows, it.clut, _t, _g)
+                    print("C330: water (SEA) tinted to D2 %s %s (%d, %d, %d) gain %.2f" % (_city, "night" if night else "day", *_t, _g))
+                elif night and f < 1.0:
                     it.clut = darken_clut(it.clut, f, rnd=True)
                     print("night: water (SEA) darkened x%.2f" % f)
                 # the engine finds the sea by name (GetTextureInfo("SEA"), 0x8004219C) and
@@ -313,6 +333,8 @@ def collect(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Le
     city's); its textures are source "K"."""
     cti, cpages = read_pages(chicago)
     day_tex, dark_f = night_same_as_day(chicago)
+    import polish_tex as _pt                  # C301 (#97): lit night texels survive the halving (CHI_C301_LITHALVE=1)
+    _pt.LIT_NIGHT = _pt.LITHALVE and day_tex is not None
     ndark = 0
     night_tiles = set()                       # C125 (CityProfile.night_tiles_third): textures of ground tile models
     # Q73 = A (user 30.10.): every D2 city's profile now carries the C125 + C128 night rules (Chicago included).
@@ -364,6 +386,25 @@ def collect(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Le
     forced = {(p, k) for p in cpages for k, d in enumerate(cti.details[p])
               if walls and name_at(cnames, d[1]) in FORCE_PERM}
     cused |= forced
+    event_tex = set()                         # C240: textures of never-placed event models -> permanent
+    if C240_EVTEX or U2_EVTEX:
+        _cmn = model_names(chicago)
+        for _n in (EVENT_TEX_MODELS if C240_EVTEX else ()) + (U2_EVENT_TEX_MODELS if U2_EVTEX else ()):
+            if _n in _cmn and _cmn.index(_n) in call:
+                event_tex |= model_texrefs(call[_cmn.index(_n)], call)
+        if U2_EVTEX:                          # #89: textures by name (ROTOR: no model, DrawRotor's quad)
+            event_tex |= {(p, k) for p in cpages for k, d in enumerate(cti.details[p]) if name_at(cnames, d[1]) in U2_EVENT_TEX_NAMES}
+        event_tex &= cused | {(p, k) for p in cpages for k, d in enumerate(cti.details[p]) if name_at(cnames, d[1]) in U2_EVENT_TEX_NAMES}
+        print("C240 / U2 event textures resident:", sorted(event_tex))
+        if U2_EVTEX and os.environ.get("CHI_C517_TEX") == "1":
+            # C517 (#170 for #175, 18.11.): the by-name keep above never matched (name_at gives bytes, the list holds str), and
+            # ROTOR (event.c DrawRotor's quad) is used by no model, so it was not in cused either (the packing loop below runs
+            # over cused): matched as text here and added to cused + event_tex (-> permanent)
+            _rot = {(p, k) for p in cpages for k, d in enumerate(cti.details[p])
+                    if name_at(cnames, d[1]).decode("latin-1") in U2_EVENT_TEX_NAMES}
+            cused |= _rot
+            event_tex |= _rot
+            print("C517: textures by name kept resident:", sorted(_rot))
 
     csp = SpoolInfo.parse(chicago.inmem.get(SPOOLINFO).data)
     member = collections.defaultdict(set)
@@ -384,6 +425,8 @@ def collect(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Le
         for m in car_models(base):
             bused |= model_texrefs(m, ball)
     for n in ENGINE_MODEL_NAMES:
+        if C329_NOHIDDEN and n in __import__("cityprofile").P.hidden_engine_models:
+            continue                          # C329: drawn as one point (convert.hide_model): textures never seen
         if n in bmn and bmn.index(n) in ball:
             bused |= model_texrefs(ball[bmn.index(n)], ball)
     for i in range(SKY_SLOTS):          # Driver 1 draws models 0..3 as the sky
@@ -450,6 +493,7 @@ def collect(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Le
         print("night moon: SKYSUN replaced by D2's SKYMOON in %d item(s)" % polish_moon.apply(groups["perm"]))
     import polish_tex
     theights = polish_tex.texture_heights(call) if polish_tex.HEIGHT else {}
+    tlow = polish_tex.texture_low_share(call) if polish_tex.C256_STAT else {}   # C256 stat (#71, log only)
     import polish_s1
     S1_LOCAL.clear()
     s1_local, s1_areas = set(), {}
@@ -462,11 +506,17 @@ def collect(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Le
     for t in sorted(cused):
         it = make("C", cti, cpages, cnames, t)
         it.height = theights.get(t, 0)
+        it.lowshare = tlow.get(t, 0.0)
         it.near = frozenset(tex_near.get(t, ()))
         if it.name.decode("latin-1") in EXE_TEXTURE_NAMES:
             it.name = b"_" + it.name[1:]          # the base city's version must win lookups
         if t in forced:                       # generated models (shore walls): the areas they are seen in
             tex_areas[t] |= FORCED_AREAS      # (forcing it permanent added a page: wrong area textures, C29)
+        if t in event_tex:                    # C240: the El trains run through every area
+            if it.name == b"UNDER":
+                it.name = b"_NDER"
+            groups["perm"].append(it)
+            continue
         if t in s1_local:                       # S1: packed per area later (polish_s1)
             it.s1_areas = s1_areas[t]
             S1_LOCAL.append(it)
@@ -482,6 +532,30 @@ def collect(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Le
         else:
             key = "perm" if (t[0] in cperm or t[0] not in member) else frozenset(member[t[0]])
         groups[key].append(it)
+    import os as _os
+    _cn = __import__("cityprofile").P.name
+    if (_os.environ.get("CHI_C476") == "1" and _cn == "RIO") or (_os.environ.get("CHI_C499_CITY") == "1" and ((_cn == "VEGAS" and _os.environ.get("CHI_C555") != "1") or (_cn == "HAVANA" and _os.environ.get("CHI_C499_HAVNONE") == "1"))):
+        # (C555 (#188): Las Vegas keeps Driver 1 Miami's SEA for our lake tiles; its own pool tiles keep their own D2 SEA)
+        # C476 (#170, user 18.11. 'Rio water only'): our water tile / far planes / Driver 1's near-camera sea ('SEA', Miami's
+        # 64 x 64 blue) take Rio's own Driver 2 SEA pixels + palette (its sea tiles 783 / 51 / 777; night = its darkened
+        # night palette): no second, bluer water where ours shows beside / under Driver 2's tiles
+        own = next((i for g in list(groups.values()) + [S1_LOCAL] for i in g
+                    if i.src == "C" and i.name in (b"SEA", b"_EA")), None)
+        ours = next((i for i in groups["perm"] if i.src == "B" and i.name == b"SEA"), None)
+        if own is None:                       # C499_CITY Havana: its SEA (page 1 / 16) is used by no model: read it directly
+            _t = next(((p, k) for p in cpages for k, d in enumerate(cti.details[p]) if name_at(cnames, d[1]) == b"SEA"), None)
+            own = make("C", cti, cpages, cnames, _t) if _t else None
+        if own is not None and ours is not None and _cn == "HAVANA" and ours.w % own.w == 0 and ours.h % own.h == 0:
+            # Havana's SEA is 8 x 16: tiled to our 64 x 64 (same footprint: the smaller texture dropped a permanent page and
+            # left no room for the specials slot); the UVs come from LA's rectangle, so the repeat looks like the original
+            ours.rows = [own.rows[y % own.h][:] * (ours.w // own.w) for y in range(ours.h)]
+            ours.clut = own.clut
+            print("C476: water (SEA) = %s's own Driver 2 SEA %dx%d tiled to %dx%d" % (_cn, own.w, own.h, ours.w, ours.h))
+        elif own is not None and ours is not None:
+            ours.rows, ours.w, ours.h, ours.clut = [r[:] for r in own.rows], own.w, own.h, own.clut
+            print("C476: water (SEA) = %s's own Driver 2 SEA %dx%d" % (_cn, own.w, own.h))
+        else:
+            print("C476: WARNING Rio SEA not found (own %s, ours %s)" % (own is not None, ours is not None))
     if day_tex is not None:
         print("night: %d textures as bright as by day darkened x%.2f" % (ndark, dark_f))
     return groups, sti, cars, csp
@@ -622,9 +696,335 @@ def pack_per_area(groups: dict, budget: int, preload=None):
     return perm, pages, None
 
 
+# C329 (Infrastructure #106, 11.11., user: upper storeys look very low quality). Measured (Chicago day, probe-47 recipe):
+# upper-storey texels kept 30 % (82 of 105 'upper' textures at the 1/8 floor), yet most areas use only 50-70 % of their
+# listed page area: a texture keeps ONE spot in every area that lists it, so the greedy halving loop stops at the first
+# fit and leaves holes. Two data-only levers (PS1-native, same VRAM layout, no engine change), both default OFF:
+#  CHI_C329_PERMFILL=N  move up to N Chicago textures (most areas x size x upper share first) into the free space of
+#                       the permanent pages (same page count; each costs one CLUT position of the level allocator, so
+#                       N <= the CLUT headroom of clut_check); they are then resident everywhere at full size and free
+#                       their spot in every area.
+#  CHI_C329_GROW=P      after the halving loop, P passes that undo one halving at a time (upper-storey textures first,
+#                       weight 1 + CHI_C329_GROW_UP x share above 3 storeys) and keep it whenever every area still packs.
+#                       A texture only gets larger, never smaller: same-or-better per texture by construction.
+#  CHI_C329_GROW_PAGES=1 also keeps every area's listed page count (no extra CD read per area switch).
+C329_PERMFILL = int(__import__("os").environ.get("CHI_C329_PERMFILL", "0"))
+C329_GROW = int(__import__("os").environ.get("CHI_C329_GROW", "0"))
+C329_GROW_UP = float(__import__("os").environ.get("CHI_C329_GROW_UP", "3"))
+C329_GROW_PAGES = __import__("os").environ.get("CHI_C329_GROW_PAGES", "0") == "1"
+C329_FAST = __import__("os").environ.get("CHI_C329_FAST", "0") == "1"   # the faster packer alone (same result; check aid)
+C329_GROW_FILL = float(__import__("os").environ.get("CHI_C329_GROW_FILL", "0.97"))   # skip a try above this raw fill
+# CHI_C329_NOHIDDEN=1: the textures of the engine models the city profile hides (LA's BOEING: CJSIDE 256x34, MDWING,
+# FIN, FRONT = 16.6k texels, 0.25 page) are no longer kept on the permanent pages (the model is one point polygon)
+C329_NOHIDDEN = __import__("os").environ.get("CHI_C329_NOHIDDEN", "0") == "1"
+# CHI_C329_FLOOR (default 1 while a C329 switch is on): repack first runs today's path (C329 off) and GROW tries the textures
+# that came out smaller than today first; the log names any left smaller ('C329 floor: N textures smaller than today')
+C329_FLOOR = __import__("os").environ.get("CHI_C329_FLOOR", "1") == "1"
+# CHI_C329_WARM (default 1): the packer starts from today's texture spots (guarantees FLOOR); =0 cold start (more room for
+# GROW, but the floor holds only if the log says 'C329 floor: 0 textures smaller than today')
+C329_STATS = {}
+
+
+def _c329_up(it) -> float:
+    import polish_tex
+    return min(1.0, getattr(it, "height", 0) / max(1, polish_tex.HIGH_FROM))
+
+
+def _c329_permfill(groups: dict):
+    perm = groups.setdefault("perm", [])
+    n0 = len(pack_group(perm, "perm"))
+    # the specials slot (polish_specials.reserve_slot, R34) needs one permanent page with an empty bottom half
+    # (v >= 256 - SLOT_H) and SLOT_N free texture entries: keep that page free as it is today
+    try:
+        import polish_specials as _ps
+        slot = (_ps.SLOT_H, _ps.SLOT_N) if _ps.slot_mode() else None
+    except Exception:
+        slot = None
+
+    def ok(pages):
+        if len(pages) > n0:
+            return False
+        if slot is None:
+            return True
+        return any(all(y + it.h <= PAGE - slot[0] for it, x, y in pp.items)
+                   and sum(1 for it, _x, _y in pp.items if not getattr(it, "pixels_only", False)) + slot[1] <= MAX_CLUTS
+                   for pp in pages)
+    if not ok(pack_group(perm, "perm")):
+        slot = None                           # the level has no such page today either: only the page count binds
+    cands = [(g, it) for g, its in groups.items() if g != "perm" for it in its
+             if it.src == "C" and getattr(it, "twin", None) is None and not getattr(it, "pixels_only", False)
+             and not getattr(it, "palette", False) and not it.name.startswith(b"_")]
+    cands.sort(key=lambda e: -(len(e[0]) * e[1].w * e[1].h * (1 + C329_GROW_UP * _c329_up(e[1]))))
+    moved = []
+    for g, it in cands:
+        if len(moved) >= C329_PERMFILL:
+            break
+        perm.append(it)
+        if not ok(pack_group(perm, "perm")):
+            perm.pop()
+            continue
+        groups[g].remove(it)
+        moved.append(it)
+    for g in [g for g, its in groups.items() if not its and g != "perm"]:
+        del groups[g]
+    C329_STATS["permfill"] = [(it.name.decode("latin-1"), it.w, it.h) for it in moved]
+    print("C329 permfill: %d textures into the %d permanent pages' free space (%d texels): %s"
+          % (len(moved), n0, sum(it.w * it.h for it in moved), ", ".join("%s %dx%d" % e for e in C329_STATS["permfill"])))
+
+
+def _pack_per_area_bits(groups: dict, budget: int, preload=None):
+    """pack_per_area with the same choices, faster: each page keeps one area bitmask per texel (u64) instead of a
+    boolean map per area, so the union over a texture's areas is one AND. Used only with a C329 switch on."""
+    import numpy as np
+    perm = pack_group(groups.get("perm", []), "perm")
+    cap = budget - len(perm)
+    if cap < 0:
+        return None, None, "perm"
+    items = sorted(((it, frozenset(g)) for g, its in groups.items() if g != "perm" for it in its),
+                   key=lambda e: (-len(e[1]), -(e[0].w * e[0].h)))
+    pages = []
+    lists = collections.Counter(preload or {})
+    if _C329_PREFER:                          # C329 warm start: textures no larger than today keep today's spot first
+        rest = []
+        for it, S in items:
+            pf = _C329_PREFER.get(id(it))
+            if pf is not None and it.w <= pf[4] and it.h <= pf[5]:
+                pi, d, x, y = pf[:4]
+                while len(pages) <= pi:
+                    pages.append({"areas": set(), "occ": {}, "cluts": {}, "items": [],
+                                  "bits": np.zeros((PAGE, PAGE), dtype=np.uint64)})
+                pg = pages[pi]
+                mS = np.uint64(sum(1 << a for a in S))
+                new = S - pg["areas"]
+                if (not any(lists[a] + 1 > cap - S1_RESERVE.get(a, 0) for a in new)
+                        and not any(d in pg["cluts"].get(a, ()) for a in S)
+                        and not ((pg["bits"][y:y + it.h, x:x + it.w] & mS) != 0).any()):
+                    for a in S:
+                        if a not in pg["areas"]:
+                            lists[a] += 1
+                        pg["areas"].add(a)
+                        pg["cluts"].setdefault(a, set()).add(d)
+                    pg["bits"][y:y + it.h, x:x + it.w] |= mS
+                    pg["items"].append((it, S, d, x, y))
+                    continue
+            rest.append((it, S))
+        items = rest
+    for it, S in items:
+        mS = np.uint64(sum(1 << a for a in S))
+        best = None
+        for pg in pages:
+            new = S - pg["areas"]
+            if any(lists[a] + 1 > cap - S1_RESERVE.get(a, 0) for a in new):
+                continue
+            used = set()
+            for a in S:
+                used |= pg["cluts"].get(a, set())
+            d = next((d for d in range(MAX_CLUTS) if d not in used), None)
+            if d is None:
+                continue
+            pos = _free_spot((pg["bits"] & mS) != 0, it.w, it.h)
+            if pos is None:
+                continue
+            cost = (len(new), -len(S & pg["areas"]))
+            if best is None or cost < best[0]:
+                best = (cost, pg, d, pos)
+                if cost[0] == 0:
+                    break
+        if best is None:
+            if any(lists[a] + 1 > cap - S1_RESERVE.get(a, 0) for a in S):
+                return None, None, S
+            pg = {"areas": set(), "occ": {}, "cluts": {}, "items": [], "bits": np.zeros((PAGE, PAGE), dtype=np.uint64)}
+            pages.append(pg)
+            d, pos = 0, (0, 0)
+        else:
+            _, pg, d, pos = best
+        x, y = pos
+        for a in S:
+            if a not in pg["areas"]:
+                lists[a] += 1
+            pg["areas"].add(a)
+            pg["cluts"].setdefault(a, set()).add(d)
+        pg["bits"][y:y + it.h, x:x + it.w] |= mS
+        pg["items"].append((it, S, d, x, y))
+    pages = [pg for pg in pages if pg["items"]]   # (a warm-start page whose textures all moved elsewhere)
+    for pg in pages:                          # the boolean maps pack_per_area's callers read (S1 path)
+        bits = pg.pop("bits")
+        pg["occ"] = {a: (bits & np.uint64(1 << a)) != 0 for a in pg["areas"]}
+    return perm, pages, None
+
+
+def _c329_grow(groups, budget, preload, snap, perm_pages, area_packed, floor=None):
+    import time
+    t0 = time.time()
+    best = (perm_pages, area_packed)
+    below = lambda it: floor is not None and it.w * it.h < floor.get((it.src, it.page, it.detail), 0)
+
+    def lists(ap):
+        c = collections.Counter()
+        for pg in ap:
+            for a in pg["areas"]:
+                c[a] += 1
+        return c
+    lim = lists(area_packed)
+
+    def resize(it, k):
+        rows, w, h, s0 = snap[id(it)]
+        it.rows, it.w, it.h, it.shrink = rows, w, h, s0
+        for _ in range(k - s0):
+            it.halve()
+    grown = tried = 0
+
+    cap_tex = (budget - len(perm_pages)) * PAGE * PAGE
+    need = collections.Counter()
+    for g, its in groups.items():
+        if g != "perm":
+            for it in its:
+                for a in g:
+                    need[a] += it.w * it.h
+
+    def attempt(batch, split=True):  # grow the batch one step; keep it if every area still packs, else try singly
+        nonlocal best, grown, tried
+        old = [(g, it, it.shrink, it.w * it.h) for g, it in batch]
+        add = collections.Counter()
+        for g, it, k, s in old:
+            for a in g:
+                add[a] += s          # one halving undone = the texture's area doubles
+        if any(need[a] + add[a] > C329_GROW_FILL * cap_tex for a in add):   # cannot fit by raw texels alone
+            return sum(attempt([e], False) for e in batch) if split and len(batch) > 1 else 0
+        for g, it, k, s in old:
+            resize(it, k - 1)
+        tried += 1
+        pp, ap, _f = _pack_per_area_bits(groups, budget, preload)
+        if ap is not None and (not C329_GROW_PAGES or all(n <= lim[a] for a, n in lists(ap).items())):
+            best = (pp, ap)
+            grown += len(batch)
+            for a, v in add.items():
+                need[a] += v
+            return len(batch)
+        for g, it, k, s in old:
+            resize(it, k)
+        if split and len(batch) > 1:
+            return sum(attempt([e], False) for e in batch)
+        return 0
+    for _pass in range(C329_GROW):
+        cands = [(g, it) for g, its in groups.items() if g != "perm" for it in its
+                 if it.src == "C" and id(it) in snap and it.shrink > snap[id(it)][3]]
+        cands.sort(key=lambda e: (not below(e[1]), -(len(e[0]) * e[1].w * e[1].h * (1 + C329_GROW_UP * _c329_up(e[1])))))
+        n_pass = 0
+        for b0 in range(0, len(cands), 8):
+            n_pass += attempt(cands[b0:b0 + 8])
+        if not n_pass:
+            break
+    if floor is not None:            # trade: a texture still below today's size gets it back; GROW gains of textures above
+        fsize = lambda it: floor.get((it.src, it.page, it.detail), 0)     # today's size in its areas are taken back for it
+        allc = [(g, it) for g, its in groups.items() if g != "perm" for it in its if it.src == "C" and id(it) in snap]
+        for g, it in [e for e in allc if below(e[1])]:
+            k0 = it.shrink
+            while it.w * it.h < fsize(it) and it.shrink > snap[id(it)][3]:
+                resize(it, it.shrink - 1)
+            taken = []
+            for _step in range(12):
+                tried += 1
+                pp, ap, _f = _pack_per_area_bits(groups, budget, preload)
+                if ap is not None:
+                    best = (pp, ap)
+                    break
+                donors = [d for gd, d in allc if d is not it and gd & g and d.w * d.h > fsize(d)
+                          and d.w * d.h // 2 >= fsize(d)]
+                if not donors:
+                    break
+                d = min(donors, key=lambda d: (_c329_up(d) >= 0.5, d.w * d.h))  # street-level / small gains first
+                taken.append((d, d.shrink))
+                resize(d, d.shrink + 1)
+            else:
+                ap = None
+            if ap is None:                   # no trade found: back to the state before
+                for d, k in reversed(taken):
+                    resize(d, k)
+                resize(it, k0)
+    if C329_GROW:   # the last accepted packing must match the final sizes (a rejected try may have been last)
+        pp, ap, _f = _pack_per_area_bits(groups, budget, preload)
+        if ap is not None:
+            best = (pp, ap)
+    C329_STATS["grow"] = (grown, tried)
+    if floor is not None:
+        lo = [it for g, its in groups.items() if g != "perm" for it in its if it.src == "C" and below(it)]
+        C329_STATS["below_floor"] = [(it.name.decode("latin-1"), it.w, it.h) for it in lo]
+        print("C329 floor: %d textures smaller than today%s" % (len(lo), (": " + ", ".join(
+            "%s %dx%d" % e for e in C329_STATS["below_floor"][:20])) if lo else ""))
+    print("C329 grow: %d halvings undone in %d tries (%.0f s); pages per area %s"
+          % (grown, tried, time.time() - t0, dict(sorted(lists(best[1]).items()))))
+    return best
+
+
+# C334 (Infrastructure #106, 11.11., user option (a) of C329): PC-only full-size textures. CHI_C334_HRT=1 makes repack list
+# every halved Chicago texture as (page-local x, y, w, h, the halved texels, the original texels); convert.py writes it as
+# <lev>.hrt.bin and build_package copies it into the package (disc-derived, never shipped). The runtime (gpu_hires.c,
+# Vulkan renderer only, Mods option) finds those textures in VRAM by position + content and draws them at full size.
+# The PS1 path is unchanged (host-only, NOTES M8). Default OFF.
+C334_HRT = __import__("os").environ.get("CHI_C334_HRT", "0") == "1"
+
+
+def _c334_entries(groups, remap, orig) -> list:
+    out = []
+    for g, its in groups.items():
+        for it in its:
+            o = orig.get(id(it))
+            r = remap.get((it.src, it.page, it.detail))
+            if o is None or r is None or it.shrink <= 0 or (o[0], o[1]) == (it.w, it.h):
+                continue
+            out.append((r[2], r[3], it.w, it.h, [bytes(x) for x in it.rows], o[0], o[1], o[2]))
+    return out
+
+
+def c334_blob(entries) -> bytes:
+    """<lev>.hrt.bin: 'HRT1', u32 count, count x (u16 x, y, w, h, u64 FNV-1a of the w*h halved texel values row by row,
+    u16 ow, oh, u32 offset of ow*oh original texel values, one byte each, in the data block), then the data block."""
+    import struct as _st
+    head, data, seen = [], bytearray(), {}
+    for x, y, w, h, rows, ow, oh, orows in entries:
+        hv = 0xCBF29CE484222325
+        for row in rows:
+            for v in row:
+                hv = ((hv ^ v) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+        blob = b"".join(bytes(r) for r in orows)
+        off = seen.get(blob)
+        if off is None:
+            off = seen[blob] = len(data)
+            data += blob
+        head.append(_st.pack("<4HQ2HI", x, y, w, h, hv, ow, oh, off))
+    return b"HRT1" + _st.pack("<I", len(head)) + b"".join(head) + bytes(data)
+
+
+def _c329_floor_sizes(chicago, base, model_areas, model_near, cars) -> dict:
+    """C329 floor: every texture's size with all C329 switches off (= today's level), {(src, page, detail): w * h}."""
+    global C329_PERMFILL, C329_GROW, C329_NOHIDDEN, _C329_IN_FLOOR
+    keep = (C329_PERMFILL, C329_GROW, C329_NOHIDDEN)
+    C329_PERMFILL, C329_GROW, C329_NOHIDDEN, _C329_IN_FLOOR = 0, 0, False, True
+    try:
+        r = repack(chicago, base, model_areas, model_near, cars)
+    finally:
+        (C329_PERMFILL, C329_GROW, C329_NOHIDDEN), _C329_IN_FLOOR = keep, False
+    return {k: v[8] * v[9] for k, v in r.remap.items()}
+
+
+_C329_IN_FLOOR = False
+_C329_PREFER = {}        # id(item) -> (page no, detail, x, y, w, h) of today's layout (warm start)
+_C329_FLOOR_PLACE = {}   # (src, page, detail) -> the same, filled by the floor run
+
+
 def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev = None) -> RepackResult:
+    c329_floor = None
+    if not _C329_IN_FLOOR:
+        _C329_PREFER.clear()                  # (a warm start belongs to one repack call)
+    if (model_areas is not None and C329_FLOOR and not _C329_IN_FLOOR and PER_AREA_CONTENT
+            and (C329_PERMFILL or C329_GROW or C329_NOHIDDEN)):
+        c329_floor = _c329_floor_sizes(chicago, base, model_areas, model_near, cars)
+        print("C329 floor: today's sizes of %d textures recorded" % len(c329_floor))
     # bti / base_lev below: the level whose special (car) pages are taken (the car set's)
     groups, bti, base_lev, csp = collect(chicago, base, model_areas, model_near, cars)
+    c334_orig = ({id(it): (it.w, it.h, [bytes(r) for r in it.rows]) for its in groups.values() for it in its if it.src == "C"}
+                 if C334_HRT and not _C329_IN_FLOOR else None)
     budget = SLOTS - CLUT_SLOT_COST - SPECIAL_LOADED + int(__import__("os").environ.get("CHI_POLISH_EXTRA_PAGES", "0"))   # estimate only
     import polish_cars                        # CHI_POLISH_CARPAGES=1 (Polish, C42): traffic/cop car pages kept whole
     fixed = polish_cars.fixed_pages(base_lev, [p for p, _ in bti.special]) if polish_cars.carpages_enabled() else []
@@ -741,9 +1141,34 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
         for a in set(_g) | set(_l):
             S1_RESERVE[a] = min(_cap - 1, int(round(_cap * _l[a] / max(1, _g[a] + _l[a]))))
         print("S1 reserve (pages per area for local textures): %s" % dict(sorted(S1_RESERVE.items())))
+    c329_snap = {}
+    if model_areas is not None and (C329_PERMFILL or C329_GROW):
+        c329_snap = {id(it): (it.rows, it.w, it.h, it.shrink) for its in groups.values() for it in its if it.src == "C"}
+    if model_areas is not None and C329_PERMFILL > 0:
+        _c329_permfill(groups)
+    if c329_floor is not None and c329_snap:  # start from today's sizes (the room PERMFILL / NOHIDDEN freed goes to GROW)
+        nf = 0
+        for g, its in groups.items():
+            if g == "perm":
+                continue
+            for it in its:
+                if id(it) in c329_snap and (it.src, it.page, it.detail) in c329_floor:
+                    while it.w * it.h > c329_floor[(it.src, it.page, it.detail)] and it.shrink < MAX_SHRINK + 2:
+                        it.halve()
+                        nf += 1
+        print("C329 floor: start from today's sizes (%d halvings)" % nf)
+        _C329_PREFER.clear()
+        for g, its in (groups.items() if __import__("os").environ.get("CHI_C329_WARM", "1") == "1" else ()):
+            if g != "perm":
+                for it in its:
+                    pf = _C329_FLOOR_PLACE.get((it.src, it.page, it.detail))
+                    if pf is not None:
+                        _C329_PREFER[id(it)] = pf
+        print("C329 floor: warm start with today's spots for %d textures" % len(_C329_PREFER))
     while model_areas is not None:
         if PER_AREA_CONTENT:
-            perm_pages, area_packed, failed = pack_per_area(groups, budget, stable_load)
+            perm_pages, area_packed, failed = (_pack_per_area_bits if (C329_PERMFILL or C329_GROW or C329_FAST)
+                                               else pack_per_area)(groups, budget, stable_load)
             if area_packed is not None:
                 packed = {"perm": perm_pages, **stable}
                 break
@@ -772,6 +1197,15 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
          max(cands, key=lambda it: (not (it.near & fail_areas) and max(it.w, it.h) >= 32,
                                     it.w * it.h))).halve()
         shrunk += 1
+    if _C329_IN_FLOOR and area_packed is not None:
+        _C329_FLOOR_PLACE.clear()
+        for i_, pg_ in enumerate(area_packed):
+            for it_, S_, d_, x_, y_ in pg_["items"]:
+                _C329_FLOOR_PLACE[(it_.src, it_.page, it_.detail)] = (i_, d_, x_, y_, it_.w, it_.h)
+    if model_areas is not None and C329_GROW and PER_AREA_CONTENT and area_packed is not None:
+        r = _c329_grow(groups, budget, stable_load, c329_snap, perm_pages, area_packed, c329_floor)
+        perm_pages, area_packed = r
+        packed = {"perm": perm_pages, **stable}
     if model_areas is None:
         packed = {g: pack_group(items, g) for g, items in groups.items()}
     while model_areas is None:
@@ -982,9 +1416,22 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
             if it.shrink:
                 PLACE_STATS["halved"] += n_g
                 PLACE_STATS["lost"] += (it.ow * it.oh - it.w * it.h) * n_g
+                PLACE_STATS["low_lost"] = PLACE_STATS.get("low_lost", 0.0) + (it.ow * it.oh - it.w * it.h) * n_g * getattr(it, "lowshare", 0.0)
+                for a_ in (range(16) if g == "perm" else g):   # C256 stat: per area
+                    PLACE_STATS.setdefault("low_area", collections.Counter())[a_] += (it.ow * it.oh - it.w * it.h) * getattr(it, "lowshare", 0.0)
+            PLACE_STATS["low_all"] = PLACE_STATS.get("low_all", 0.0) + it.ow * it.oh * n_g * getattr(it, "lowshare", 0.0)
     report.append("texture placements (" + __import__("cityprofile").P.label + ", per area): %d, halved %d (%.1f %%), texels lost %.1f page-area units"
                   % (PLACE_STATS["placements"], PLACE_STATS["halved"], 100.0 * PLACE_STATS["halved"] / max(1, PLACE_STATS["placements"]),
                      PLACE_STATS["lost"] / 65536.0))
+    import polish_tex as _ptex
+    if _ptex.C256_STAT:                                 # C256 stat (#71): street-level (below 1 storey) texels lost
+        report.append("C256 street-level texels lost: %.2f of %.2f page-area units (%.1f %%)" % (
+            PLACE_STATS.get("low_lost", 0.0) / 65536.0, PLACE_STATS.get("low_all", 0.0) / 65536.0,
+            100.0 * PLACE_STATS.get("low_lost", 0.0) / max(1.0, PLACE_STATS.get("low_all", 0.0))))
+        report.append("C256 street-level texels lost per area (page units, worst first): %s" % ", ".join(
+            "%s:%.2f" % (a_, v / 65536.0) for a_, v in PLACE_STATS.get("low_area", collections.Counter()).most_common(8)))
+        report.append("C256 sizes: %s" % ", ".join("%s %dx%d->%dx%d" % (it.name.decode("latin-1"), it.ow, it.oh, it.w, it.h)
+                      for g, its in groups.items() for it in its if it.src == "C" and it.name in (b"DTL06",)))
     if CLUT_SHARE:
         report.append("CLUT sharing on permanent pages (CHI_POLISH_CLUTSHARE): %d palettes saved" % clut_saved)
     nperm = len([i for i in permanent if not flags.get(i, 0) & 0x80])   # (the short slot-15 page has its own slot)
@@ -1000,6 +1447,7 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
         report.append("area %2d: %d own pages -> %d resident of %d %s" % (
             a, len(area_pages[a]), total, budget, "OK" if total <= budget else "OVER by %d" % (total - budget)))
     res = RepackResult(pages, details, flags, permanent, special, dict(area_pages), remap, report, area_page_content)
+    res.hrt = _c334_entries(groups, remap, c334_orig) if c334_orig is not None else None
     res.remap_area = remap_area
     if "keep_carpages" not in __import__("os").environ.get("CHI_EXPERIMENT", "").split(","):
         renumber_permanent(res)
@@ -1021,10 +1469,22 @@ def renumber_permanent(res: RepackResult):
     if not perm or perm[0] >= CAR_PAGE_BASE or CAR_PAGE_BASE + len(perm) > total:
         return
     m = {}
-    for i, pg in enumerate(perm):
-        t = CAR_PAGE_BASE + i
-        if pg != t:
-            m[pg], m[t] = t, pg
+    import os
+    if os.environ.get("CHI_C331_PERMRENUM", "0") == "1":
+        # C331 (#107, C322 audit): a real permutation. The pairwise swaps below break when the permanent pages and their
+        # targets overlap (Rio: 6 permanent pages 0..5 -> 5..10: old page 0 AND the area page 10 both became 5; the
+        # area loads then streamed 'page 5' into slot 0 = the sky / car page: garbage sky + player / traffic car, C323).
+        # Permanent page i -> CAR_PAGE_BASE + i; the displaced pages (targets that are not permanent) take the freed
+        # indices (sources that are not targets) in order. Without an overlap this is exactly the old mapping.
+        tgt = [CAR_PAGE_BASE + i for i in range(len(perm))]
+        m = {pg: t for pg, t in zip(perm, tgt) if pg != t}
+        for d, fr in zip([t for t in tgt if t not in perm], [p for p in perm if p not in tgt]):
+            m[d] = fr
+    else:
+        for i, pg in enumerate(perm):
+            t = CAR_PAGE_BASE + i
+            if pg != t:
+                m[pg], m[t] = t, pg
     f = lambda i: m.get(i, i)
     res.pages = {f(i): v for i, v in res.pages.items()}
     res.details = {f(i): v for i, v in res.details.items()}

@@ -1,0 +1,106 @@
+--- a/psxrecomp/runtime/src/main.cpp
++++ b/psxrecomp/runtime/src/main.cpp
+@@ -1496,6 +1496,10 @@
+             ? "motion-adaptive clarity" : "linear crossfade");
+     return 1;
+ }
++
++/* driver_personal C224: Skip Intro's activation plugin requests the BIOS boot-skip (fast_boot) for this run. */
++static int g_mod_boot_skip_request = 0;
++extern "C" void psx_mod_request_boot_skip(void) { g_mod_boot_skip_request = 1; }
+ 
+ extern "C" int psx_mod_set_auto_skip_fmv(int enabled) {
+     if (enabled != 0 && enabled != 1) {
+@@ -13805,6 +13809,10 @@
+     g_frame_interpolation_blend = g_frame_interpolation_blend_default;
+     g_mod_boot_skip_request = 0;
+     mod_runtime_activate_plugins();
++    if (g_mod_boot_skip_request && !fast_boot) {   /* driver_personal C224: Skip Intro also skips the BIOS logo */
++        fast_boot = true;
++        std::fprintf(stdout, "psxrecomp: mod requested the BIOS boot-skip\n");
++    }
+     apply_netplay_local_viewport_aspect(net_cfg.enabled);
+     for (int i = 0; i < PSX_MAX_PLAYERS; ++i) {
+         if (g_mod_controller_mode_override[i] >= 0)
+--- a/psxrecomp/runtime/include/mod_plugins.h
++++ b/psxrecomp/runtime/include/mod_plugins.h
+@@ -53,6 +53,9 @@
+  * guest instructions run per vblank while vblank / timers / CD / SPU stay real-time (driver.personal "Uncap GPU usage").
+  */
+ void psx_mod_request_dev_tools(void);   /* C110: debug server + recorders on (dev mode) */
++/* driver_personal C224: an activation plugin asks for the BIOS boot-skip (as settings.toml fast_boot = true); main.cpp
++ * reads it after mod activation, before the BIOS tier is configured. Host-only. */
++void psx_mod_request_boot_skip(void);
+ void psx_mod_set_cpu_overclock(uint32_t percent);
+ /* While the overclock is on: advance guest time to the next vblank (a hooked frame-wait poll). Returns the skipped
+  * cycles, 0 when off / a vblank IRQ is pending / nothing to skip. */
+--- a/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp
++++ b/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp
+@@ -2465,6 +2465,15 @@
+     ImGui::EndDisabled();
+ }
+ 
++/* driver_personal C224 (user 07.11.): Mods / Settings cleanup for this game. On by default; CHI_C224=0 = the launcher as
++ * before. Hides the Settings rows that duplicate a Mods option (Rewind) or should not be player-facing here (Optimize FMV
++ * Playback = a PGO rebuild of the exe), and hides Mods features marked hidden = true while they are on (Driver 1 Pro's
++ * always-on engine part); "Disable all" leaves them alone. */
++static bool driver_c224_on() {
++    static int v = -1;
++    if (v < 0) { const char* e = std::getenv("CHI_C224"); v = !(e && e[0] == '0'); }
++    return v != 0;
++}
+ 
+ void draw_display_controls(LauncherModel* m, const LauncherTheme& th) {
+     eyebrow("DISPLAY");
+@@ -2743,7 +2752,9 @@
+         if (ImGui::Checkbox("##skipfmv", &sk)) launcher_model_toggle_skip_fmv(m);
+     }
+ 
+-    if (m->has_rewind_depth) {
++    /* driver_personal C224: Rewind lives in Mods > Developer > Rewind (on/off + buffer + interval options); the
++     * Settings rows duplicated it (the Mods feature always won). CHI_C224=0 shows them again. */
++    if (m->has_rewind_depth && !driver_c224_on()) {
+         row_label("Rewind", th);
+         bool rewind_on = m->s.rewind_enabled != 0;
+         if (ImGui::Checkbox("##rewind_enabled", &rewind_on))
+@@ -3059,7 +3070,7 @@
+     }
+ 
+     /* MotK codegen host: local PGO train under SYSTEM (no separate VIDEO card). */
+-    if (is_psx && m->pgo_optimize_with_progress_cb) {
++    if (is_psx && m->pgo_optimize_with_progress_cb && !driver_c224_on()) {   /* C224: no PGO rebuild button here */
+         ImGui::Dummy(ImVec2(0, px(14)));
+         ImGui::PushTextWrapPos(ImGui::GetCursorPosX() +
+                                ImGui::GetContentRegionAvail().x);
+@@ -7041,6 +7052,7 @@
+     for (size_t index = 0; index < features.size(); ++index) {
+         const RecompLauncherCModFeature& feature = features[index];
+         if ((feature.enabled != 0) == enabled) continue;
++        if (driver_c224_on() && feature.hidden && !enabled) continue;   /* C224: never switch a hidden (required) feature off */
+         if (!mods->feature_enable(mods->ctx, feature.package_id, feature.id,
+                                   enabled ? 1 : 0)) {
+             char failure[sizeof(m->mod_status)] = {};
+@@ -7142,7 +7154,10 @@
+         ModFeatureListItem item{};
+         item.index = index;
+         if (!mods->feature_get(mods->ctx, index, &item.feature) ||
+-            (item.feature.hidden && !item.feature.enabled) ||
++            /* driver_personal C224: a hidden feature is a required background part (Driver 1 Pro's engine): hidden while
++             * it is ON, shown only when it is off so it can be switched back on (upstream: hidden while off). */
++            (item.feature.hidden &&
++             (driver_c224_on() ? item.feature.enabled != 0 : !item.feature.enabled)) ||
+             !mod_feature_text_matches(m->mod_search, item.feature)) {
+             continue;
+         }
+@@ -7150,6 +7165,11 @@
+     }
+     std::stable_sort(visible_features.begin(), visible_features.end(),
+                      mod_feature_less);
++    if (driver_c224_on() && !visible_features.empty()) {   /* C224: never show a hidden feature's details */
++        RecompLauncherCModFeature sel{};
++        if (mods->feature_get(mods->ctx, m->mod_selected, &sel) && sel.hidden && sel.enabled)
++            m->mod_selected = visible_features.front().index;
++    }
+ 
+     const float list_w = px(330);
+     if (ImGui::BeginChild("##mod_feature_list", ImVec2(list_w, 0),

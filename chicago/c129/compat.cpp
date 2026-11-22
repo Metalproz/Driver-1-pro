@@ -1,5 +1,5 @@
 // C129: globals + helpers for d2civ.cpp (host + mipsel; no libc). REDRIVER2 sources: convert.c (Random2), bcollide.c
-// (bcollided2d, overlap part dropped: civ_ai calls it with one argument), dr2roads.c (GetSurfaceRoadInfo).
+// (bcollided2d incl. the overlap SetUpCivCollFlags reads), dr2roads.c (GetSurfaceRoadInfo).
 // ratan2 / SquareRoot0 (libgte on the PS1) are integer versions over the same rcossin table, identical in both builds.
 #include "compat.h"
 
@@ -12,6 +12,7 @@ CAR_DATA car_data[MAX_CARS + 2];
 PLAYER_SHELL MainPlayer;
 int CameraCnt, frameStart;
 int gCurrentMissionNumber = -1, numParkedCars, maxParkedCars;
+int c129_conf_line;
 char makeLimoPullOver, limoId, junctionLightsPhase[2];
 // makeNextNodeCtrlNode: defined in d2civ.cpp (civ_ai.c)
 int test42, test123, test555;
@@ -53,12 +54,14 @@ int ratan2(int y, int x) {                     // angle a (4096 = full turn) wit
     return a & 4095;
 }
 
-int CarHasSiren(int model) { return model == 3; }   // only the Caine's Cash limo branch asks (mission 33: never here)
+// only the Caine's Cash limo branch asks (with the player's car model). [C268 #87] Driver 1 numbers the player's car model 0:
+// its siren = Driver 1's player cop mode (a police pack), handed in by c129_set_limo
+int c129_player_siren;
+int CarHasSiren(int model) { return model == 3 || (model == 0 && c129_player_siren); }
 
 void ClearMem(char* mem, int length) { for (int i = 0; i < length; i++) mem[i] = 0; }
 
 int bcollided2d(CDATA2D* body, int* boxOverlap) {
-    (void)boxOverlap;
     int dtheta, ac, as, i, j, k;
     VECTOR delta;
     dtheta = body[1].theta - body[0].theta;
@@ -88,6 +91,24 @@ int bcollided2d(CDATA2D* body, int* boxOverlap) {
         k++;
         i--;
     } while (i >= 0);
+    if (boxOverlap) {                          // C129 phase 3: SetUpCivCollFlags asks for the overlap (bcollide.c 76-107)
+        int FE, tmp, xover, zover;
+        FE = ABS(body[1].dist[0]) - ABS(body[1].limit[0]);
+        FE = ABS(FE);
+        tmp = FIXEDH(body->axis[0].vx * body[1].axis[0].vx + body->axis[0].vz * body[1].axis[0].vz);
+        tmp = ABS(tmp);
+        if (tmp > 10) xover = (FE * 4096) / tmp;
+        else xover = -1;
+        FE = ABS(body[1].dist[1]) - ABS(body[1].limit[1]);
+        FE = ABS(FE);
+        tmp = FIXEDH(body->axis[0].vx * body[1].axis[1].vx + body->axis[0].vz * body[1].axis[1].vz);
+        tmp = ABS(tmp);
+        if (tmp > 10) zover = (FE * 4096) / tmp;
+        else zover = xover;
+        if (xover <= -1) *boxOverlap = zover;
+        else if (zover < xover) *boxOverlap = zover;
+        else *boxOverlap = xover;
+    }
     return 1;
 }
 

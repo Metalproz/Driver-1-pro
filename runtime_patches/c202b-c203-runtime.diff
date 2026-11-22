@@ -1,0 +1,101 @@
+# C202b + C203 (Infrastructure #24 05./06.11.): host_c202_busy() = emulation thread CPU time for the plugin's Uncap
+# miss rule (a blocked thread is not a CPU miss); GP0(01) 'clear cache' forwarded to the Beetle library's CLUT cache
+# (vkbeetle_gp0_clear_cache: the boot screens were drawn with a stale grey palette).
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index b786260..40bdac1 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -19,6 +19,9 @@
+ #include "gpu_sw_renderer.h"
+ #include "gpu_vram_dirty.h"
+ #include "gpu_render.h"
++#if defined(PSX_HAVE_VK_BEETLE)
++#include "gpu_vk_beetle.h"   /* driver_personal C203 */
++#endif
+ #include "text_xlate.h"
+ #include "crash_trace.h"
+ #include "debug_server.h"
+@@ -5097,7 +5100,12 @@ static void gp0_execute_command(void) {
+ 
+     switch (opcode) {
+         case 0x00:
+-        case 0x01:
++            gp0_exec_nop();
++            break;
++        case 0x01:                         /* clear cache */
++#if defined(PSX_HAVE_VK_BEETLE)
++            vkbeetle_gp0_clear_cache();    /* driver_personal C203: Beetle's CLUT cache */
++#endif
+             gp0_exec_nop();
+             break;
+ 
+diff --git a/runtime/src/gpu_vk_beetle.c b/runtime/src/gpu_vk_beetle.c
+index c74ce43..24aea0c 100644
+--- a/runtime/src/gpu_vk_beetle.c
++++ b/runtime/src/gpu_vk_beetle.c
+@@ -421,6 +421,17 @@ int vkbeetle_frame(int disp_x, int disp_y, int w, int h,
+     return 1;
+ }
+ 
++/* C203 (user 05.11.: the Beetle variant showed the boot screens in black and white): the library emulates the PS1
++ * CLUT cache (a 4/8bpp draw latches its CLUT; a later write over that row keeps the latched entries) and lets the
++ * selection go only on GP0(01), which nothing forwarded. Driver's GT / Reflections screens upload each picture's
++ * CLUT to the same row (320, 511) right after GP0(01): every screen was drawn with the first (grey) palette. */
++void vkbeetle_gp0_clear_cache(void)
++{
++    if (!s_active) return;
++    bt_flush_dirty();                      /* pixel writes queued before the command land first */
++    rhi_vulkan_invalidate_clut_cache();
++}
++
+ void vkbeetle_restage_vram(void)
+ {
+     if (s_active) bt_upload_all();
+diff --git a/runtime/include/gpu_vk_beetle.h b/runtime/include/gpu_vk_beetle.h
+index 5ad29bb..328654b 100644
+--- a/runtime/include/gpu_vk_beetle.h
++++ b/runtime/include/gpu_vk_beetle.h
+@@ -14,6 +14,9 @@ void vkbeetle_request(int on, int scale);
+ int  vkbeetle_requested(void);
+ /* 1 once the library made the device and its renderer came up. */
+ int  vkbeetle_active(void);
++/* gpu.c, GP0(01) 'clear cache' (C203): the library's retained CLUT selection is let go, so the next 4/8bpp draw
++ * reads its palette from VRAM again (the boot screens upload a new CLUT to the same row after GP0(01)). */
++void vkbeetle_gp0_clear_cache(void);
+ 
+ #if defined(PSX_HAVE_VULKAN) && defined(VK_VERSION_1_0)
+ struct GpuRenderBackend;
+diff --git a/runtime/src/host_c201.c b/runtime/src/host_c201.c
+index 18f4663..adb16b2 100644
+--- a/runtime/src/host_c201.c
++++ b/runtime/src/host_c201.c
+@@ -254,6 +254,7 @@ static ULONGLONG thread_cpu100ns(void) {
+     FILETIME c, e, kt, ut;
+     return s_thread && GetThreadTimes(s_thread, &c, &e, &kt, &ut) ? ft64(kt, ut) : 0;
+ }
++uint64_t host_c202_busy(void) { return (uint64_t)(thread_cpu100ns() / 10u); }   /* C202b */
+ static ULONGLONG process_cpu100ns(void) {
+     FILETIME c, e, kt, ut;
+     return GetProcessTimes(GetCurrentProcess(), &c, &e, &kt, &ut) ? ft64(kt, ut) : 0;
+@@ -341,5 +342,6 @@ void host_c201_startup(void) {}
+ void host_c201_set_gpu(const char *a, const char *n) { (void)a; (void)n; }
+ void host_c201_after_renderer(const char *r) { (void)r; }
+ void hprof_vblank_sample(void) {}
++uint64_t host_c202_busy(void) { return 0; }
+ int  host_prof_json(char *out, int cap, int reset) { (void)reset; return cap > 2 ? snprintf(out, cap, "{}") : 0; }
+ #endif
+diff --git a/runtime/include/host_c201.h b/runtime/include/host_c201.h
+index 1646507..d49200b 100644
+--- a/runtime/include/host_c201.h
++++ b/runtime/include/host_c201.h
+@@ -34,6 +34,10 @@ void host_c201_after_renderer(const char *renderer);
+ void host_c202_pace(uint64_t *pace_us, uint64_t *wall_us);
+ uint64_t host_c202_ticks(void);          /* C202: performance counter ticks */
+ void host_c202_add_pace(uint64_t ticks); /* C202: add pacer wait ticks */
++/* C202b (Infrastructure #24): CPU time of the emulation thread in microseconds (0 where unknown). The plugin's Uncap
++ * ceiling tells a thread that was blocked (window drag / modal loop, focus change, a long wait) from one that was
++ * short of CPU: both leave the pacer without idle time. */
++uint64_t host_c202_busy(void);
+ void hprof_vblank_sample(void);
+ int  host_prof_json(char *out, int cap, int reset);
+ 

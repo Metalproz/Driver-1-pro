@@ -1,0 +1,233 @@
+packs 74 (+demo True), rows 300, wc=70 (D1 rest), twinfix=False, wdy70=False, tol 2.0 -> TSV D:\recomps\Apps\Driver-DriverRecompiled\driver_personal\chicago\c251\c251_table.tsv
+mismatch counts (game, variant, field): {('d1', 'own', 'B'): 2, ('d1', 'own', 'T'): 2, ('d1', 'twin', 'B'): 2, ('d1', 'twin', 'T'): 2, ('d1', 'twin', 'x'): 72, ('d2', 'own', 'Wc'): 78, ('d2', 'twin', 'Wc'): 78, ('d2', 'twin', 'x'): 78}
+d1_frisco_m00        San Francisco Police C twin F x+2.0 | R 66/66 Wc 63.1/63.0 B 61.3/62.0 H 147.8/148.0 
+d1_frisco_m00        San Francisco Police C twin R x+2.0 | R 66/66 Wc 63.1/63.0 B 61.3/62.0 H 147.8/148.0 
+d1_frisco_m01        1978 Pontiac Bonnevill twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 42.3/43.0 H 147.8/148.0 
+d1_frisco_m01        1978 Pontiac Bonnevill twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 42.3/43.0 H 147.8/148.0 
+d1_frisco_m02        Traffic Car 2          twin F x+2.1 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 161.3/161.0 
+d1_frisco_m02        Traffic Car 2          twin R x+2.1 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 161.3/161.0 
+d1_frisco_m05        Traffic Car 5          twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 55.9/56.0 H 143.2/143.0 
+d1_frisco_m05        Traffic Car 5          twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 55.9/56.0 H 143.2/143.0 
+d1_frisco_m06        San Francisco Taxi     twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 58.6/59.0 H 147.8/148.0 
+d1_frisco_m06        San Francisco Taxi     twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 58.6/59.0 H 147.8/148.0 
+d1_frisco_m07        1981 Dodge Ram (pickup twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_frisco_m07        1981 Dodge Ram (pickup twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_frisco_m08        Traffic Car 8          twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_frisco_m08        Traffic Car 8          twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_interview_m00     Interview Police Car   twin F x+2.0 | R 66/66 Wc 63.1/63.0 B 18.9/19.0 H 147.8/148.0 
+d1_interview_m00     Interview Police Car   twin R x+2.0 | R 66/66 Wc 63.1/63.0 B 18.9/19.0 H 147.8/148.0 
+d1_interview_m02     Traffic Car 2 (pickup) twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 52.3/53.0 H 147.8/148.0 
+d1_interview_m02     Traffic Car 2 (pickup) twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 52.3/53.0 H 147.8/148.0 
+d1_interview_m07     Traffic Car 7 (beta, n own  F B-188.0 T-188.0 | R 73/73 Wc 70.0/70.0 B 224.0/36.0 H 164.0/164.0 
+d1_interview_m07     Traffic Car 7 (beta, n own  R B-188.0 T-188.0 | R 73/73 Wc 70.0/70.0 B 224.0/36.0 H 164.0/164.0 
+d1_interview_m07     Traffic Car 7 (beta, n twin F x+2.6 B-168.8 T-169.3 | R 66/66 Wc 63.1/63.0 B 201.8/33.0 H 147.8/148.0 
+d1_interview_m07     Traffic Car 7 (beta, n twin R x+2.6 B-168.8 T-169.3 | R 66/66 Wc 63.1/63.0 B 201.8/33.0 H 147.8/148.0 
+d1_la_m00            Los Angeles Police Car twin F x+2.0 | R 66/66 Wc 63.1/63.0 B 42.3/43.0 H 147.8/148.0 
+d1_la_m00            Los Angeles Police Car twin R x+2.0 | R 66/66 Wc 63.1/63.0 B 42.3/43.0 H 147.8/148.0 
+d1_la_m01            Traffic Car 1 (pickup) twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 26.1/26.0 H 147.8/148.0 
+d1_la_m01            Traffic Car 1 (pickup) twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 26.1/26.0 H 147.8/148.0 
+d1_la_m02            Traffic Car 2          twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 46.9/47.0 H 147.8/148.0 
+d1_la_m02            Traffic Car 2          twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 46.9/47.0 H 147.8/148.0 
+d1_la_m05            Traffic Car 5          twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_la_m05            Traffic Car 5          twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_la_m06            1974 Chevrolet Camaro  twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 46.9/47.0 H 147.8/148.0 
+d1_la_m06            1974 Chevrolet Camaro  twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 46.9/47.0 H 147.8/148.0 
+d1_la_m07            Los Angeles Police Car twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 38.7/39.0 H 147.8/148.0 
+d1_la_m07            Los Angeles Police Car twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 38.7/39.0 H 147.8/148.0 
+d1_la_m08            Traffic Car 8          twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 34.2/34.0 H 147.8/148.0 
+d1_la_m08            Traffic Car 8          twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 34.2/34.0 H 147.8/148.0 
+d1_miami_m00         Miami Police Car       twin F x+2.0 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_miami_m00         Miami Police Car       twin R x+2.0 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_miami_m01         1974 Ford Gran Torino  twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 27.9/28.0 H 147.8/148.0 
+d1_miami_m01         1974 Ford Gran Torino  twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 27.9/28.0 H 147.8/148.0 
+d1_miami_m02         1973 Ford Torino       twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 33.3/34.0 H 147.8/148.0 
+d1_miami_m02         1973 Ford Torino       twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 33.3/34.0 H 147.8/148.0 
+d1_miami_m05         1970 Buick Skylark     twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 147.8/148.0 
+d1_miami_m05         1970 Buick Skylark     twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 147.8/148.0 
+d1_miami_m06         1980 Oldsmobile Cutlas twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 32.4/33.0 H 147.8/148.0 
+d1_miami_m06         1980 Oldsmobile Cutlas twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 32.4/33.0 H 147.8/148.0 
+d1_miami_m07         Traffic Car 7          twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 156.8/157.0 
+d1_miami_m07         Traffic Car 7          twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 57.7/58.0 H 165.8/166.0 
+d1_miami_m08         1969 Chevrolet Camaro  twin F x+2.7 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 147.8/148.0 
+d1_miami_m08         1969 Chevrolet Camaro  twin R x+2.7 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 147.8/148.0 
+d1_newtown_m01       Jaguar XJ (coupe body, twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 34.2/34.0 H 147.8/148.0 
+d1_newtown_m01       Jaguar XJ (coupe body, twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 34.2/34.0 H 147.8/148.0 
+d1_newtown_m02       Traffic Car 2 (British twin F x+2.1 | R 66/66 Wc 63.1/63.0 B 50.5/50.0 H 161.3/161.0 
+d1_newtown_m02       Traffic Car 2 (British twin R x+2.1 | R 66/66 Wc 63.1/63.0 B 50.5/50.0 H 161.3/161.0 
+d1_newtown_m05       1974 Jaguar XJ6        twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 29.7/30.0 H 147.8/148.0 
+d1_newtown_m05       1974 Jaguar XJ6        twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 29.7/30.0 H 147.8/148.0 
+d1_ny_m00            New York Police Car    twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_ny_m00            New York Police Car    twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 48.7/49.0 H 147.8/148.0 
+d1_ny_m01            Traffic Car 1          twin F x+2.0 | R 66/66 Wc 63.1/63.0 B 39.6/40.0 H 156.8/157.0 
+d1_ny_m01            Traffic Car 1          twin R x+2.0 | R 66/66 Wc 63.1/63.0 B 39.6/40.0 H 156.8/157.0 
+d1_ny_m02            New York Taxi (dark li twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 35.1/35.0 H 170.3/170.0 
+d1_ny_m02            New York Taxi (dark li twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 35.1/35.0 H 170.3/170.0 
+d1_ny_m05            Traffic Car 5          twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 64.0/64.0 H 147.8/148.0 
+d1_ny_m05            Traffic Car 5          twin R x+2.1 | R 66/66 Wc 63.1/63.0 B 64.0/64.0 H 147.8/148.0 
+d1_ny_m06            New York Taxi          twin F x+2.1 | R 66/66 Wc 63.1/63.0 B 41.4/42.0 H 147.8/148.0 
+d1_ny_m06            New York Taxi          twin R x+2.1 | R 66/66 Wc 63.1/63.0 B 41.4/42.0 H 147.8/148.0 
+d1_ny_m07            New York Police Car (p twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 41.4/42.0 H 147.8/148.0 
+d1_ny_m07            New York Police Car (p twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 41.4/42.0 H 147.8/148.0 
+d1_ny_m08            Traffic Car 8          twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 55.9/56.0 H 156.8/157.0 
+d1_ny_m08            Traffic Car 8          twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 55.9/56.0 H 156.8/157.0 
+d1_ny_m09            1979 Cadillac Sedan De twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 45.9/46.0 H 147.8/148.0 
+d1_ny_m09            1979 Cadillac Sedan De twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 59.5/59.0 H 161.3/161.0 
+d2_chicago_m00       Chicago Police Car (bo own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 48.4/49.0 H 39.2/141.0 
+d2_chicago_m00       Chicago Police Car (bo own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 48.4/49.0 H 39.2/141.0 
+d2_chicago_m00       Chicago Police Car (bo twin F x-3.2 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 53.7/55.0 H 43.5/157.0 
+d2_chicago_m00       Chicago Police Car (bo twin R x+3.3 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 53.7/55.0 H 43.5/157.0 
+d2_chicago_m01       1972 Oldsmobile 442    own  F Wc-2.6 | R 69/69 Wc 68.6/66.0 B 45.8/46.0 H 39.2/135.0 
+d2_chicago_m01       1972 Oldsmobile 442    own  R Wc-2.6 | R 69/69 Wc 68.6/66.0 B 45.8/46.0 H 39.2/135.0 
+d2_chicago_m01       1972 Oldsmobile 442    twin F x-3.4 Wc-2.2 | R 76/77 Wc 76.2/74.0 B 50.8/51.0 H 43.5/150.0 
+d2_chicago_m01       1972 Oldsmobile 442    twin R x-3.4 Wc-2.2 | R 76/77 Wc 76.2/74.0 B 50.8/51.0 H 43.5/150.0 
+d2_chicago_m02       1974 Oldsmobile Delta  own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 35.2/36.0 H 39.2/132.0 
+d2_chicago_m02       1974 Oldsmobile Delta  own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 35.2/36.0 H 39.2/132.0 
+d2_chicago_m02       1974 Oldsmobile Delta  twin F x-3.1 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 39.1/40.0 H 43.5/147.0 
+d2_chicago_m02       1974 Oldsmobile Delta  twin R x+2.7 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 39.1/40.0 H 43.5/147.0 
+d2_chicago_m03       1976 Mercury Monarch   own  F Wc-3.0 | R 70/70 Wc 70.0/67.0 B 44.4/45.0 H 39.2/141.0 
+d2_chicago_m03       1976 Mercury Monarch   own  R Wc-3.0 | R 70/70 Wc 70.0/67.0 B 44.4/45.0 H 39.2/141.0 
+d2_chicago_m03       1976 Mercury Monarch   twin F x-2.6 Wc-2.7 | R 78/78 Wc 77.7/75.0 B 49.3/50.0 H 43.5/157.0 
+d2_chicago_m03       1976 Mercury Monarch   twin R x-3.0 Wc-2.7 | R 78/78 Wc 77.7/75.0 B 49.3/50.0 H 43.5/157.0 
+d2_chicago_m04       1979 Dodge Tradesman   own  F Wc-2.6 | R 73/73 Wc 72.6/70.0 B 55.0/55.0 H 39.2/206.0 
+d2_chicago_m04       1979 Dodge Tradesman   own  R Wc-2.6 | R 73/73 Wc 72.6/70.0 B 55.0/55.0 H 39.2/206.0 
+d2_chicago_m04       1979 Dodge Tradesman   twin F x+2.9 Wc-2.6 | R 81/81 Wc 80.6/78.0 B 61.0/61.0 H 43.5/229.0 
+d2_chicago_m04       1979 Dodge Tradesman   twin R x+3.5 Wc-2.6 | R 81/81 Wc 80.6/78.0 B 61.0/61.0 H 43.5/229.0 
+d2_chicago_m08       Ward LaFrance Ambassad own  F Wc-2.8 | R 119/119 Wc 118.8/116.0 B 110.4/111.0 H 39.2/306.0 
+d2_chicago_m08       Ward LaFrance Ambassad own  R Wc-2.8 | R 119/119 Wc 118.8/116.0 B 110.4/111.0 H 39.2/306.0 
+d2_chicago_m08       Ward LaFrance Ambassad twin F x-2.4 Wc-2.9 | R 132/132 Wc 131.9/129.0 B 122.6/124.0 H 43.5/340.0 
+d2_chicago_m08       Ward LaFrance Ambassad twin R x+2.8 Wc-2.9 | R 132/132 Wc 131.9/129.0 B 122.6/124.0 H 43.5/340.0 
+d2_chicago_m09       Ford F-800 armored tru own  F Wc-3.1 | R 91/91 Wc 91.1/88.0 B 78.8/79.0 H 39.2/264.0 
+d2_chicago_m09       Ford F-800 armored tru own  R Wc-3.1 | R 91/91 Wc 91.1/88.0 B 78.8/79.0 H 39.2/264.0 
+d2_chicago_m09       Ford F-800 armored tru twin F x-2.8 Wc-3.1 | R 101/101 Wc 101.1/98.0 B 87.4/88.0 H 43.5/293.0 
+d2_chicago_m09       Ford F-800 armored tru twin R x+2.9 Wc-3.1 | R 101/101 Wc 101.1/98.0 B 87.4/88.0 H 43.5/293.0 
+d2_chicago_m10       International Harveste own  F Wc-2.7 | R 98/98 Wc 97.7/95.0 B 102.5/103.0 H 39.2/281.0 
+d2_chicago_m10       International Harveste own  R Wc-2.7 | R 98/98 Wc 97.7/95.0 B 102.5/103.0 H 39.2/281.0 
+d2_chicago_m10       International Harveste twin F x-3.1 Wc-2.4 | R 108/109 Wc 108.4/106.0 B 113.8/114.0 H 43.5/312.0 
+d2_chicago_m10       International Harveste twin R x-3.1 Wc-2.4 | R 108/109 Wc 108.4/106.0 B 113.8/114.0 H 43.5/312.0 
+d2_chicago_m12       1970 Buick GSX         own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 28.6/29.0 H 39.2/133.0 
+d2_chicago_m12       1970 Buick GSX         own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 28.6/29.0 H 39.2/133.0 
+d2_chicago_m12       1970 Buick GSX         twin F x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 31.7/33.0 H 43.5/148.0 
+d2_chicago_m12       1970 Buick GSX         twin R x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 31.7/33.0 H 43.5/148.0 
+d2_havana_m00        Havana Police Car (bod own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 40.5/41.0 H 39.2/141.0 
+d2_havana_m00        Havana Police Car (bod own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 40.5/41.0 H 39.2/141.0 
+d2_havana_m00        Havana Police Car (bod twin F x-3.0 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 44.9/46.0 H 43.5/157.0 
+d2_havana_m00        Havana Police Car (bod twin R x+3.1 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 44.9/46.0 H 43.5/157.0 
+d2_havana_m01        1957 Dodge Kingsway    own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 48.4/49.0 H 39.2/128.0 
+d2_havana_m01        1957 Dodge Kingsway    own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 48.4/49.0 H 39.2/128.0 
+d2_havana_m01        1957 Dodge Kingsway    twin F x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 53.7/54.0 H 43.5/142.0 
+d2_havana_m01        1957 Dodge Kingsway    twin R x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 53.7/54.0 H 43.5/142.0 
+d2_havana_m02        1953 Chevrolet Bel Air own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 26.0/26.0 H 39.2/150.0 
+d2_havana_m02        1953 Chevrolet Bel Air own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 26.0/26.0 H 39.2/150.0 
+d2_havana_m02        1953 Chevrolet Bel Air twin F x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 28.8/29.0 H 43.5/167.0 
+d2_havana_m02        1953 Chevrolet Bel Air twin R x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 28.8/29.0 H 43.5/167.0 
+d2_havana_m03        1950 Chevrolet Styleli own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 49.7/50.0 H 39.2/139.0 
+d2_havana_m03        1950 Chevrolet Styleli own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 49.7/50.0 H 39.2/139.0 
+d2_havana_m03        1950 Chevrolet Styleli twin F x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 55.2/55.0 H 43.5/154.0 
+d2_havana_m03        1950 Chevrolet Styleli twin R x+2.5 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 55.2/55.0 H 43.5/154.0 
+d2_havana_m04        1956 Chevrolet Task Fo own  F Wc-2.6 | R 73/73 Wc 72.6/70.0 B 73.5/74.0 H 39.2/168.0 
+d2_havana_m04        1956 Chevrolet Task Fo own  R Wc-2.6 | R 73/73 Wc 72.6/70.0 B 73.5/74.0 H 39.2/168.0 
+d2_havana_m04        1956 Chevrolet Task Fo twin F x-3.4 Wc-2.6 | R 81/81 Wc 80.6/78.0 B 81.6/82.0 H 43.5/186.0 
+d2_havana_m04        1956 Chevrolet Task Fo twin R x-3.4 Wc-2.6 | R 81/81 Wc 80.6/78.0 B 81.6/82.0 H 43.5/186.0 
+d2_havana_m08        1975 International Har own  F Wc-3.1 | R 91/91 Wc 91.1/88.0 B 86.7/87.0 H 39.2/220.0 
+d2_havana_m08        1975 International Har own  R Wc-3.1 | R 91/91 Wc 91.1/88.0 B 86.7/87.0 H 39.2/220.0 
+d2_havana_m08        1975 International Har twin F x-3.1 Wc-3.1 | R 101/101 Wc 101.1/98.0 B 96.2/96.0 H 43.5/244.0 
+d2_havana_m08        1975 International Har twin R x-2.4 Wc-3.1 | R 101/101 Wc 101.1/98.0 B 96.2/96.0 H 43.5/244.0 
+d2_havana_m09        1975 International Har own  F Wc-3.1 | R 91/91 Wc 91.1/88.0 B 35.2/36.0 H 39.2/271.0 
+d2_havana_m09        1975 International Har own  R Wc-3.1 | R 91/91 Wc 91.1/88.0 B 35.2/36.0 H 39.2/271.0 
+d2_havana_m09        1975 International Har twin F x+3.2 Wc-3.1 | R 101/101 Wc 101.1/98.0 B 39.1/40.0 H 43.5/301.0 
+d2_havana_m09        1975 International Har twin R x+3.2 Wc-3.1 | R 101/101 Wc 101.1/98.0 B 39.1/40.0 H 43.5/301.0 
+d2_havana_m10        1966 GM TDH 5303 bus   own  F Wc-3.4 | R 88/88 Wc 88.4/85.0 B 49.7/50.0 H 39.2/280.0 
+d2_havana_m10        1966 GM TDH 5303 bus   own  R Wc-3.4 | R 88/88 Wc 88.4/85.0 B 49.7/50.0 H 39.2/280.0 
+d2_havana_m10        1966 GM TDH 5303 bus   twin F x-3.0 Wc-3.2 | R 98/98 Wc 98.2/95.0 B 55.2/56.0 H 43.5/311.0 
+d2_havana_m10        1966 GM TDH 5303 bus   twin R x+3.1 Wc-3.2 | R 98/98 Wc 98.2/95.0 B 55.2/56.0 H 43.5/311.0 
+d2_havana_m11        1973 Volkswagen Combi  own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 37.8/38.0 H 39.2/183.0 
+d2_havana_m11        1973 Volkswagen Combi  own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 37.8/38.0 H 39.2/183.0 
+d2_havana_m11        1973 Volkswagen Combi  twin F x+3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 42.0/42.0 H 43.5/203.0 
+d2_havana_m11        1973 Volkswagen Combi  twin R x-2.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 42.0/42.0 H 43.5/203.0 
+d2_havana_m12        1970 Austin Mini       own  F Wc-2.6 | R 44/44 Wc 43.6/41.0 B 29.9/30.0 H 39.2/106.0 
+d2_havana_m12        1970 Austin Mini       own  R Wc-2.6 | R 44/44 Wc 43.6/41.0 B 29.9/30.0 H 39.2/106.0 
+d2_havana_m12        1970 Austin Mini       twin F x-3.3 Wc-2.3 | R 48/49 Wc 48.4/46.0 B 33.2/34.0 H 43.5/118.0 
+d2_havana_m12        1970 Austin Mini       twin R x-3.3 Wc-2.3 | R 48/49 Wc 48.4/46.0 B 33.2/34.0 H 43.5/118.0 
+d2_rio_m00           Rio Police Car (body:  own  F Wc-3.1 | R 54/54 Wc 54.1/51.0 B 62.9/63.0 H 39.2/102.0 
+d2_rio_m00           Rio Police Car (body:  own  R Wc-3.1 | R 54/54 Wc 54.1/51.0 B 62.9/63.0 H 39.2/102.0 
+d2_rio_m00           Rio Police Car (body:  twin F x-2.9 Wc-3.1 | R 60/60 Wc 60.1/57.0 B 69.8/70.0 H 43.5/113.0 
+d2_rio_m00           Rio Police Car (body:  twin R x-3.4 Wc-3.1 | R 60/60 Wc 60.1/57.0 B 69.8/70.0 H 43.5/113.0 
+d2_rio_m01           1964 Ford Thunderbird  own  F Wc-2.8 | R 57/57 Wc 56.8/54.0 B 40.5/41.0 H 39.2/96.0 
+d2_rio_m01           1964 Ford Thunderbird  own  R Wc-2.8 | R 57/57 Wc 56.8/54.0 B 40.5/41.0 H 39.2/96.0 
+d2_rio_m01           1964 Ford Thunderbird  twin F x+3.3 Wc-3.0 | R 63/63 Wc 63.0/60.0 B 44.9/46.0 H 43.5/107.0 
+d2_rio_m01           1964 Ford Thunderbird  twin R x-3.3 Wc-3.0 | R 63/63 Wc 63.0/60.0 B 44.9/46.0 H 43.5/107.0 
+d2_rio_m02           1971 Ford Corcel GT    own  F Wc-3.1 | R 58/58 Wc 58.1/55.0 B 32.6/33.0 H 39.2/116.0 
+d2_rio_m02           1971 Ford Corcel GT    own  R Wc-3.1 | R 58/58 Wc 58.1/55.0 B 32.6/33.0 H 39.2/116.0 
+d2_rio_m02           1971 Ford Corcel GT    twin F x+3.2 Wc-3.5 | R 64/64 Wc 64.5/61.0 B 36.1/37.0 H 43.5/129.0 
+d2_rio_m02           1971 Ford Corcel GT    twin R x+3.2 Wc-3.5 | R 64/64 Wc 64.5/61.0 B 36.1/37.0 H 43.5/129.0 
+d2_rio_m03           1974 Mercedes-Benz 450 own  F Wc-2.7 | R 61/61 Wc 60.7/58.0 B 44.4/45.0 H 39.2/131.0 
+d2_rio_m03           1974 Mercedes-Benz 450 own  R Wc-2.7 | R 61/61 Wc 60.7/58.0 B 44.4/45.0 H 39.2/131.0 
+d2_rio_m03           1974 Mercedes-Benz 450 twin F x-2.5 Wc-2.4 | R 67/68 Wc 67.4/65.0 B 49.3/50.0 H 43.5/145.0 
+d2_rio_m03           1974 Mercedes-Benz 450 twin R x+2.9 Wc-2.4 | R 67/68 Wc 67.4/65.0 B 49.3/50.0 H 43.5/145.0 
+d2_rio_m04           1986 Dodge Ram         own  F Wc-2.6 | R 69/69 Wc 68.6/66.0 B 68.2/69.0 H 39.2/144.0 
+d2_rio_m04           1986 Dodge Ram         own  R Wc-2.6 | R 69/69 Wc 68.6/66.0 B 68.2/69.0 H 39.2/144.0 
+d2_rio_m04           1986 Dodge Ram         twin F x-3.4 Wc-2.2 | R 76/77 Wc 76.2/74.0 B 75.7/77.0 H 43.5/160.0 
+d2_rio_m04           1986 Dodge Ram         twin R x-3.4 Wc-2.2 | R 76/77 Wc 76.2/74.0 B 75.7/77.0 H 43.5/160.0 
+d2_rio_m08           Flxible New Look bus   own  F Wc-2.6 | R 102/102 Wc 101.6/99.0 B 44.4/45.0 H 39.2/330.0 
+d2_rio_m08           Flxible New Look bus   own  R Wc-2.6 | R 102/102 Wc 101.6/99.0 B 44.4/45.0 H 39.2/330.0 
+d2_rio_m08           Flxible New Look bus   twin F x+2.8 Wc-2.8 | R 113/113 Wc 112.8/110.0 B 49.3/50.0 H 43.5/366.0 
+d2_rio_m08           Flxible New Look bus   twin R x-2.4 Wc-2.8 | R 113/113 Wc 112.8/110.0 B 49.3/50.0 H 43.5/366.0 
+d2_rio_m09           1956 Dodge C-Series    own  F Wc-3.3 | R 67/67 Wc 67.3/64.0 B 52.4/53.0 H 39.2/175.0 
+d2_rio_m09           1956 Dodge C-Series    own  R Wc-3.3 | R 67/67 Wc 67.3/64.0 B 52.4/53.0 H 39.2/175.0 
+d2_rio_m09           1956 Dodge C-Series    twin F x+3.0 Wc-3.7 | R 75/74 Wc 74.7/71.0 B 58.1/59.0 H 43.5/194.0 
+d2_rio_m09           1956 Dodge C-Series    twin R x+3.0 Wc-3.7 | R 75/74 Wc 74.7/71.0 B 58.1/59.0 H 43.5/194.0 
+d2_rio_m10           1956 GMC Pumper fire t own  F Wc-2.8 | R 86/86 Wc 85.8/83.0 B 60.3/61.0 H 39.2/289.0 
+d2_rio_m10           1956 GMC Pumper fire t own  R Wc-2.8 | R 86/86 Wc 85.8/83.0 B 60.3/61.0 H 39.2/289.0 
+d2_rio_m10           1956 GMC Pumper fire t twin F x-3.1 Wc-3.2 | R 95/95 Wc 95.2/92.0 B 66.9/68.0 H 43.5/321.0 
+d2_rio_m10           1956 GMC Pumper fire t twin R x+3.1 Wc-3.2 | R 95/95 Wc 95.2/92.0 B 66.9/68.0 H 43.5/321.0 
+d2_rio_m11           Cadillac Brougham stre own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 43.1/44.0 H 39.2/137.0 
+d2_rio_m11           Cadillac Brougham stre own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 43.1/44.0 H 39.2/137.0 
+d2_rio_m11           Cadillac Brougham stre twin F x+3.1 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 47.9/49.0 H 43.5/152.0 
+d2_rio_m11           Cadillac Brougham stre twin R x-3.5 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 47.9/49.0 H 43.5/152.0 
+d2_rio_m12           1967 International Har own  F Wc-2.7 | R 94/94 Wc 93.7/91.0 B 62.9/63.0 H 39.2/307.0 
+d2_rio_m12           1967 International Har own  R Wc-2.7 | R 94/94 Wc 93.7/91.0 B 62.9/63.0 H 39.2/307.0 
+d2_rio_m12           1967 International Har twin F x-2.8 Wc-3.0 | R 104/104 Wc 104.0/101.0 B 69.8/70.0 H 43.5/341.0 
+d2_rio_m12           1967 International Har twin R x-3.5 Wc-3.0 | R 104/104 Wc 104.0/101.0 B 69.8/70.0 H 43.5/341.0 
+d2_vegas_m00         Las Vegas Police Car ( own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 44.4/45.0 H 39.2/135.0 
+d2_vegas_m00         Las Vegas Police Car ( own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 44.4/45.0 H 39.2/135.0 
+d2_vegas_m00         Las Vegas Police Car ( twin F x+2.8 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 49.3/50.0 H 43.5/150.0 
+d2_vegas_m00         Las Vegas Police Car ( twin R x-3.1 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 49.3/50.0 H 43.5/150.0 
+d2_vegas_m01         1971 Dodge Challenger  own  F Wc-2.8 | R 57/57 Wc 56.8/54.0 B 37.8/38.0 H 39.2/115.0 
+d2_vegas_m01         1971 Dodge Challenger  own  R Wc-2.8 | R 57/57 Wc 56.8/54.0 B 37.8/38.0 H 39.2/115.0 
+d2_vegas_m01         1971 Dodge Challenger  twin F x-3.4 Wc-3.0 | R 63/63 Wc 63.0/60.0 B 42.0/43.0 H 43.5/128.0 
+d2_vegas_m01         1971 Dodge Challenger  twin R x-3.4 Wc-3.0 | R 63/63 Wc 63.0/60.0 B 42.0/43.0 H 43.5/128.0 
+d2_vegas_m02         1973 Mercury Cougar    own  F Wc-3.3 | R 67/67 Wc 67.3/64.0 B 51.0/51.0 H 39.2/127.0 
+d2_vegas_m02         1973 Mercury Cougar    own  R Wc-3.3 | R 67/67 Wc 67.3/64.0 B 51.0/51.0 H 39.2/127.0 
+d2_vegas_m02         1973 Mercury Cougar    twin F x+3.4 Wc-3.7 | R 75/74 Wc 74.7/71.0 B 56.6/57.0 H 43.5/141.0 
+d2_vegas_m02         1973 Mercury Cougar    twin R x+3.4 Wc-3.7 | R 75/74 Wc 74.7/71.0 B 56.6/57.0 H 43.5/141.0 
+d2_vegas_m03         1972 Lincoln Continent own  F Wc-2.7 | R 65/65 Wc 64.7/62.0 B 57.6/58.0 H 39.2/125.0 
+d2_vegas_m03         1972 Lincoln Continent own  R Wc-2.7 | R 65/65 Wc 64.7/62.0 B 57.6/58.0 H 39.2/125.0 
+d2_vegas_m03         1972 Lincoln Continent twin F x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 64.0/65.0 H 43.5/139.0 
+d2_vegas_m03         1972 Lincoln Continent twin R x-3.4 Wc-2.8 | R 72/72 Wc 71.8/69.0 B 64.0/65.0 H 43.5/139.0 
+d2_vegas_m04         1977 Chevrolet K-10    own  F Wc-2.9 | R 74/74 Wc 73.9/71.0 B 98.6/99.0 H 39.2/154.0 
+d2_vegas_m04         1977 Chevrolet K-10    own  R Wc-2.9 | R 74/74 Wc 73.9/71.0 B 98.6/99.0 H 39.2/154.0 
+d2_vegas_m04         1977 Chevrolet K-10    twin F x-3.4 Wc-3.0 | R 82/82 Wc 82.1/79.0 B 109.4/110.0 H 43.5/171.0 
+d2_vegas_m04         1977 Chevrolet K-10    twin R x-3.4 Wc-3.0 | R 82/82 Wc 82.1/79.0 B 109.4/110.0 H 43.5/171.0 
+d2_vegas_m08         1986 Lincoln Town Car  own  F Wc-2.9 | R 74/74 Wc 73.9/71.0 B 53.7/54.0 H 39.2/145.0 
+d2_vegas_m08         1986 Lincoln Town Car  own  R Wc-2.9 | R 74/74 Wc 73.9/71.0 B 53.7/54.0 H 39.2/145.0 
+d2_vegas_m08         1986 Lincoln Town Car  twin F x-2.6 Wc-3.0 | R 82/82 Wc 82.1/79.0 B 59.6/60.0 H 43.5/161.0 
+d2_vegas_m08         1986 Lincoln Town Car  twin R x-3.1 Wc-3.0 | R 82/82 Wc 82.1/79.0 B 59.6/60.0 H 43.5/161.0 
+d2_vegas_m09         1987 Ford F-350 ambula own  F Wc-3.0 | R 70/70 Wc 70.0/67.0 B 64.2/65.0 H 39.2/229.0 
+d2_vegas_m09         1987 Ford F-350 ambula own  R Wc-3.0 | R 70/70 Wc 70.0/67.0 B 64.2/65.0 H 39.2/229.0 
+d2_vegas_m09         1987 Ford F-350 ambula twin F x-3.0 Wc-2.7 | R 78/78 Wc 77.7/75.0 B 71.3/72.0 H 43.5/254.0 
+d2_vegas_m09         1987 Ford F-350 ambula twin R x+2.9 Wc-2.7 | R 78/78 Wc 77.7/75.0 B 71.3/72.0 H 43.5/254.0 
+d2_vegas_m10         1999 International 400 own  F Wc-3.4 | R 88/88 Wc 88.4/85.0 B 45.8/46.0 H 39.2/309.0 
+d2_vegas_m10         1999 International 400 own  R Wc-3.4 | R 88/88 Wc 88.4/85.0 B 45.8/46.0 H 39.2/309.0 
+d2_vegas_m10         1999 International 400 twin F x+3.1 Wc-3.2 | R 98/98 Wc 98.2/95.0 B 50.8/51.0 H 43.5/343.0 
+d2_vegas_m10         1999 International 400 twin R x-2.8 Wc-3.2 | R 98/98 Wc 98.2/95.0 B 50.8/51.0 H 43.5/343.0 
+d2_vegas_m11         1973 Chevrolet K5 Blaz own  F Wc-3.4 | R 88/88 Wc 88.4/85.0 B 59.0/59.0 H 39.2/228.0 
+d2_vegas_m11         1973 Chevrolet K5 Blaz own  R Wc-3.4 | R 88/88 Wc 88.4/85.0 B 59.0/59.0 H 39.2/228.0 
+d2_vegas_m11         1973 Chevrolet K5 Blaz twin F x+3.2 Wc-3.2 | R 98/98 Wc 98.2/95.0 B 65.4/65.0 H 43.5/253.0 
+d2_vegas_m11         1973 Chevrolet K5 Blaz twin R x-3.1 Wc-3.2 | R 98/98 Wc 98.2/95.0 B 65.4/65.0 H 43.5/253.0 
+d2_vegas_m12         1957 Ford Ranchero     own  F Wc-2.8 | R 57/57 Wc 56.8/54.0 B 36.5/37.0 H 39.2/134.0 
+d2_vegas_m12         1957 Ford Ranchero     own  R Wc-2.8 | R 57/57 Wc 56.8/54.0 B 36.5/37.0 H 39.2/134.0 
+d2_vegas_m12         1957 Ford Ranchero     twin F x-3.4 Wc-3.0 | R 63/63 Wc 63.0/60.0 B 40.5/41.0 H 43.5/149.0 
+d2_vegas_m12         1957 Ford Ranchero     twin R x-3.4 Wc-3.0 | R 63/63 Wc 63.0/60.0 B 40.5/41.0 H 43.5/149.0 
+d1demo_miami_buick   1970 Buick Skylark (19 twin F x+2.6 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 147.8/148.0 demo: original = pack data under retail-D1 rules (demo engine not checked); 
+d1demo_miami_buick   1970 Buick Skylark (19 twin R x+2.6 | R 66/66 Wc 63.1/63.0 B 37.8/38.0 H 147.8/148.0 demo: original = pack data under retail-D1 rules (demo engine not checked); 
+--check: 226 mismatching rows (4 known/intentional: ['d1_interview_m07'])

@@ -287,10 +287,51 @@ def port_busy(port):
         return False
 
 
-def launch(name, port, timeout=90):
+def park_window(p):
+    """Infrastructure #47: keep the visible windows of test game p off-screen (left of the whole virtual desktop) and at
+    the bottom of the z-order, never activated; runs until p exits (fast for the first minute: the runtime may recreate
+    its window, e.g. the Vulkan -> OpenGL fallback)."""
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    u.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND] + [ctypes.c_int] * 4 + [wintypes.UINT]
+    u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    u.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+    u.IsWindowVisible.argtypes = [wintypes.HWND]
+    u.GetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int]
+    u.GetWindowLongPtrW.restype = ctypes.c_ssize_t
+    u.SetWindowLongPtrW.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_ssize_t]
+    swp = 0x0001 | 0x0010 | 0x0200            # SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER
+    found = []
+
+    def each(h, _):
+        pid = wintypes.DWORD()
+        u.GetWindowThreadProcessId(h, ctypes.byref(pid))
+        if pid.value == p.pid and u.IsWindowVisible(h):
+            found.append(h)
+        return True
+    cb = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)(each)
+    t0 = time.time()
+    while p.poll() is None:
+        vx, vy = u.GetSystemMetrics(76), u.GetSystemMetrics(77)      # SM_XVIRTUALSCREEN / SM_YVIRTUALSCREEN
+        found.clear()
+        u.EnumWindows(cb, 0)
+        for h in found:
+            ex = u.GetWindowLongPtrW(h, -20)                              # GWL_EXSTYLE
+            if not ex & 0x08000000:                                       # WS_EX_NOACTIVATE: Windows' focus fallback
+                u.SetWindowLongPtrW(h, -20, ex | 0x08000000)              # (active window closed) skips it too
+            r = wintypes.RECT()
+            u.GetWindowRect(h, ctypes.byref(r))
+            if r.right > vx - 50:                                     # (partly) on a screen: park it again
+                u.SetWindowPos(h, wintypes.HWND(1), vx - (r.right - r.left) - 100, vy, 0, 0, swp)   # HWND_BOTTOM
+        time.sleep(0.02 if time.time() - t0 < 60 else 0.5)
+
+
+def launch(name, port, timeout=None):
     """Start the copy's game and wait until ITS debug server answers. Never leaves an orphan:
     on any failure (port already taken, no answer, game exited) the child is killed before
     raising (13.10.: a lost Popen handle kept a game on the port for every later run)."""
+    timeout = timeout or float(os.environ.get("DT_LAUNCH_TIMEOUT", "90"))   # U2-D: a loaded machine starves BELOW_NORMAL copies
     if port_busy(port):
         raise RuntimeError("debug port %d is already in use (another game?); not launching" % port)
     d = TEST / name
@@ -301,13 +342,44 @@ def launch(name, port, timeout=90):
     # from the user's game; DT_NORMAL_PRIORITY=1 for measurement runs that need full priority
     flags = 0 if os.environ.get("DT_NORMAL_PRIORITY") == "1" else getattr(subprocess, "BELOW_NORMAL_PRIORITY_CLASS", 0)
     # DT_WINDOWED=1 (C103 profiling): a normal window (paced, GL renderer, audio) instead of --headless
-    args = [str(d / "Driver_Recompiled.exe")] + ([] if os.environ.get("DT_WINDOWED") == "1" else ["--headless"])
+    # DT_HIDDENVK=1 (C334, #106, Strategy 11.11.): a real GL / Vulkan context in a window that is never shown (runtime
+    # PSX_HIDDEN_WINDOW=1: SDL hidden + utility window, never maximized / raised; STARTUPINFO SW_HIDE; no taskbar button,
+    # no Alt-Tab entry; proof in NOTES '#106 C334'). For renderer tests that headless (software only) cannot do.
+    hidvk = os.environ.get("DT_HIDDENVK") == "1" and os.environ.get("DT_WINDOWED") != "1"
+    args = [str(d / "Driver_Recompiled.exe")] + ([] if os.environ.get("DT_WINDOWED") == "1" or hidvk else ["--headless"])
+    if os.environ.get("DT_RENDERER"):   # C198 S0: --renderer software|opengl|vulkan (the CLI wins over game.toml offer_vulkan)
+        args += ["--renderer", os.environ["DT_RENDERER"]]
+    # Infrastructure #47 (user 07.11.: test windows must not pop up in front of him): a windowed copy is shown without
+    # activation (SDL hint via env + STARTUPINFO) and parked off-screen at the bottom of the z-order; DT_FRONT=1 = the
+    # old behaviour (centred, activated). Renders / presents / present_shot the same (see NOTES Workflow).
+    bg = os.environ.get("DT_WINDOWED") == "1" and os.environ.get("DT_FRONT") != "1" and os.name == "nt"
+    # Infrastructure #70 (user 08.11.: background tests must not make sound): every test copy plays into SDL's 'dummy'
+    # audio driver (consumes the stream in real time, nothing reaches the speakers); the debug server's audio_wav /
+    # audio_stats taps sit before the host device, so WAV captures and spu events are unchanged. DT_SOUND=1 = audible.
+    env, si = dict(os.environ), None
+    if os.environ.get("DT_SOUND") != "1":
+        env.update(SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy")                 # SDL3 / SDL2 names
+    if hidvk:
+        env.update(PSX_HIDDEN_WINDOW="1", SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0", SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN="1")
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 0                                                   # SW_HIDE
+    if bg:
+        env.update(SDL_WINDOW_ACTIVATE_WHEN_SHOWN="0", SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN="1")  # SDL3 / SDL2
+        si = subprocess.STARTUPINFO()
+        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        si.wShowWindow = 4                                                   # SW_SHOWNOACTIVATE
     p = subprocess.Popen(args + ["--no-launcher",
                           "--memcard-dir", str(d / "cards"), "--debug-port", str(port)],
-                         cwd=d, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
-    dbg = Dbg(port=port)
+                         cwd=d, stdout=log, stderr=subprocess.STDOUT, creationflags=flags, env=env, startupinfo=si)
+    if bg:
+        import threading
+        threading.Thread(target=park_window, args=(p,), daemon=True).start()
     t0 = time.time()
     try:
+        # U2-D 10.11.: the first ping wait was outside the try (a 30 s timeout left an orphan game) and ignored `timeout`
+        # (a loaded machine needs > 30 s at BELOW_NORMAL priority)
+        dbg = Dbg(port=port, timeout=timeout)
         while True:
             time.sleep(1.0)
             if p.poll() is not None:

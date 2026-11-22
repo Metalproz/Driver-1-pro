@@ -525,6 +525,17 @@ if __name__ == "__main__" and os.environ.get("CHI_POLISH_LA_DAY_MODE", "v15") ==
             inputs.path = _src
             os.remove(tmp)
         print("wrote", sys.argv[1])
+        if os.environ.get("CHI_C501_LADAY") == "1":     # C501 (Design): default-OFF overlay, design/la_day_c501.py
+            import la_day_c501 as _C
+            _src = inputs.path
+            _out = sys.argv[1]
+            ents = _C.entries(_out)
+            inputs.path = lambda n: _out if n == "d1_LA.lev" else _src(n)
+            try:
+                write_entries(ents, _out)
+            finally:
+                inputs.path = _src
+            print("c501: %d entries" % len(ents))
     sys.exit(0)
 
 if __name__ == "__main__" and os.environ.get("CHI_POLISH_LA_DAY_MODE", "v15") == "v12":

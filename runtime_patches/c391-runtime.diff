@@ -1,0 +1,31 @@
+--- devtest/infra148/rt_orig/cdrom.c
++++ psxrecomp/runtime/src/cdrom.c
+@@ -575,7 +575,16 @@
+ /* The lock holds only while its lease runs (the plugin renews it at every game step / known game wait); away from
+  * the game (loading, menus, a busy spool wait) it lapses by itself and the drive runs at the configured speed. */
+ static int lock_active(void) { return s_lock_on && psx_cycle_count < s_lock_lease; }
++/* C391 (driver.personal #148, 15.11.): a host-side DATA hold while the plugin's prefetch warms the package files on a
++ * background thread (cold first opens on a OneDrive folder took 4-31 s on the emulation thread). While held the drive
++ * stands still for data reads exactly as between C211 lock windows (XA / CD-DA never held): the guest waits for its
++ * sectors at the loading screen as on a slow drive, vblanks keep running. Set only by the plugin (CHI_C391_PREFETCH,
++ * default off); 0 = the old path. Host-only (M8: a PS1 reads its CD, no host files to warm). */
++static volatile int s_c391_hold;
++void cdrom_c391_hold_set(int on) { s_c391_hold = on ? 1 : 0; }
++int  cdrom_c391_hold(void) { return s_c391_hold; }
+ static int lock_frozen(void) {
++    if (s_c391_hold && !xa_stream_active && !(mode_reg & 0x68u)) return 1;
+     return lock_active() && s_lock_credit == 0 && !xa_stream_active && !(mode_reg & 0x68u);
+ }
+ void cdrom_lock_set(int on) { s_lock_on = on ? 1 : 0; if (!on) s_lock_credit = 0; }
+--- devtest/infra148/rt_orig/cdrom.h
++++ psxrecomp/runtime/include/cdrom.h
+@@ -64,6 +64,9 @@
+ int  cdrom_lock_quiet(void);
+ int  cdrom_lock_reading(void);
+ uint64_t cdrom_lock_sectors(void);
++/* C391 (driver.personal #148): host-side data hold while the plugin warms its files (see cdrom.c; 0 = off). */
++void cdrom_c391_hold_set(int on);
++int  cdrom_c391_hold(void);
+ /* C260: dense accelerated data reads (0 = defaults): lock window cadence, data-ready INT presentation latency. */
+ #define CDROM_HAS_C260 1
+ void cdrom_lock_set_rate(int per_vblank);

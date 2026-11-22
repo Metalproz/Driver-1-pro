@@ -1,0 +1,1909 @@
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/include/gpu_render.h psxrecomp/runtime/include/gpu_render.h
+--- base_runtime/include/gpu_render.h	2026-09-04 14:48:33.000000000 +0200
++++ psxrecomp/runtime/include/gpu_render.h	2026-11-06 03:37:00.633154900 +0100
+@@ -26,6 +26,20 @@
+ void      gr_set_backend(GrBackend backend);  /* call before gr_init() */
+ GrBackend gr_backend(void);                   /* effective backend after init */
+ 
++/* driver_personal C205 item 1 (Infrastructure #27): GPU worker thread (gpu_render.c), on with the software or Vulkan
++ * (Beetle) backend (PSX_C205_GPU_WORKER=0: off): state-changing backend calls are queued to one worker thread; GR_FENCE(reason)
++ * waits until the worker executed everything queued before it. Call GR_FENCE before ANY main-thread access to renderer
++ * state outside the gr_* read functions (they fence themselves): the gpu.c VRAM array, the Beetle library. */
++extern int g_gr_worker_on;
++extern int g_gr_fence_needed;
++void gr_fence_slow(int reason);
++#define GR_FENCE(reason) do { if (g_gr_fence_needed) gr_fence_slow(reason); } while (0)
++void gr_worker_start(void);                   /* after the renderer is up (main.cpp) */
++void gr_worker_stop(const char *why);         /* drain + join (backend change, netplay, shutdown) */
++void gr_worker_vblank(void);                  /* per vblank: netplay check */
++int  gr_worker_set(int on);                   /* debug command c205_worker (parity runner) */
++void gr_call(void (*fn)(void));               /* run fn on the backend's thread, in stream order */
++
+ /* Lifecycle / global state */
+ void gr_init(uint16_t *vram);
+ void gr_set_scale(int scale);
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/include/host_c201.h psxrecomp/runtime/include/host_c201.h
+--- base_runtime/include/host_c201.h	2026-11-06 00:34:15.020963800 +0100
++++ psxrecomp/runtime/include/host_c201.h	2026-11-06 01:45:14.371147700 +0100
+@@ -62,6 +62,11 @@
+ #define C205_RECORD() do { g_c205_queued++; g_c205_records++; } while (0)
+ #define C205_SYNC(r, bytes) c205_sync_slow((r), (bytes))
+ int  host_prof_json(char *out, int cap, int reset);
++/* C205 (Infrastructure #27): helper thread placement (see host_c201.c); kind 0 = GPU worker (P-core, EcoQoS off),
++ * kind 1 = low-priority background worker (E-core where present, EcoQoS on). Call from the thread itself. */
++void host_c205_thread_setup(int kind, const char *name, char *out, int cap);
++/* C205: GPU worker statistics for host_prof (gpu_render.c); 0 when the worker is off. */
++int  gr_worker_json(char *out, int cap, unsigned vblanks, int reset);
+ 
+ #ifdef __cplusplus
+ }
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/debug_server.c psxrecomp/runtime/src/debug_server.c
+--- base_runtime/src/debug_server.c	2026-11-06 00:44:53.868503600 +0100
++++ psxrecomp/runtime/src/debug_server.c	2026-11-06 03:36:19.523157600 +0100
+@@ -99,7 +99,18 @@
+ extern void     psx_write_byte(uint32_t addr, uint8_t val);
+ 
+ /* ---- Server state ---- */
+-int g_psx_dev_tools = 0;   /* C110: developer tools (debug server + recorders) on */
++int g_psx_dev_tools = 0;   /* C110; C205 item 6: = g_psx_dev_on && a block observer armed (cpu_state.h inline) */
++/* C205 item 6 (driver_personal, Infrastructure #27): the per-block-leader observer (debug_server_cyc_observe: cyc_watch,
++ * pc_probe, lockstep, the ND env hacks) only does anything once one of them is armed, but cost ~3.5 % of the emulation
++ * thread with developer tools on (call + checks per block, ls_at_leader). It now runs only after the first arm (sticky:
++ * cyc_watch / pc_probe / lockstep window / ND env at start); PSX_C205_BLOCK_GATE=0 = always (old). */
++int g_psx_block_obs = 0;
++/* The real developer-tools switch is g_psx_dev_on; g_psx_dev_tools (read inline by every compiled block leader through
++ * cpu_state.h, which is part of the codegen hash: changing that header would invalidate every savestate) now means
++ * "developer tools on AND a block observer armed", kept in step by psx_dev_flags_update(). */
++int g_psx_dev_on = 0;
++void psx_dev_flags_update(void) { g_psx_dev_tools = (g_psx_dev_on && g_psx_block_obs) ? 1 : 0; }
++static void psx_block_obs_arm(void) { g_psx_block_obs = 1; psx_dev_flags_update(); }
+ static sock_t s_listen  = SOCK_INVALID;
+ static sock_t s_client  = SOCK_INVALID;
+ static int    s_port    = DEFAULT_DEBUG_PORT;
+@@ -442,6 +453,166 @@
+ static uint64_t s_wtrace_all_seq  = 0;
+ static uint32_t s_wtrace_all_head = 0;
+ 
++/* driver_personal C205 item 6 (Infrastructure #27): optional background worker for the always-on store recorder
++ * (debug_server_trace_write_check: the store fingerprint + the catch-all wtrace_all ring, 4M entries = 128 MB). With
++ * PSX_C205_TRACE_WORKER=1 the store hook only appends {addr, value, pc, ra, frame, width} to a small single-producer
++ * ring; the worker (E-cores at full clock, normal priority; host_c205_thread_setup kind 2) computes the fingerprint and
++ * writes the big ring in the same order (the per-vblank fingerprint snapshot is a ring event). Every debug command and
++ * the freeze dump first wait until the worker caught up (tr_fence), so readers see exactly what they saw before.
++ * Opt-in: on the desktop (deterministic New York Nightmare bench, ~95k stores per vblank) it saved nothing - the
++ * per-store cost is the hook call + its checks, which the hand-off costs as well; with EcoQoS on (efficiency mode) the
++ * ring even filled and cost 3x. Kept for slower-memory hosts (laptop) to try. Host-only (M8 list). */
++typedef struct { uint32_t addr, val, pc, ra, frame; uint8_t w, kind, pad[2]; } TrEv;   /* kind 0 store, 1 fp snapshot */
++typedef struct { uint32_t frame; uint64_t mmio_hash, mmio_count, cyc; } TrSnap;
++#define TR_SNAP_N 64u
++static TrSnap s_tr_snap[TR_SNAP_N];
++static uint32_t s_tr_snap_n;
++#define TR_CAP (1u << 16)                     /* 64K events (1.5 MB, L2-resident): ~10 ms of Nightmare stores */
++static TrEv *s_tr_ring;
++static int s_tr_on;                           /* worker running (main thread decides) */
++static uint32_t s_tr_head_local, s_tr_tail_seen;
++static volatile LONG s_tr_head, s_tr_tail;    /* published by main / by the worker */
++static void *s_tr_evt;                        /* auto-reset event: wake the worker early */
++static char s_tr_place[96];
++static uint64_t s_tr_full_waits, s_tr_fence_waits;
++static void wtrace_all_record_ev(const TrEv *v)
++{
++    WriteTraceAllEntry *e = &s_wtrace_all[s_wtrace_all_head];
++    e->seq     = s_wtrace_all_seq++;
++    e->addr    = v->addr;
++    e->new_val = v->val;
++    e->pc      = v->pc;
++    e->ra      = v->ra;
++    e->frame   = v->frame;
++    e->w       = v->w;
++    s_wtrace_all_head = (s_wtrace_all_head + 1) % WRITE_TRACE_ALL_CAP;
++}
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#include "host_c201.h"
++static DWORD WINAPI tr_main(LPVOID arg)
++{
++    (void)arg;
++    {   /* PSX_C205_TRACE_PLACE: e = E-cores, EcoQoS on (efficiency mode); E (default) = E-cores at full clock;
++         * p = P-cores (as the GPU worker) */
++        const char *pl = getenv("PSX_C205_TRACE_PLACE");
++        int kind = (pl && pl[0] == 'p') ? 0 : (pl && pl[0] == 'e') ? 1 : 2;
++        host_c205_thread_setup(kind, "psx-trace-worker", s_tr_place, (int)sizeof s_tr_place);
++    }
++    uint32_t tail = (uint32_t)s_tr_tail;
++    for (;;) {
++        uint32_t head = (uint32_t)InterlockedCompareExchange(&s_tr_head, 0, 0);   /* acquire */
++        if (head == tail) { WaitForSingleObject((HANDLE)s_tr_evt, 1); continue; }
++        while (tail != head) {
++            const TrEv *v = &s_tr_ring[tail & (TR_CAP - 1u)];
++            if (v->kind == 0) {
++                fp_record_write(v->addr, v->val, v->pc);
++                wtrace_all_record_ev(v);
++            } else {                                                    /* the per-vblank fingerprint, in order */
++                const TrSnap *sn = &s_tr_snap[v->val % TR_SNAP_N];
++                FpEntry *e = &s_fp_ring[s_fp_head];
++                e->frame = sn->frame; e->wr_hash = g_fp_wr_hash; e->pc_hash = g_fp_pc_hash; e->wcount = g_fp_write_count;
++                e->mmio_hash = sn->mmio_hash; e->mmio_count = sn->mmio_count;
++                e->sp_hash = g_fp_sp_hash; e->sp_count = g_fp_sp_count; e->cyc = sn->cyc;
++                s_fp_head = (s_fp_head + 1) % FP_RING_CAP;
++                s_fp_total++;
++            }
++            tail++;
++            if ((tail & 255u) == 0u) InterlockedExchange(&s_tr_tail, (LONG)tail);
++        }
++        InterlockedExchange(&s_tr_tail, (LONG)tail);                               /* release */
++    }
++    return 0;
++}
++static void tr_start(void)
++{
++    const char *e = getenv("PSX_C205_TRACE_WORKER");   /* opt-in: measured no gain on the desktop (NOTES C205b) */
++    if (s_tr_on || !(e && e[0] == '1') || !s_wtrace_all) return;
++    if (!s_tr_ring) s_tr_ring = (TrEv *)calloc(TR_CAP, sizeof(TrEv));
++    s_tr_evt = CreateEventA(NULL, FALSE, FALSE, NULL);
++    if (!s_tr_ring || !s_tr_evt) return;
++    s_tr_head_local = s_tr_tail_seen = 0; s_tr_head = s_tr_tail = 0;
++    HANDLE h = CreateThread(NULL, 0, tr_main, NULL, 0, NULL);
++    if (!h) return;
++    CloseHandle(h);
++    s_tr_on = 1;
++    for (int i = 0; i < 200 && !s_tr_place[0]; i++) Sleep(1);
++    fprintf(stdout, "psxrecomp: C205 trace worker: on (store recorder; %s)\n", s_tr_place[0] ? s_tr_place : "?");
++}
++/* Main thread: wait until the worker wrote everything appended so far. */
++static void tr_fence(void)
++{
++    if (!s_tr_on || (uint32_t)InterlockedCompareExchange(&s_tr_tail, 0, 0) == s_tr_head_local) return;
++    s_tr_fence_waits++;
++    SetEvent((HANDLE)s_tr_evt);
++    unsigned spins = 0;
++    while ((uint32_t)InterlockedCompareExchange(&s_tr_tail, 0, 0) != s_tr_head_local) {
++        if (++spins < 256u) YieldProcessor(); else if (!SwitchToThread()) Sleep(0);
++    }
++}
++static inline void tr_push(uint32_t addr, uint32_t val, uint32_t pc, uint32_t ra, uint32_t frame, uint8_t w)
++{
++    if (s_tr_head_local - s_tr_tail_seen >= TR_CAP) {
++        s_tr_tail_seen = (uint32_t)InterlockedCompareExchange(&s_tr_tail, 0, 0);
++        if (s_tr_head_local - s_tr_tail_seen >= TR_CAP) {
++            s_tr_full_waits++;
++            SetEvent((HANDLE)s_tr_evt);
++            unsigned spins = 0;
++            while (s_tr_head_local - (s_tr_tail_seen = (uint32_t)InterlockedCompareExchange(&s_tr_tail, 0, 0)) >= TR_CAP) {
++                if (++spins < 256u) YieldProcessor(); else if (!SwitchToThread()) Sleep(0);
++            }
++        }
++    }
++    TrEv *v = &s_tr_ring[s_tr_head_local & (TR_CAP - 1u)];
++    v->addr = addr; v->val = val; v->pc = pc; v->ra = ra; v->frame = frame; v->w = w; v->kind = 0;
++    s_tr_head_local++;
++    if ((s_tr_head_local & 63u) == 0u) InterlockedExchange(&s_tr_head, (LONG)s_tr_head_local);
++}
++static void tr_publish(void) { if (s_tr_on) InterlockedExchange(&s_tr_head, (LONG)s_tr_head_local); }
++/* the vblank fingerprint as a ring event (the worker owns the store hashes); returns 0 when the worker is off */
++static int tr_push_snapshot(uint32_t frame, uint64_t mmio_hash, uint64_t mmio_count, uint64_t cyc)
++{
++    if (!s_tr_on) return 0;
++    uint32_t k = s_tr_snap_n++;
++    TrSnap *sn = &s_tr_snap[k % TR_SNAP_N];
++    sn->frame = frame; sn->mmio_hash = mmio_hash; sn->mmio_count = mmio_count; sn->cyc = cyc;
++    tr_push(0, k, 0, 0, frame, 0);
++    s_tr_ring[(s_tr_head_local - 1u) & (TR_CAP - 1u)].kind = 1;
++    tr_publish();
++    return 1;
++}
++static uint64_t s_tr_events0;
++int debug_server_trace_worker_json(char *out, int cap, unsigned vb, int reset)   /* host_prof "trace_worker" */
++{
++    if (reset) { s_tr_full_waits = s_tr_fence_waits = 0; s_tr_events0 = s_tr_head_local; return 0; }
++    if (!s_tr_on || cap <= 0) return 0;
++    double v = vb ? (double)vb : 1.0;
++    int n = snprintf(out, cap, "\"trace_worker\":{\"place\":\"%s\",\"events_vb\":%.0f,\"full_waits\":%llu,\"fence_waits\":%llu}",
++                     s_tr_place, (double)(uint32_t)(s_tr_head_local - (uint32_t)s_tr_events0) / v,
++                     (unsigned long long)s_tr_full_waits, (unsigned long long)s_tr_fence_waits);
++    return n < cap ? n : cap - 1;
++}
++static void tr_fence_published(void)
++{
++    if (!s_tr_on) return;
++    uint32_t want = (uint32_t)InterlockedCompareExchange(&s_tr_head, 0, 0);
++    SetEvent((HANDLE)s_tr_evt);
++    for (int i = 0; i < 2000 && (uint32_t)InterlockedCompareExchange(&s_tr_tail, 0, 0) != want; i++) Sleep(1);
++}
++#else
++static int tr_push_snapshot(uint32_t f, uint64_t a, uint64_t b, uint64_t c) { (void)f; (void)a; (void)b; (void)c; return 0; }
++int debug_server_trace_worker_json(char *out, int cap, unsigned vb, int reset) { (void)out; (void)cap; (void)vb; (void)reset; return 0; }
++static void tr_fence_published(void) {}
++static void tr_start(void) {}
++static void tr_fence(void) {}
++static void tr_publish(void) {}
++static inline void tr_push(uint32_t a, uint32_t v, uint32_t p, uint32_t r, uint32_t f, uint8_t w)
++{ (void)a; (void)v; (void)p; (void)r; (void)f; (void)w; }
++#endif
++
+ /* ---- wtrace_transition ring (ALWAYS-ON; selected ranges; value changes only)
+  * The catch-all write ring intentionally records every write, but hot paths can
+  * roll it before a boot-to-menu transition is diagnosed. This ring keeps a
+@@ -2674,7 +2845,7 @@
+  * entries, which is required for a clean, KNOWN-instruction-sequence ruler.
+  * Disarmed cost = one volatile load + return (see cyc_watch_observe). */
+ void debug_server_cyc_observe(uint32_t block_leader_phys) {
+-    if (!g_psx_dev_tools) return;
++    if (!g_psx_dev_on || !g_psx_block_obs) return;   /* C205 item 6 */
+ #ifdef PSX_NO_DEBUG_TOOLS
+     (void)block_leader_phys;
+     return;
+@@ -8135,6 +8306,48 @@
+  * this reports the safe-boundary completion generation after savestate_poll
+  * has actually applied or rejected the request. */
+ /* driver_personal (Infrastructure #6, C166): the rewind panel from the test runner: {"cmd":"rewind","op":"open"|"move"|"accept"|"cancel","delta":N} (the same calls as F8 / Select+R3, the panel arrows and accept). */
++/* driver_personal C205 (Infrastructure #27): per-vblank state digests for the GPU worker parity runner.
++ * {"cmd":"c205_digest","n":N,"path":"file"}: from the next vblank on, N lines "frame cpu clk tim ram av spu cd" (netplay
++ * digest partitions; av = GPU registers + the whole VRAM, read after the worker fence) are appended to path. n=0 stops. */
++static FILE *s_c205_dig;
++static int s_c205_dig_left;
++static void c205_digest_vblank(void)
++{
++    extern CPUState *debug_cpu_ptr;
++    extern uint32_t netplay_av_digest(void);
++    extern uint32_t netplay_spu_digest(void);
++    extern uint32_t netplay_cdrom_digest(void);
++    extern void netplay_core_digest_parts(const CPUState *cpu, void *out);
++    if (!s_c205_dig || s_c205_dig_left <= 0 || !debug_cpu_ptr) return;
++    uint32_t parts[6] = { 0 };
++    netplay_core_digest_parts(debug_cpu_ptr, parts);
++    fprintf(s_c205_dig, "%llu %08x %08x %08x %08x %08x %08x %08x %08x\n", (unsigned long long)s_frame_count,
++            psx_read_word(0x80095250u), parts[0], parts[1], parts[2], parts[3], netplay_av_digest(), netplay_spu_digest(),
++            netplay_cdrom_digest());
++    if (--s_c205_dig_left == 0) { fclose(s_c205_dig); s_c205_dig = NULL; }
++}
++static void handle_c205_digest(int id, const char *json)
++{
++    char path[512];
++    int n = json_get_int(json, "n", 0);
++    if (s_c205_dig) { fclose(s_c205_dig); s_c205_dig = NULL; }
++    s_c205_dig_left = 0;
++    if (n > 0) {
++        if (!json_get_str(json, "path", path, sizeof(path))) { send_err(id, "missing path"); return; }
++        s_c205_dig = fopen(path, "w");
++        if (!s_c205_dig) { send_err(id, "cannot open path"); return; }
++        s_c205_dig_left = n;
++    }
++    send_fmt("{\"id\":%d,\"ok\":true,\"n\":%d,\"frame\":%llu}", id, n, (unsigned long long)s_frame_count);
++}
++
++static void handle_c205_worker(int id, const char *json)
++{
++    int on = json_get_int(json, "on", -1);
++    int st = on >= 0 ? gr_worker_set(on) : g_gr_worker_on;
++    send_fmt("{\"id\":%d,\"ok\":true,\"on\":%d}", id, st);
++}
++
+ static void handle_rewind(int id, const char *json)
+ {
+     extern int psx_rewind_toggle(void); extern int psx_rewind_accept(void); extern int psx_rewind_cancel(void);
+@@ -8583,6 +8796,33 @@
+ } DispRingEntry;
+ static PSX_BSS DispRingEntry s_disp_ring[DISP_RING_CAP];
+ static uint16_t     *s_disp_ring_px = NULL;   /* one block for all entries */
++/* C205 item 6 (Infrastructure #27): Vulkan (ours) fills entries asynchronously (vk_renderer_async_vram_*): the display
++ * rect of a pending entry, and delivery of finished readbacks into their entries. */
++static uint16_t s_ring_dx[DISP_RING_CAP], s_ring_dy[DISP_RING_CAP];
++static uint64_t s_ring_async_n, s_ring_async_late;
++static void disp_ring_async_drain(int wait)
++{
++    extern int vk_renderer_async_vram_poll(int wait, uint32_t *tag, uint16_t *out);
++    static uint16_t *tmp;
++    if (!s_disp_ring_px) return;
++    if (!tmp && !(tmp = (uint16_t *)malloc((size_t)1024 * 512 * sizeof(uint16_t)))) return;
++    uint32_t tag;
++    while (vk_renderer_async_vram_poll(wait, &tag, tmp)) {
++        DispRingEntry *e = &s_disp_ring[tag % DISP_RING_CAP];
++        if (e->frame != tag || e->valid) { s_ring_async_late++; continue; }   /* entry reused meanwhile */
++        memcpy(e->vram, tmp, (size_t)1024 * 512 * sizeof(uint16_t));
++        uint32_t w = e->w, h = e->h, dx = s_ring_dx[tag % DISP_RING_CAP], dy = s_ring_dy[tag % DISP_RING_CAP];
++        for (uint32_t y = 0; y < h; y++) {
++            uint16_t *row = e->px + (size_t)y * w;
++            uint32_t sy = dy + y, sx = dx;
++            uint32_t n = (sy < 512u && sx < 1024u) ? (sx + w <= 1024u ? w : 1024u - sx) : 0u;
++            if (n) memcpy(row, tmp + (size_t)sy * 1024u + sx, n * sizeof(uint16_t));
++            if (n < w) memset(row + n, 0, (w - n) * sizeof(uint16_t));
++        }
++        e->valid = 1;
++        s_ring_async_n++;
++    }
++}
+ 
+ static void disp_ring_capture(void)
+ {
+@@ -8618,6 +8858,19 @@
+     if (h > DISP_RING_MAX_H) h = DISP_RING_MAX_H;
+     e->w = (uint16_t)w; e->h = (uint16_t)h;
+     e->depth24 = (uint8_t)(di.depth24 ? 1 : 0);
++    {   /* C205 item 6: Vulkan (ours) = an asynchronous readback of this vblank's VRAM (no GPU wait); the entry turns
++         * valid when it arrives (a present or two later; ring readers drain first). PSX_C205_RING_ASYNC=0: old path. */
++        extern int vk_renderer_async_ring_on(void);
++        extern int vk_renderer_async_vram_kick(uint32_t tag);
++        if (!di.depth24 && vk_renderer_async_ring_on()) {
++            disp_ring_async_drain(0);
++            s_ring_dx[e->frame % DISP_RING_CAP] = (uint16_t)di.display_x;
++            s_ring_dy[e->frame % DISP_RING_CAP] = (uint16_t)di.display_y;
++            if (vk_renderer_async_vram_kick(e->frame)) return;
++            disp_ring_async_drain(1);                          /* every slot pending: take them, then kick */
++            if (vk_renderer_async_vram_kick(e->frame)) return;
++        }
++    }
+     /* GPU-side truth when the GL raster pipeline is live (scissored pack of
+      * just the display rect + one small readback); CPU VRAM otherwise (the
+      * software backend's authoritative surface). Runs on the present thread,
+@@ -8665,6 +8918,7 @@
+  * (1024x512 row-major). */
+ static void handle_display_ring_aux(int id, const char *json)
+ {
++    disp_ring_async_drain(1);   /* C205 item 6 */
+     int f = json_get_int(json, "frame", -1);
+     if (f < 0) { send_err(id, "missing frame"); return; }
+     char path[512];
+@@ -8686,6 +8940,7 @@
+ 
+ static void handle_display_ring_stats(int id, const char *json)
+ {
++    disp_ring_async_drain(1);   /* C205 item 6 */
+     (void)json;
+     uint32_t oldest = 0, newest = 0;
+     int n = 0;
+@@ -8703,6 +8958,7 @@
+ 
+ static void handle_display_ring_get(int id, const char *json)
+ {
++    disp_ring_async_drain(1);   /* C205 item 6 */
+     int f = json_get_int(json, "frame", -1);
+     if (f < 0) { send_err(id, "missing frame"); return; }
+     char path[512];
+@@ -9564,13 +9820,31 @@
+ void debug_server_trace_write_check(uint32_t phys, uint32_t old_val,
+                                     uint32_t new_val, uint8_t width)
+ {
+-    if (!g_psx_dev_tools) return;
++    if (!g_psx_dev_on) return;
+ #ifdef PSX_NO_DEBUG_TOOLS
+     (void)phys; (void)old_val; (void)new_val; (void)width;
+     return;
+ #endif
+     if (s_wguard_n) wguard_check(phys, old_val, new_val, width);
+     if (s_fmv_quiet) return;
++    if (s_tr_on) {   /* C205 item 6: fingerprint + catch-all ring on the worker; the armed recorders stay here */
++        tr_push(phys, new_val, g_debug_last_store_pc, debug_cpu_ptr ? debug_cpu_ptr->gpr[31] : 0u,
++                (uint32_t)s_frame_count, width);
++        if (phys < 0x0000E0ECu && is_card_critical_addr(phys)) card_trace_record(phys, old_val, new_val, width);
++        if (s_rec_frame >= 0 && phys < 0x200000u)
++            rec_event(REC_KIND_RAM_W, phys, new_val, g_debug_last_store_pc, debug_cpu_ptr ? debug_cpu_ptr->gpr[31] : 0);
++        else if (s_rec_frame >= 0 && phys >= 0x1F800000u && phys <= 0x1F8003FFu)
++            rec_event(REC_KIND_SP_W, phys, new_val, g_debug_last_store_pc, debug_cpu_ptr ? debug_cpu_ptr->gpr[31] : 0);
++        if (s_wtrace_trans_range_count) wtrace_transition_record(phys, old_val, new_val, width);
++        if (s_wtrace_boot_range_count) wtrace_boot_record(phys, old_val, new_val, width);
++        for (int i = 0; i < s_wtrace_range_count; i++) {
++            if (phys >= s_wtrace_ranges[i].lo && phys < s_wtrace_ranges[i].hi) {
++                wtrace_record(phys, old_val, new_val, width);
++                return;
++            }
++        }
++        return;
++    }
+     if (is_card_critical_addr(phys)) card_trace_record(phys, old_val, new_val, width);
+     fp_record_write(phys, new_val, g_debug_last_store_pc);
+     {
+@@ -9595,7 +9869,7 @@
+ /* MMIO write trace — called from memory.c mmio_write32/16/8. */
+ void debug_server_trace_mmio_write(uint32_t addr, uint32_t val, uint8_t width)
+ {
+-    if (!g_psx_dev_tools) return;
++    if (!g_psx_dev_on) return;
+ #ifdef PSX_NO_DEBUG_TOOLS
+     (void)addr; (void)val; (void)width;
+     return;
+@@ -9789,6 +10063,7 @@
+     s_cyc_watch_last_cycle  = 0xFFFFFFFFFFFFFFFFull;
+     memset(s_cyc_watch_ring, 0, sizeof(s_cyc_watch_ring));
+     s_cyc_watch_armed = 1;
++    psx_block_obs_arm();   /* C205 item 6 */
+ 
+     send_fmt("{\"id\":%d,\"ok\":true,\"anchor\":\"0x%08X\","
+              "\"anchor_phys\":\"0x%08X\",\"end\":\"0x%08X\",\"end_phys\":\"0x%08X\","
+@@ -9866,6 +10141,7 @@
+         return;
+     }
+     s_pc_probe_armed = 1;
++    psx_block_obs_arm();   /* C205 item 6 */
+     send_fmt("{\"id\":%d,\"ok\":true,\"armed\":1,\"n_pcs\":%d,\"sample_max\":%u,\"nd_intro\":%d}",
+              id, s_pc_probe_n, s_pc_probe_sample_max, nd);
+ }
+@@ -12947,6 +13223,7 @@
+ 
+ void debug_server_freeze_dump_wtrace_all_json(FILE *f, uint32_t max_count)
+ {
++    tr_fence_published();   /* C205 item 6 (any thread: only what the emulation thread already published) */
+     if (!f) return;
+     if (!s_wtrace_all) { fputs("[]", f); return; }
+ 
+@@ -13966,6 +14243,8 @@
+     { "input_route_status",handle_input_route_status },
+     { "savestate",         handle_savestate },
+     { "rewind",            handle_rewind },
++    { "c205_digest",       handle_c205_digest },
++    { "c205_worker",       handle_c205_worker },
+     { "savestate_status",  handle_savestate_status },
+     { "turbo",             handle_turbo },
+     { "turbo_state",       handle_turbo_state },
+@@ -14075,6 +14354,7 @@
+     }
+ 
+     int id = json_get_int(line, "id", 0);
++    tr_publish(); tr_fence();   /* C205 item 6: the catch-all store ring is complete before any command reads it */
+ 
+     for (const CmdEntry *e = s_commands; e->name; e++) {
+         if (strcmp(cmd, e->name) == 0) {
+@@ -14164,6 +14444,7 @@
+                 if (pcs && *pcs) pc_probe_parse_list(pcs);
+                 if (s_pc_probe_n > 0) {
+                     s_pc_probe_armed = 1;
++    psx_block_obs_arm();   /* C205 item 6 */
+                     fprintf(stdout, "psxrecomp: pc_probe armed (%d pcs)\n", s_pc_probe_n);
+                 }
+             }
+@@ -14254,6 +14535,14 @@
+     }
+     s_wtrace_all_seq  = 0;
+     s_wtrace_all_head = 0;
++    tr_start();   /* driver_personal C205 item 6: the catch-all store ring on a background worker */
++    {   /* C205 item 6: block observers needed from the start (ND env hacks / old behaviour) */
++        const char *g = getenv("PSX_C205_BLOCK_GATE");
++        if ((g && g[0] == '0') || getenv("PSX_ND_WOOD_CLEAR80") || getenv("PSX_ND_SIB_OT_LIFT") ||
++            getenv("PSX_ND_SIB_OT_BATCH") || getenv("PSX_ND_SIB_OT_AVSZ") || getenv("PSX_ND_INTRO_PROBE"))
++            g_psx_block_obs = 1;
++        psx_dev_flags_update();
++    }
+ 
+     if (!s_wtrace_trans) {
+         s_wtrace_trans = (WriteTraceTransEntry *)calloc(WRITE_TRACE_TRANS_CAP,
+@@ -14730,13 +15019,18 @@
+     /* Always-on display ring: raw display-area pixels for THIS frame number
+      * (pre-increment, matching what the `frame` command reports right now). */
+     { HPROF_BEGIN(c205_dr, HPROF_DISPRING); disp_ring_capture(); HPROF_END(c205_dr); }   /* driver_personal C205 item 0 */
++    c205_digest_vblank();   /* driver_personal C205 #27: parity runner digests (off unless armed) */
+ 
+     s_history_count = s_frame_count + 1;
+     s_frame_count++;
+     /* Layer-1 first-divergence: snapshot the cumulative write fingerprint for
+      * the frame that just completed. Tagged with the new frame number so two
+      * runs line up by frame index. */
+-    fp_snapshot((uint32_t)s_frame_count);
++    {   /* C205 item 6: with the trace worker the fingerprint is taken in the store stream's order */
++        extern uint64_t psx_get_cycle_count(void);
++        if (!tr_push_snapshot((uint32_t)s_frame_count, g_fp_mmio_hash, g_fp_mmio_count, psx_get_cycle_count()))
++            fp_snapshot((uint32_t)s_frame_count);
++    }
+ 
+     /* step / run_to_frame post-frame hooks: removed with the rest of
+      * pause/step machinery. s_step_count and s_run_to stay at zero. */
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/dirty_ram_interp.c psxrecomp/runtime/src/dirty_ram_interp.c
+--- base_runtime/src/dirty_ram_interp.c	2026-10-31 22:53:22.525535300 +0100
++++ psxrecomp/runtime/src/dirty_ram_interp.c	2026-11-06 03:30:22.838592200 +0100
+@@ -3469,7 +3469,10 @@
+ static ls_op_t s_lsf_div_trace[48];
+ static int     s_lsf_div_trace_n = 0, s_lsf_div_idx = 0;
+ 
+-void ls_set_window(uint32_t lo, uint32_t hi) { s_ls_frame_lo = lo; s_ls_frame_hi = hi; }
++void ls_set_window(uint32_t lo, uint32_t hi) {
++    s_ls_frame_lo = lo; s_ls_frame_hi = hi;
++    if (hi) { extern int g_psx_block_obs; extern void psx_dev_flags_update(void); g_psx_block_obs = 1; psx_dev_flags_update(); }   /* C205 item 6 */
++}
+ void ls_set_record_only(int on) { s_ls_record_only = on; }
+ void ls_func_set_window(uint32_t lo, uint32_t hi) { s_lsf_frame_lo = lo; s_lsf_frame_hi = hi; }
+ void ls_func_set_record_only(int on) { s_lsf_record_only = on; }
+@@ -3827,6 +3830,7 @@
+     s_lsf_saw_irq = 0;
+     s_lsf_active = 1;
+     s_lsf_recording = 0;
++    { extern int g_psx_block_obs; extern void psx_dev_flags_update(void); g_psx_block_obs = 1; psx_dev_flags_update(); }   /* C205 item 6: the per-block observer feeds lockstep */
+ }
+ 
+ void ls_func_exit(uint32_t entry_pc, CPUState *cpu, int handled) {
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/freeze_heartbeat.c psxrecomp/runtime/src/freeze_heartbeat.c
+--- base_runtime/src/freeze_heartbeat.c	2026-10-27 00:36:57.281376000 +0100
++++ psxrecomp/runtime/src/freeze_heartbeat.c	2026-11-06 03:30:22.839093700 +0100
+@@ -1090,9 +1090,9 @@
+ #ifdef _WIN32
+ static DWORD WINAPI heartbeat_thread(LPVOID arg) {
+     (void)arg;
+-    extern int g_psx_dev_tools;   /* C116: the status file is a developer tool */
++    extern int g_psx_dev_on;      /* C116: the status file is a developer tool (C205: g_psx_dev_on) */
+     for (;;) {
+-        if (g_psx_dev_tools) heartbeat_write();
++        if (g_psx_dev_on) heartbeat_write();
+         Sleep(HB_INTERVAL_MS);
+     }
+ }
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/gpu.c psxrecomp/runtime/src/gpu.c
+--- base_runtime/src/gpu.c	2026-11-06 00:31:19.563305400 +0100
++++ psxrecomp/runtime/src/gpu.c	2026-11-06 03:30:22.840098200 +0100
+@@ -2622,6 +2622,7 @@
+ 
+ static void gpu_reset_state(int clear_vram) {
+     if (clear_vram) {
++        GR_FENCE(-1);   /* C205 item 1 */
+         memset(vram, 0, sizeof(vram));
+         gpu_vram_dirty_mark_all();
+     }
+@@ -3017,6 +3018,7 @@
+ 
+ const uint16_t* gpu_get_vram(void) {
+     C205_SYNC(C205_S_VRAMPTR, 0u);   /* driver_personal C205 item 0 */
++    GR_FENCE(C205_S_VRAMPTR);        /* C205 item 1: the GPU worker finished every queued draw */
+     return vram;
+ }
+ 
+@@ -3132,6 +3134,7 @@
+ 
+ void gpu_display_pixel_rgb(const GpuDisplayInfo* di, uint32_t x, uint32_t y,
+                            uint8_t* r, uint8_t* g, uint8_t* b) {
++    GR_FENCE(C205_S_DISPLAY);   /* C205 item 1 (free once drained) */
+     if (di->depth24) {
+         uint32_t byte_x = ((di->display_x & 1023u) * 2u) + x * 3u;
+         uint32_t vy = (di->display_y + y) & 511u;
+@@ -3171,6 +3174,7 @@
+  * same byte-order shifts as gpu_vram_byte. */
+ void gpu_depth24_present_row(const GpuDisplayInfo* di, uint32_t y, uint32_t* out,
+                              uint32_t count) {
++    GR_FENCE(C205_S_DISPLAY);   /* C205 item 1 */
+     uint32_t vy = (di->display_y + y) & 511u;
+     uint32_t base_byte_x = (di->display_x & 1023u) * 2u;
+     const uint16_t* row = vram + (size_t)vy * 1024u;
+@@ -4473,8 +4477,10 @@
+     uint32_t num_pixels = (uint32_t)vram_write_w * (uint32_t)vram_write_h;
+     vram_write_remaining = (num_pixels + 1) / 2;
+ 
+-    if (vram_write_remaining > 0)
++    if (vram_write_remaining > 0) {
++        GR_FENCE(C205_S_XFER_IN);   /* C205 item 1: the transfer writes the VRAM array directly from here on */
+         gp0_state = GP0_VRAM_WRITE;
++    }
+ }
+ 
+ /* C0 (VRAM→CPU) history — uses c0_history_fwd declared at top of file */
+@@ -4884,8 +4890,8 @@
+ static uint32_t gp0_ring_head   = 0;      /* next write slot */
+ 
+ static void gp0_ring_record(const uint32_t *words, int n) {
+-    extern int g_psx_dev_tools;   /* C116: the GP0 history is a developer tool */
+-    if (!g_psx_dev_tools) return;
++    extern int g_psx_dev_on;      /* C116: the GP0 history is a developer tool (C205: g_psx_dev_on) */
++    if (!g_psx_dev_on) return;
+     if (!gp0_ring) {
+         gp0_ring = (GpuGp0RingEntry *)calloc(GP0_RING_CAP, sizeof(*gp0_ring));
+         if (!gp0_ring) return;  /* OOM — capture disabled, no other effect */
+@@ -5893,5 +5899,5 @@
+     ws_nw_sync_target();
+     return 1;
+ }
+-uint16_t* gpu_get_vram_ptr(void){ C205_SYNC(C205_S_VRAMPTR, 0u); return vram; }   /* C205 item 0 */
++uint16_t* gpu_get_vram_ptr(void){ C205_SYNC(C205_S_VRAMPTR, 0u); GR_FENCE(C205_S_VRAMPTR); return vram; }   /* C205 item 0 */
+ uint32_t  gpu_get_vram_bytes(void){ return (uint32_t)sizeof(vram); }
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/gpu_render.c psxrecomp/runtime/src/gpu_render.c
+--- base_runtime/src/gpu_render.c	2026-11-06 00:31:19.561309100 +0100
++++ psxrecomp/runtime/src/gpu_render.c	2026-11-06 04:03:59.127466300 +0100
+@@ -67,6 +67,7 @@
+ static GrBackend               g_effective = GR_BACKEND_SOFTWARE;
+ 
+ void gr_set_backend(GrBackend backend) {
++    if (g_gr_worker_on) gr_worker_stop("backend change");   /* C205 item 1 */
+     if (backend == GR_BACKEND_OPENGL) {
+         const GpuRenderBackend *gl = gl_backend_get();
+         if (gl) {
+@@ -94,38 +95,359 @@
+ 
+ GrBackend gr_backend(void) { return g_effective; }
+ 
+-/* ---- Dispatch wrappers (one line each; forward to the active backend) ---- */
+-void gr_init(uint16_t *vram)                         { g_b->init(vram); }
+-void gr_set_scale(int scale)                         { g_b->set_scale(scale); }
+-int  gr_scale(void)                                  { return g_b->scale(); }
+-void gr_set_texture_filter(int bilinear)             { g_b->set_texture_filter(bilinear); }
++/* ---- driver_personal C205 item 1 (Infrastructure #27): GPU worker thread -------------------------------------
++ * With the software or Vulkan (Beetle) backend (PSX_C205_GPU_WORKER=0: off), every backend call that only CHANGES renderer
++ * state (state setters, draws, fills, copies, single-pixel / block writes) becomes a fixed-size record in a
++ * single-producer / single-consumer ring; one worker thread replays the records on the real backend in the same
++ * order (Beetle: the 1x software shadow raster + the Beetle library calls; software: the rasterizer). The GPU state
++ * machine, GPUSTAT, timing, DMA and PGXP stay in gpu.c on the emulation thread. Every main-thread access that READS
++ * renderer state (VRAM->CPU, transfer_out, render_display, gpu_get_vram / _ptr, display pixel reads, the start of a
++ * CPU->VRAM transfer that writes the VRAM array directly, the Beetle frame end / present) first waits until the
++ * worker has executed everything queued before it (a fence). Same calls, same order, same VRAM array: guest-visible
++ * state is identical with the worker on or off (determinism rule of the C205 plan).
++ * Fence waits spin on the emulation thread (thread CPU time = work, never pacer idle: C202 Uncap rule) and are
++ * booked to HPROF_GPU. The worker runs on the P-cores with its own EcoQoS opt-out (host_c205_thread_setup kind 0).
++ * Off when: the switch is off, the OpenGL / Vulkan (ours) backends, netplay (checked every vblank), native-wide
++ * widescreen (its backdrop stretch reads main-thread state at raster time), a backend change. Off = the direct calls
++ * below, unchanged. Host-only (M8 list). */
++#include <stdatomic.h>
++#include <stdlib.h>
++#include <string.h>
++#ifdef _WIN32
++#define WIN32_LEAN_AND_MEAN
++#include <windows.h>
++#include <intrin.h>
++#endif
++
++int g_gr_worker_on;          /* records go to the worker */
++int g_gr_fence_needed;       /* records published since the last completed fence (main thread only) */
++
++enum { OP_SEMI = 1, OP_MASK, OP_TWIN, OP_COLMOD, OP_PRECISE, OP_PERSP, OP_FILL, OP_COPY, OP_FTRI, OP_GTRI, OP_TTRI,
++       OP_STTRI, OP_FRECT, OP_TRECT, OP_TRECTS, OP_LINE, OP_SLINE, OP_VWRITE, OP_XFER_IN, OP_DAREA, OP_DOFF,
++       OP_WTARGET, OP_WDISABLE, OP_WCLEAR, OP_WCLEARM, OP_CALL };
++typedef struct { int32_t op; int32_t a[25]; void *p; } GrRec;
++
++#define WK_CAP 16384u        /* records (~1.8 MB); a heavy Nightmare vblank queues ~1500 */
++#if defined(_WIN32)
++static GrRec *s_ring;
++static _Atomic uint32_t s_head;          /* published by the emulation thread */
++static _Atomic uint32_t s_tail;          /* completed by the worker */
++static _Atomic int s_sleeping, s_quit;
++static uint32_t s_head_local, s_tail_seen;
++static HANDLE s_sem, s_thread;
++static DWORD s_wk_tid;                   /* a fence on the worker itself would wait for itself: no-op there */
++static char s_place[96];
++static const char *s_off_why = "off";
++/* statistics (host_prof "gpu_worker") */
++static uint64_t s_st_records, s_st_fences, s_st_waits, s_st_wait_ticks, s_st_full_ticks, s_st_fulls;
++static _Atomic uint64_t s_st_busy_ticks;
++static uint64_t s_st_wait_r[C205_S_N + 2];
++static uint64_t s_freq;
++static uint64_t s_wait_total_ticks;      /* monotonic: all waits on the worker (host_c202_busy) */
++/* C202 rule: time the emulation thread waits on the worker is work, not idle. The wait yields after a short spin (a
++ * worker sharing the core must run), which thread CPU time would not count: host_c202_busy adds this. */
++uint64_t gr_worker_wait_us(void) { return s_freq ? s_wait_total_ticks * 1000000u / s_freq : 0; }
++
++static inline uint64_t wk_now(void) { LARGE_INTEGER q; QueryPerformanceCounter(&q); return (uint64_t)q.QuadPart; }
++
++static void wk_exec(GrRec *r) {
++    const int32_t *a = r->a;
++    switch (r->op) {
++    case OP_SEMI:    g_b->set_semi_transparency(a[0], a[1]); break;
++    case OP_MASK:    g_b->set_mask_bits(a[0], a[1]); break;
++    case OP_TWIN:    g_b->set_texture_window((uint32_t)a[0]); break;
++    case OP_COLMOD:  g_b->set_color_modulation(a[0], a[1], a[2], a[3]); break;
++    case OP_PRECISE: g_b->set_precise_triangle(a[0], a[1], a[2], a[3], a[4], a[5], a[6]); break;
++    case OP_PERSP: { float q[3]; memcpy(q, &a[1], sizeof q); g_b->set_perspective_triangle(a[0], q[0], q[1], q[2]); break; }
++    case OP_FILL:    g_b->fill_rect(a[0], a[1], a[2], a[3], (uint16_t)a[4]); break;
++    case OP_COPY:    g_b->copy_rect(a[0], a[1], a[2], a[3], a[4], a[5]); break;
++    case OP_FTRI:    g_b->draw_flat_triangle(a[0], a[1], a[2], a[3], a[4], a[5], (uint16_t)a[6]); break;
++    case OP_GTRI:    g_b->draw_gouraud_triangle(a[0], a[1], (uint16_t)a[2], a[3], a[4], (uint16_t)a[5],
++                                                a[6], a[7], (uint16_t)a[8]); break;
++    case OP_TTRI:    g_b->draw_textured_triangle(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10],
++                                                 a[11], (uint16_t)a[12], (uint16_t)a[13], (uint16_t)a[14]); break;
++    case OP_STTRI:   g_b->draw_shaded_textured_triangle(a[0], a[1], a[2], a[3], (uint32_t)a[4], a[5], a[6], a[7], a[8],
++                                                        (uint32_t)a[9], a[10], a[11], a[12], a[13], (uint32_t)a[14],
++                                                        (uint16_t)a[15], (uint16_t)a[16], (uint16_t)a[17], a[18]); break;
++    case OP_FRECT:   g_b->draw_flat_rect(a[0], a[1], a[2], a[3], (uint16_t)a[4]); break;
++    case OP_TRECT:   g_b->draw_textured_rect(a[0], a[1], a[2], a[3], a[4], a[5], (uint16_t)a[6], (uint16_t)a[7],
++                                             (uint16_t)a[8]); break;
++    case OP_TRECTS:  g_b->draw_textured_rect_scaled(a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7], (uint16_t)a[8],
++                                                    (uint16_t)a[9], (uint16_t)a[10]); break;
++    case OP_LINE:    g_b->draw_line(a[0], a[1], a[2], a[3], (uint16_t)a[4]); break;
++    case OP_SLINE:   g_b->draw_shaded_line(a[0], a[1], (uint16_t)a[2], a[3], a[4], (uint16_t)a[5]); break;
++    case OP_VWRITE:  g_b->vram_write(a[0], a[1], (uint16_t)a[2]); break;
++    case OP_XFER_IN: g_b->vram_transfer_in(a[0], a[1], a[2], a[3], (const uint16_t *)r->p); free(r->p); break;
++    case OP_DAREA:   g_b->set_draw_area(a[0], a[1], a[2], a[3]); break;
++    case OP_DOFF:    g_b->set_draw_offset(a[0], a[1]); break;
++    case OP_WTARGET: if (g_b->wide_set_target) g_b->wide_set_target(a[0]); break;
++    case OP_WDISABLE: if (g_b->wide_disable_target) g_b->wide_disable_target(); break;
++    case OP_WCLEAR:  if (g_b->wide_clear) g_b->wide_clear(a[0], a[1], a[2], (uint16_t)a[3]); break;
++    case OP_WCLEARM: if (g_b->wide_clear_margins) g_b->wide_clear_margins(a[0], a[1], a[2], (uint16_t)a[3], a[4]); break;
++    case OP_CALL:    ((void (*)(void))r->p)(); break;
++    default: break;
++    }
++}
++
++static DWORD WINAPI wk_main(LPVOID arg) {
++    (void)arg;
++    s_wk_tid = GetCurrentThreadId();
++    host_c205_thread_setup(0, "psx-gpu-worker", s_place, (int)sizeof s_place);
++    uint32_t tail = atomic_load(&s_tail);
++    for (;;) {
++        uint32_t head = atomic_load_explicit(&s_head, memory_order_acquire);
++        if (head == tail) {
++            for (int spin = 0; spin < 500 && head == tail; spin++) {       /* ~10-25 us: the next record is usually close */
++                _mm_pause();
++                head = atomic_load_explicit(&s_head, memory_order_acquire);
++            }
++            if (head == tail) {
++                if (atomic_load(&s_quit)) break;
++                atomic_store(&s_sleeping, 1);
++                head = atomic_load(&s_head);
++                if (head != tail || atomic_load(&s_quit)) {
++                    if (!atomic_exchange(&s_sleeping, 0))                   /* a producer took the flag: eat its post */
++                        WaitForSingleObject(s_sem, INFINITE);
++                    continue;
++                }
++                WaitForSingleObject(s_sem, INFINITE);
++                continue;
++            }
++        }
++        uint64_t t0 = wk_now();
++        while (tail != head) {
++            wk_exec(&s_ring[tail & (WK_CAP - 1u)]);
++            tail++;
++            atomic_store_explicit(&s_tail, tail, memory_order_release);
++        }
++        atomic_fetch_add_explicit(&s_st_busy_ticks, wk_now() - t0, memory_order_relaxed);
++    }
++    return 0;
++}
++
++static void wk_spin_until(uint32_t want_free_or_done, int full) {
++    /* full = 0: wait until tail == head_local (fence); full = 1: until there is a free slot */
++    uint64_t t0 = wk_now();
++    unsigned spins = 0;
++    for (;;) {
++        uint32_t t = atomic_load_explicit(&s_tail, memory_order_acquire);
++        s_tail_seen = t;
++        if (full ? (s_head_local - t < WK_CAP) : (t == want_free_or_done)) break;
++        /* short spin (the worker is usually microseconds away), then yield: on a host where the worker shares this
++         * core (laptop, pinned process) a long spin would starve the very thread it waits for */
++        if (++spins < 256u) _mm_pause();
++        else if (!SwitchToThread()) Sleep(0);
++    }
++    uint64_t d = wk_now() - t0;
++    if (full) { s_st_full_ticks += d; s_st_fulls++; } else { s_st_wait_ticks += d; s_st_waits++; }
++    s_wait_total_ticks += d;
++}
++
++static inline GrRec *wk_alloc(int op) {
++    if (s_head_local - s_tail_seen >= WK_CAP) {
++        s_tail_seen = atomic_load_explicit(&s_tail, memory_order_acquire);
++        if (s_head_local - s_tail_seen >= WK_CAP) {
++            HPROF_BEGIN(hp, HPROF_GPU);
++            wk_spin_until(0, 1);
++            HPROF_END(hp);
++        }
++    }
++    GrRec *r = &s_ring[s_head_local & (WK_CAP - 1u)];
++    r->op = op;
++    return r;
++}
++static inline void wk_publish(void) {
++    s_head_local++;
++    s_st_records++;
++    g_gr_fence_needed = 1;
++    atomic_store(&s_head, s_head_local);
++    if (atomic_load(&s_sleeping) && atomic_exchange(&s_sleeping, 0))
++        ReleaseSemaphore(s_sem, 1, NULL);
++}
++
++void gr_fence_slow(int reason) {
++    if (!g_gr_worker_on) { g_gr_fence_needed = 0; return; }
++    if (GetCurrentThreadId() == s_wk_tid) return;
++    s_st_fences++;
++    if (atomic_load_explicit(&s_tail, memory_order_acquire) != s_head_local) {
++        HPROF_BEGIN(hp, HPROF_GPU);
++        wk_spin_until(s_head_local, 0);
++        HPROF_END(hp);
++        if (reason >= 0 && reason < C205_S_N + 2) s_st_wait_r[reason]++;
++    }
++    g_gr_fence_needed = 0;
++}
++
++void gr_worker_stop(const char *why) {
++    if (!g_gr_worker_on) return;
++    gr_fence_slow(-1);
++    g_gr_worker_on = 0;
++    atomic_store(&s_quit, 1);
++    if (atomic_exchange(&s_sleeping, 0)) ReleaseSemaphore(s_sem, 1, NULL);
++    ReleaseSemaphore(s_sem, 1, NULL);                     /* a worker about to sleep wakes up and sees quit */
++    WaitForSingleObject(s_thread, 5000);
++    CloseHandle(s_thread); s_thread = NULL;
++    CloseHandle(s_sem); s_sem = NULL;
++    s_off_why = why ? why : "stopped";
++    fprintf(stdout, "psxrecomp: C205 gpu worker: off (%s)\n", s_off_why);
++    fflush(stdout);
++}
++static void wk_atexit(void) { gr_worker_stop("exit"); }
++
++extern int vkbeetle_active(void);
++extern int psx_netplay_active(void);
++static int s_force_on;      /* debug command c205_worker on=1 (parity runner) */
++void gr_worker_start(void) {
++    const char *e = getenv("PSX_C205_GPU_WORKER");
++    if (g_gr_worker_on) return;
++    if (!s_force_on && e && e[0] == '0') { s_off_why = "off (PSX_C205_GPU_WORKER=0)"; return; }
++    int beetle = g_effective == GR_BACKEND_VULKAN && vkbeetle_active();
++    if (g_effective != GR_BACKEND_SOFTWARE && !beetle) {
++        s_off_why = "off (renderer is OpenGL / Vulkan ours)";
++        fprintf(stdout, "psxrecomp: C205 gpu worker: %s\n", s_off_why);
++        return;
++    }
++    if (psx_netplay_active()) { s_off_why = "off (netplay)"; fprintf(stdout, "psxrecomp: C205 gpu worker: %s\n", s_off_why); return; }
++    {
++        DWORD_PTR pm = 0, sm = 0; int n = 0;
++        if (GetProcessAffinityMask(GetCurrentProcess(), &pm, &sm)) for (; pm; pm &= pm - 1) n++;
++        if (n == 1) { s_off_why = "off (one CPU core)"; fprintf(stdout, "psxrecomp: C205 gpu worker: %s\n", s_off_why); return; }
++    }
++    if (!s_ring) s_ring = (GrRec *)calloc(WK_CAP, sizeof(GrRec));
++    s_sem = CreateSemaphoreA(NULL, 0, 0x7fffffff, NULL);
++    if (!s_ring || !s_sem) { s_off_why = "off (no memory)"; return; }
++    QueryPerformanceFrequency((LARGE_INTEGER *)&s_freq);
++    atomic_store(&s_quit, 0); atomic_store(&s_sleeping, 0);
++    s_head_local = s_tail_seen = 0;
++    atomic_store(&s_head, 0); atomic_store(&s_tail, 0);
++    s_thread = CreateThread(NULL, 0, wk_main, NULL, 0, NULL);
++    if (!s_thread) { CloseHandle(s_sem); s_sem = NULL; s_off_why = "off (thread failed)"; return; }
++    g_gr_worker_on = 1;
++    static int reg;
++    if (!reg) { reg = 1; atexit(wk_atexit); }
++    for (int i = 0; i < 200 && !s_place[0]; i++) Sleep(1);
++    fprintf(stdout, "psxrecomp: C205 gpu worker: on (renderer %s; %s)\n", beetle ? "vulkan-beetle" : "software",
++            s_place[0] ? s_place : "?");
++    fflush(stdout);
++}
++int gr_worker_set(int on) {          /* debug server: switch at a vblank; returns the new state */
++    if (on) { s_force_on = 1; gr_worker_start(); s_force_on = 0; }
++    else gr_worker_stop("debug command");
++    return g_gr_worker_on;
++}
++void gr_worker_vblank(void) {
++    if (g_gr_worker_on && psx_netplay_active()) gr_worker_stop("netplay");
++}
++int gr_worker_json(char *out, int cap, unsigned vb, int reset) {
++    if (reset) {
++        s_st_records = s_st_fences = s_st_waits = s_st_wait_ticks = s_st_full_ticks = s_st_fulls = 0;
++        atomic_store(&s_st_busy_ticks, 0);
++        memset(s_st_wait_r, 0, sizeof s_st_wait_r);
++        return 0;
++    }
++    if (cap <= 0) return 0;
++    double v = vb ? (double)vb : 1.0, f = s_freq ? (double)s_freq / 1000.0 : 1.0;
++    int n = snprintf(out, cap, "\"gpu_worker\":{\"on\":%d,\"state\":\"%s\",\"place\":\"%s\",\"records_vb\":%.1f,"
++                     "\"fences_vb\":%.2f,\"waits_vb\":%.2f,\"wait_ms\":%.1f,\"full_ms\":%.1f,\"fulls\":%llu,\"busy_ms\":%.1f,"
++                     "\"wait_by\":[%llu,%llu,%llu,%llu,%llu,%llu,%llu,%llu]}",
++                     g_gr_worker_on, g_gr_worker_on ? "on" : s_off_why, s_place, (double)s_st_records / v,
++                     (double)s_st_fences / v, (double)s_st_waits / v, (double)s_st_wait_ticks / f,
++                     (double)s_st_full_ticks / f, (unsigned long long)s_st_fulls,
++                     (double)atomic_load(&s_st_busy_ticks) / f,
++                     (unsigned long long)s_st_wait_r[0], (unsigned long long)s_st_wait_r[1], (unsigned long long)s_st_wait_r[2],
++                     (unsigned long long)s_st_wait_r[3], (unsigned long long)s_st_wait_r[4], (unsigned long long)s_st_wait_r[5],
++                     (unsigned long long)s_st_wait_r[6], (unsigned long long)s_st_wait_r[7]);
++    return n < cap ? n : cap - 1;
++}
++#define WK(op_, ...) do { GrRec *r_ = wk_alloc(op_); int32_t v_[] = { __VA_ARGS__ }; \
++                          memcpy(r_->a, v_, sizeof v_); wk_publish(); } while (0)
++#define WK0(op_) do { (void)wk_alloc(op_); wk_publish(); } while (0)
++#else   /* !_WIN32: no worker */
++void gr_fence_slow(int reason) { (void)reason; g_gr_fence_needed = 0; }
++void gr_worker_stop(const char *why) { (void)why; }
++void gr_worker_start(void) {}
++void gr_worker_vblank(void) {}
++int gr_worker_set(int on) { (void)on; return 0; }
++uint64_t gr_worker_wait_us(void) { return 0; }
++int gr_worker_json(char *out, int cap, unsigned vb, int reset) { (void)out; (void)cap; (void)vb; (void)reset; return 0; }
++#define WK(op_, ...) do { } while (0)
++#define WK0(op_) do { } while (0)
++#endif
++#define FENCE(r) do { if (g_gr_fence_needed) gr_fence_slow(r); } while (0)
++
++/* Run fn on the thread that drives the backend, in stream order (gpu_vk_beetle.c: the GP0(01) CLUT cache clear). */
++void gr_call(void (*fn)(void)) {
++#ifdef _WIN32
++    if (g_gr_worker_on) { GrRec *r = wk_alloc(OP_CALL); r->p = (void *)fn; wk_publish(); return; }
++#endif
++    fn();
++}
++
++/* ---- Dispatch wrappers (one line each; forward to the active backend; worker: a record) ---- */
++void gr_init(uint16_t *vram)                         { FENCE(-1); g_b->init(vram); }
++void gr_set_scale(int scale)                         { FENCE(-1); g_b->set_scale(scale); }
++int  gr_scale(void)                                  { return g_b->scale(); }   /* changes only in fenced calls */
++void gr_set_texture_filter(int bilinear)             { FENCE(-1); g_b->set_texture_filter(bilinear); }
+ int  gr_texture_filter(void)                         { return g_b->texture_filter(); }
+-void gr_set_semi_transparency(int e, int m)          { g_b->set_semi_transparency(e, m); }
+-void gr_set_mask_bits(int s, int c)                  { g_b->set_mask_bits(s, c); }
+-void gr_set_texture_window(uint32_t raw)             { g_b->set_texture_window(raw); }
+-void gr_set_color_modulation(int r, int g, int b, int raw) { g_b->set_color_modulation(r, g, b, raw); }
++void gr_set_semi_transparency(int e, int m) {
++    if (g_gr_worker_on) { WK(OP_SEMI, e, m); return; }
++    g_b->set_semi_transparency(e, m);
++}
++void gr_set_mask_bits(int s, int c) {
++    if (g_gr_worker_on) { WK(OP_MASK, s, c); return; }
++    g_b->set_mask_bits(s, c);
++}
++void gr_set_texture_window(uint32_t raw) {
++    if (g_gr_worker_on) { WK(OP_TWIN, (int32_t)raw); return; }
++    g_b->set_texture_window(raw);
++}
++void gr_set_color_modulation(int r, int g, int b, int raw) {
++    if (g_gr_worker_on) { WK(OP_COLMOD, r, g, b, raw); return; }
++    g_b->set_color_modulation(r, g, b, raw);
++}
+ void gr_set_precise_triangle(int enabled, int32_t x0, int32_t y0, int32_t x1, int32_t y1,
+                              int32_t x2, int32_t y2) {
+-    if (g_b->set_precise_triangle)
+-        g_b->set_precise_triangle(enabled, x0, y0, x1, y1, x2, y2);
++    if (!g_b->set_precise_triangle) return;
++    if (g_gr_worker_on) { WK(OP_PRECISE, enabled, x0, y0, x1, y1, x2, y2); return; }
++    g_b->set_precise_triangle(enabled, x0, y0, x1, y1, x2, y2);
+ }
+ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
+-    if (g_b->set_perspective_triangle)
+-        g_b->set_perspective_triangle(enabled, q0, q1, q2);
++    if (!g_b->set_perspective_triangle) return;
++#ifdef _WIN32
++    if (g_gr_worker_on) {
++        GrRec *r = wk_alloc(OP_PERSP); float q[3] = { q0, q1, q2 };
++        r->a[0] = enabled; memcpy(&r->a[1], q, sizeof q); wk_publish(); return;
++    }
++#endif
++    g_b->set_perspective_triangle(enabled, q0, q1, q2);
++}
++void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  {
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_FILL, x, y, w, h, c); return; }
++    g_b->fill_rect(x, y, w, h, c);
++}
++void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_COPY, sx, sy, dx, dy, w, h); return; }
++    g_b->copy_rect(sx, sy, dx, dy, w, h);
+ }
+-void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  { C205_RECORD(); g_b->fill_rect(x, y, w, h, c); }
+-void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) { C205_RECORD(); g_b->copy_rect(sx, sy, dx, dy, w, h); }
+ void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
+-    C205_RECORD(); g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_FTRI, x0, y0, x1, y1, x2, y2, c); return; }
++    g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
+ }
+ void gr_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
+                               int x2, int y2, uint16_t c2) {
+-    C205_RECORD(); g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_GTRI, x0, y0, c0, x1, y1, c1, x2, y2, c2); return; }
++    g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
+ }
+ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, int u1, int v1,
+                                int x2, int y2, int u2, int v2,
+                                uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
+-    C205_RECORD(); g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_TTRI, x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, clut_x, clut_y, texpage); return; }
++    g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
+                                 clut_x, clut_y, texpage);
+ }
+ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c0,
+@@ -133,63 +455,120 @@
+                                       int x2, int y2, int u2, int v2, uint32_t c2,
+                                       uint16_t clut_x, uint16_t clut_y,
+                                       uint16_t texpage, int raw) {
+-    C205_RECORD(); g_b->draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
++    C205_RECORD();
++    if (g_gr_worker_on) {
++        WK(OP_STTRI, x0, y0, u0, v0, (int32_t)c0, x1, y1, u1, v1, (int32_t)c1, x2, y2, u2, v2, (int32_t)c2,
++           clut_x, clut_y, texpage, raw);
++        return;
++    }
++    g_b->draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1,
+                                        x2, y2, u2, v2, c2, clut_x, clut_y, texpage, raw);
+ }
+-void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) { C205_RECORD(); g_b->draw_flat_rect(x, y, w, h, c); }
++void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) {
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_FRECT, x, y, w, h, c); return; }
++    g_b->draw_flat_rect(x, y, w, h, c);
++}
+ void gr_draw_textured_rect(int x, int y, int w, int h, int u, int v,
+                            uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
+-    C205_RECORD(); g_b->draw_textured_rect(x, y, w, h, u, v, clut_x, clut_y, texpage);
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_TRECT, x, y, w, h, u, v, clut_x, clut_y, texpage); return; }
++    g_b->draw_textured_rect(x, y, w, h, u, v, clut_x, clut_y, texpage);
+ }
+ void gr_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1, int v1,
+                                   uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
+-    C205_RECORD(); g_b->draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage);
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_TRECTS, x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage); return; }
++    g_b->draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage);
++}
++void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) {
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_LINE, x0, y0, x1, y1, c); return; }
++    g_b->draw_line(x0, y0, x1, y1, c);
+ }
+-void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { C205_RECORD(); g_b->draw_line(x0, y0, x1, y1, c); }
+ void gr_draw_shaded_line(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1) {
+-    C205_RECORD(); g_b->draw_shaded_line(x0, y0, c0, x1, y1, c1);
++    C205_RECORD();
++    if (g_gr_worker_on) { WK(OP_SLINE, x0, y0, c0, x1, y1, c1); return; }
++    g_b->draw_shaded_line(x0, y0, c0, x1, y1, c1);
+ }
+ int gr_render_display(uint32_t *o, int p, int dx, int dy, int dw, int dh) {
+-    C205_SYNC(C205_S_DISPLAY, 0u); return g_b->render_display(o, p, dx, dy, dw, dh);
++    C205_SYNC(C205_S_DISPLAY, 0u); FENCE(C205_S_DISPLAY); return g_b->render_display(o, p, dx, dy, dw, dh);
+ }
+ int gr_render_display_hires(uint32_t *o, int p, int dx, int dy, int dw, int dh) {
+-    C205_SYNC(C205_S_DISPLAY, 0u); return g_b->render_display_hires(o, p, dx, dy, dw, dh);
++    C205_SYNC(C205_S_DISPLAY, 0u); FENCE(C205_S_DISPLAY); return g_b->render_display_hires(o, p, dx, dy, dw, dh);
++}
++void gr_vram_write(int x, int y, uint16_t pixel) {
++    C205_SYNC(C205_S_PIXEL, 2u);
++    if (g_gr_worker_on) { WK(OP_VWRITE, x, y, pixel); return; }
++    g_b->vram_write(x, y, pixel);
+ }
+-void gr_vram_write(int x, int y, uint16_t pixel)     { C205_SYNC(C205_S_PIXEL, 2u); g_b->vram_write(x, y, pixel); }
+-uint16_t gr_vram_read(int x, int y)                  { C205_SYNC(C205_S_READ, 2u); return g_b->vram_read(x, y); }
++uint16_t gr_vram_read(int x, int y)                  { C205_SYNC(C205_S_READ, 2u); FENCE(C205_S_READ); return g_b->vram_read(x, y); }
+ void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  {
+-    C205_SYNC(C205_S_XFER_IN, (uint32_t)(w > 0 && h > 0 ? w * h * 2 : 0)); g_b->vram_transfer_in(x, y, w, h, d); }
++    C205_SYNC(C205_S_XFER_IN, (uint32_t)(w > 0 && h > 0 ? w * h * 2 : 0));
++#ifdef _WIN32
++    if (g_gr_worker_on && w > 0 && h > 0) {
++        size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
++        uint16_t *copy = (uint16_t *)malloc(bytes);
++        if (copy) {
++            memcpy(copy, d, bytes);
++            GrRec *r = wk_alloc(OP_XFER_IN);
++            r->a[0] = x; r->a[1] = y; r->a[2] = w; r->a[3] = h; r->p = copy;
++            wk_publish();
++            return;
++        }
++        FENCE(C205_S_XFER_IN);                      /* no memory: run it here after the queue */
++    }
++#endif
++    g_b->vram_transfer_in(x, y, w, h, d);
++}
+ void gr_vram_transfer_out(int x, int y, int w, int h, uint16_t *d)       {
+-    C205_SYNC(C205_S_XFER_OUT, (uint32_t)(w > 0 && h > 0 ? w * h * 2 : 0)); g_b->vram_transfer_out(x, y, w, h, d); }
+-void gr_set_draw_area(int x1, int y1, int x2, int y2){ g_b->set_draw_area(x1, y1, x2, y2); }
+-void gr_get_draw_area(int *x1, int *y1, int *x2, int *y2) { g_b->get_draw_area(x1, y1, x2, y2); }
+-void gr_set_draw_offset(int x, int y)                { g_b->set_draw_offset(x, y); }
++    C205_SYNC(C205_S_XFER_OUT, (uint32_t)(w > 0 && h > 0 ? w * h * 2 : 0)); FENCE(C205_S_XFER_OUT);
++    g_b->vram_transfer_out(x, y, w, h, d); }
++void gr_set_draw_area(int x1, int y1, int x2, int y2) {
++    if (g_gr_worker_on) { WK(OP_DAREA, x1, y1, x2, y2); return; }
++    g_b->set_draw_area(x1, y1, x2, y2);
++}
++void gr_get_draw_area(int *x1, int *y1, int *x2, int *y2) { FENCE(-1); g_b->get_draw_area(x1, y1, x2, y2); }
++void gr_set_draw_offset(int x, int y) {
++    if (g_gr_worker_on) { WK(OP_DOFF, x, y); return; }
++    g_b->set_draw_offset(x, y);
++}
+ 
+ /* Native-wide compositor — present only on backends that supply it. */
+ int  gr_wide_supported(void) { return g_b->render_wide_display != 0; }
+ void gr_wide_configure(int wide_w, int offset) {
++    if (wide_w > 0 && g_gr_worker_on) gr_worker_stop("native-wide widescreen");
+     if (g_b->wide_configure) g_b->wide_configure(wide_w, offset);
+ }
+ void gr_wide_set_target(int base_x) {
+-    if (g_b->wide_set_target) g_b->wide_set_target(base_x);
++    if (!g_b->wide_set_target) return;
++    if (g_gr_worker_on) { WK(OP_WTARGET, base_x); return; }
++    g_b->wide_set_target(base_x);
+ }
+ void gr_wide_disable_target(void) {
+-    if (g_b->wide_disable_target) g_b->wide_disable_target();
++    if (!g_b->wide_disable_target) return;
++    if (g_gr_worker_on) { WK0(OP_WDISABLE); return; }
++    g_b->wide_disable_target();
+ }
+ void gr_wide_clear(int base_x, int y, int h, uint16_t color) {
+-    if (g_b->wide_clear) g_b->wide_clear(base_x, y, h, color);
++    if (!g_b->wide_clear) return;
++    if (g_gr_worker_on) { WK(OP_WCLEAR, base_x, y, h, color); return; }
++    g_b->wide_clear(base_x, y, h, color);
+ }
+ void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) {
+-    if (g_b->wide_clear_margins)
+-        g_b->wide_clear_margins(base_x, y, h, color, sides);
++    if (!g_b->wide_clear_margins) return;
++    if (g_gr_worker_on) { WK(OP_WCLEARM, base_x, y, h, color, sides); return; }
++    g_b->wide_clear_margins(base_x, y, h, color, sides);
+ }
+ int gr_render_wide_display(uint32_t *out, int pitch, int base_x,
+                            int disp_y, int disp_h) {
++    FENCE(C205_S_DISPLAY);
+     if (g_b->render_wide_display)
+         return g_b->render_wide_display(out, pitch, base_x, disp_y, disp_h);
+     return 0;
+ }
+ int gr_wide_dump_full(uint32_t *out, int cap_pixels, int *ow, int *oh, int base_x) {
++    FENCE(-1);
+     if (g_b->wide_dump_full)
+         return g_b->wide_dump_full(out, cap_pixels, ow, oh, base_x);
+     return 0;
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/gpu_vk_beetle.c psxrecomp/runtime/src/gpu_vk_beetle.c
+--- base_runtime/src/gpu_vk_beetle.c	2026-11-06 00:34:15.021467600 +0100
++++ psxrecomp/runtime/src/gpu_vk_beetle.c	2026-11-06 01:48:46.249958200 +0100
+@@ -24,6 +24,7 @@
+ #include "rhi_lib_vulkan.h"      /* beetle_shim: the library's entry points */
+ 
+ #include "gpu_render.h"
++#include "host_c201.h"          /* C205 item 1: fence reasons */
+ #include "gpu_sw_renderer.h"
+ #include "gpu_vk_beetle.h"
+ #include "host_osd.h"
+@@ -405,6 +406,7 @@
+                    VkImage *img, VkImageLayout *layout, unsigned *iw, unsigned *ih)
+ {
+     if (!s_active) return 0;
++    GR_FENCE(C205_S_N);        /* C205 item 1: the worker finished the frame's queued draws (library: one thread at a time) */
+     bt_flush_dirty();
+     s_img = VK_NULL_HANDLE;
+     s_img_valid = 0;
+@@ -435,15 +437,21 @@
+  * CLUT cache (a 4/8bpp draw latches its CLUT; a later write over that row keeps the latched entries) and lets the
+  * selection go only on GP0(01), which nothing forwarded. Driver's GT / Reflections screens upload each picture's
+  * CLUT to the same row (320, 511) right after GP0(01): every screen was drawn with the first (grey) palette. */
+-void vkbeetle_gp0_clear_cache(void)
++static void bt_clear_cache_impl(void)
+ {
+     if (!s_active) return;
+     bt_flush_dirty();                      /* pixel writes queued before the command land first */
+     rhi_vulkan_invalidate_clut_cache();
+ }
++void vkbeetle_gp0_clear_cache(void)
++{
++    if (!s_active) return;
++    gr_call(bt_clear_cache_impl);          /* C205 item 1: in stream order on the GPU worker when it is on */
++}
+ 
+ void vkbeetle_restage_vram(void)
+ {
++    GR_FENCE(C205_S_N);                    /* C205 item 1 */
+     if (s_active) bt_upload_all();
+ }
+ 
+@@ -480,6 +488,7 @@
+ {
+     static uint16_t buf[BT_VRAM_W * BT_VRAM_H];
+     if (!s_active || !s_vram) return snprintf(out, cap, "\"error\":\"Beetle variant not active\"");
++    GR_FENCE(C205_S_N);                    /* C205 item 1 */
+     bt_flush_dirty();
+     if (!rhi_vulkan_read_vram(0, 0, BT_VRAM_W, BT_VRAM_H, buf))
+         return snprintf(out, cap, "\"error\":\"read_vram failed\"");
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/gpu_vk_renderer.c psxrecomp/runtime/src/gpu_vk_renderer.c
+--- base_runtime/src/gpu_vk_renderer.c	2026-11-06 00:34:15.023967700 +0100
++++ psxrecomp/runtime/src/gpu_vk_renderer.c	2026-11-06 02:09:29.178852400 +0100
+@@ -42,6 +42,9 @@
+ void vk_renderer_present_cpu(const uint32_t*p,int w,int h,int l,int f){(void)p;(void)w;(void)h;(void)l;(void)f;}
+ void vk_renderer_present_blank(void){}
+ void vk_renderer_sync_cpu(void){}
++int  vk_renderer_async_ring_on(void){return 0;}   /* driver_personal C205 item 6 */
++int  vk_renderer_async_vram_kick(uint32_t t){(void)t;return 0;}
++int  vk_renderer_async_vram_poll(int w,uint32_t*t,uint16_t*o){(void)w;(void)t;(void)o;return 0;}
+ void vk_renderer_restage_vram_after_savestate(void){}
+ void vk_renderer_set_present_mode(int m){(void)m;}
+ int  vk_renderer_can_present_shot(void){return 0;}   /* driver_personal C198 */
+@@ -141,6 +144,7 @@
+     X(vkCreateFence) \
+     X(vkDestroyFence) \
+     X(vkWaitForFences) \
++    X(vkGetFenceStatus) \
+     X(vkResetFences) \
+     X(vkCmdPipelineBarrier) \
+     X(vkCmdClearColorImage) \
+@@ -199,8 +203,49 @@
+ static uint32_t         s_qfam = 0;       /* graphics+present queue family */
+ static VkQueue          s_queue;
+ static VkCommandPool    s_cmd_pool;       /* present command buffers */
+-static VkCommandPool    s_work_pool;      /* one-shot work CBs (reset at gpu_sync) */
++static VkCommandPool    s_work_pool;      /* one-shot work CBs (reset at gpu_sync); = s_work_pools[s_wp] */
+ static int              s_work_pending;   /* submitted work not yet waited */
++/* driver_personal C205 item 3 (Infrastructure #27): present never waits for the GPU. Work between two presents is one
++ * "epoch" recorded into its own pool (2 pools, as VK_FRAMES); the present's fence covers it (a fence signal covers all
++ * earlier submissions on the queue). Its resources (pool, deferred staging, vertex / blit-descriptor ring ranges) are
++ * reclaimed when that fence is next waited, instead of a vkQueueWaitIdle per present. Readbacks still drain (gpu_sync).
++ * PSX_C205_VK_NOWAIT=0: the old drain per present. Same commands, same order: exact output. */
++static VkCommandPool    s_work_pools[2];
++static int              s_wp;             /* pool of the open epoch */
++static int              s_wp_used[2];     /* CBs allocated from the pool since its last reset */
++static int              s_wp_busy[2];     /* epoch submitted, covered by present fence s_wp_fence/gen */
++static uint32_t         s_wp_fence[2], s_wp_gen[2];
++static uint32_t         s_fence_gen[2];   /* submits per present fence slot (VK_FRAMES) */
++static int              s_prev_live;      /* the previous epoch may still run on the GPU */
++static uint64_t         s_seq_now, s_seq_done;   /* C205 item 6: async readbacks issued / known finished */
++static uint64_t         s_wp_seq_end[2];         /* last async readback recorded in the pool's epoch */
++static int              s_c205_nowait = -1;
++static int c205_nowait(void) {
++    if (s_c205_nowait < 0) {
++        const char *e = getenv("PSX_C205_VK_NOWAIT");
++        s_c205_nowait = (e && e[0] == '0') ? 0 : 1;
++        fprintf(stdout, "vulkan: C205 present without GPU wait %s\n", s_c205_nowait ? "on" : "off (PSX_C205_VK_NOWAIT=0)");
++    }
++    return s_c205_nowait;
++}
++/* A sub-allocated ring (vertex buffers, blit descriptor sets) in virtual positions: lap = virtual position of offset 0
++ * of the current lap; ep_cur / ep_prev = virtual start of the open / previous epoch. Space ends at the oldest epoch
++ * that may still be read by the GPU. */
++typedef struct { uint64_t lap, ep_cur, ep_prev; uint32_t cap; } C205Ring;
++static C205Ring s_ring_v = { 0, 0, 0, 65536 }, s_ring_t = { 0, 0, 0, 24576 }, s_ring_ds = { 0, 0, 0, 64 };
++static uint32_t c205_limit(const C205Ring *r) {
++    uint64_t tail = s_prev_live ? r->ep_prev : r->ep_cur;
++    uint64_t lim = tail + r->cap - r->lap;
++    return lim < r->cap ? (uint32_t)lim : r->cap;
++}
++static void c205_ring_reset(C205Ring *r) { r->lap += r->cap; r->ep_cur = r->ep_prev = r->lap; }
++/* Try to continue at offset 0 of the next lap with room for `need`: 1 = done (caller sets its base to 0). */
++static int c205_ring_wrap(C205Ring *r, uint32_t need) {
++    uint64_t tail = s_prev_live ? r->ep_prev : r->ep_cur;
++    if (tail + r->cap < r->lap + r->cap + need) return 0;     /* [0, need) of the next lap still in flight */
++    r->lap += r->cap;
++    return 1;
++}
+ static VkPhysicalDeviceMemoryProperties s_memprops;
+ 
+ /* Staging buffers whose GPU consumption is still in flight; freed at gpu_sync
+@@ -208,6 +253,7 @@
+ #define PENDING_STAGING_MAX 1024
+ static VkBuffer       s_pending_buf[PENDING_STAGING_MAX];
+ static VkDeviceMemory s_pending_mem[PENDING_STAGING_MAX];
++static uint8_t        s_pending_wp[PENDING_STAGING_MAX];   /* C205 item 3: epoch pool that used it */
+ static int            s_pending_n;
+ 
+ #define STAGING_CACHE_MAX 16
+@@ -440,6 +486,7 @@
+ #define TEXV 19
+ typedef struct { float v[TEXV]; } TexVert;
+ #define VK_TBUF_VERTS 24576               /* multiple of 3 */
++_Static_assert(VK_VBUF_VERTS == 65536 && VK_TBUF_VERTS == 24576 && BLIT_DESC_RING == 64, "C205 ring caps");
+ static VkBuffer       s_tbuf;
+ static VkDeviceMemory s_tbuf_mem;
+ static TexVert       *s_tmap;
+@@ -608,6 +655,7 @@
+     ai.commandBufferCount = 1;
+     VkCommandBuffer cb;
+     if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
++    s_wp_used[s_wp] = 1;
+     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+     p_vkBeginCommandBuffer(cb, &bi);
+@@ -637,7 +685,8 @@
+ static void defer_staging(VkBuffer buf, VkDeviceMemory mem) {
+     if (s_pending_n >= PENDING_STAGING_MAX)
+         vk_gpu_sync_internal();   /* ring full mid-frame: drain so we never leak */
+-    s_pending_buf[s_pending_n] = buf; s_pending_mem[s_pending_n] = mem; s_pending_n++;
++    s_pending_buf[s_pending_n] = buf; s_pending_mem[s_pending_n] = mem; s_pending_wp[s_pending_n] = (uint8_t)s_wp;
++    s_pending_n++;
+ }
+ 
+ /* Drain all submitted work, then reclaim the work-CB pool and deferred staging.
+@@ -652,14 +701,21 @@
+         /* RELEASE_RESOURCES so the per-op command buffers allocated since the
+          * last sync are actually freed (a plain reset only recycles them, and
+          * begin_oneshot always allocates fresh -> unbounded growth). */
+-        p_vkResetCommandPool(s_dev, s_work_pool, VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
++        for (int i = 0; i < 2; i++)   /* C205 item 3: both epoch pools (queue idle) */
++            if (s_work_pools[i] && (s_wp_used[i] || i == s_wp))
++                p_vkResetCommandPool(s_dev, s_work_pools[i], VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
++        s_wp_used[0] = s_wp_used[1] = 0;
++        s_wp_busy[0] = s_wp_busy[1] = 0;
+         s_work_pending = 0;
+     }
++    s_seq_done = s_seq_now;           /* C205 item 6: queue idle, every async readback finished */
+     for (int i = 0; i < s_pending_n; i++) {
+         staging_release(s_pending_buf[i], s_pending_mem[i]);
+     }
+     s_pending_n = 0;
+     s_ds_blit_idx = 0;
++    s_prev_live = 0;                  /* C205 item 3: queue idle, every ring range free */
++    c205_ring_reset(&s_ring_v); c205_ring_reset(&s_ring_t); c205_ring_reset(&s_ring_ds);
+     /* Queue idle: every submitted draw has consumed its vertex-buffer region,
+      * so recycle the sub-allocation cursors. An OPEN (unflushed) batch's
+      * vertices move to offset 0 so its eventual draw stays contiguous. */
+@@ -676,6 +732,57 @@
+ }
+ #define gpu_sync() vk_gpu_sync_internal()
+ 
++/* C205 item 3: wait until epoch pool i's work is done (its present fence), then reset the pool and release its staging. */
++static void c205_pool_wait(int i) {
++    if (s_wp_busy[i]) {
++        uint32_t f = s_wp_fence[i];
++        if (s_fence_gen[f] == s_wp_gen[i]) {     /* else that fence was waited before its reuse: already done */
++            uint64_t t0 = SDL_GetPerformanceCounter();
++            p_vkWaitForFences(s_dev, 1, &s_fence[f], VK_TRUE, UINT64_MAX);
++            s_perf_cur.wait_us += perf_elapsed_us(t0);
++        }
++        s_wp_busy[i] = 0;
++        if (s_wp_seq_end[i] > s_seq_done) s_seq_done = s_wp_seq_end[i];   /* C205 item 6 */
++    }
++    if (s_wp_used[i]) {
++        p_vkResetCommandPool(s_dev, s_work_pools[i], VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
++        s_wp_used[i] = 0;
++    }
++    int n = 0;
++    for (int k = 0; k < s_pending_n; k++) {
++        if (s_pending_wp[k] == (uint8_t)i) { staging_release(s_pending_buf[k], s_pending_mem[k]); continue; }
++        s_pending_buf[n] = s_pending_buf[k]; s_pending_mem[n] = s_pending_mem[k]; s_pending_wp[n] = s_pending_wp[k]; n++;
++    }
++    s_pending_n = n;
++}
++/* The previous epoch (other pool) is finished: its ring ranges become free. */
++static void c205_wait_prev(void) {
++    if (!s_prev_live) return;
++    c205_pool_wait(s_wp ^ 1);
++    s_prev_live = 0;
++}
++/* Ring full: free the previous epoch's range, then try the next lap; 0 = caller must gpu_sync. */
++static int c205_ring_room(C205Ring *r, uint32_t need) {
++    if (!c205_nowait()) return 0;
++    if (c205_ring_wrap(r, need)) return 1;
++    if (!s_prev_live) return 0;
++    c205_wait_prev();
++    return c205_ring_wrap(r, need);
++}
++/* Called right after the present submit `fr`: close the epoch (its work was flushed before that submit) and open the
++ * next one on the other pool, once that pool's epoch (two presents ago) has finished. */
++static void c205_epoch_end(uint32_t fr) {
++    s_wp_busy[s_wp] = 1; s_wp_fence[s_wp] = fr; s_wp_gen[s_wp] = s_fence_gen[fr];
++    s_wp_seq_end[s_wp] = s_seq_now;
++    s_ring_v.ep_prev = s_ring_v.ep_cur;   s_ring_v.ep_cur = s_ring_v.lap + s_vbase + s_vcount;
++    s_ring_t.ep_prev = s_ring_t.ep_cur;   s_ring_t.ep_cur = s_ring_t.lap + s_tbase + s_tcount;
++    s_ring_ds.ep_prev = s_ring_ds.ep_cur; s_ring_ds.ep_cur = s_ring_ds.lap + (uint32_t)s_ds_blit_idx;
++    int n = s_wp ^ 1;
++    c205_pool_wait(n);           /* two epochs ago: normally long finished */
++    s_wp = n; s_work_pool = s_work_pools[n];
++    s_prev_live = 1;
++}
++
+ /* Image layout transition (full subresource, color aspect). */
+ static void img_barrier(VkCommandBuffer cb, VkImage img,
+                         VkImageLayout from, VkImageLayout to,
+@@ -1614,8 +1721,11 @@
+     /* Work pool for one-shot ops, bulk-reset at gpu_sync (TRANSIENT: short-lived
+      * CBs). */
+     pi.flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT;
+-    if (p_vkCreateCommandPool(s_dev, &pi, NULL, &s_work_pool) != VK_SUCCESS)
++    if (p_vkCreateCommandPool(s_dev, &pi, NULL, &s_work_pools[0]) != VK_SUCCESS ||
++        p_vkCreateCommandPool(s_dev, &pi, NULL, &s_work_pools[1]) != VK_SUCCESS)
+         return vk_die("vkCreateCommandPool(work) failed");
++    s_wp = 0; s_work_pool = s_work_pools[0];   /* C205 item 3: one pool per epoch */
++    (void)c205_nowait();
+ 
+     if (!create_swapchain()) return 0;
+     if (getenv("PSX_VK_TEST_INIT_FAIL"))   /* driver_personal C198: test hook for the OpenGL fallback */
+@@ -1643,14 +1753,17 @@
+ 
+ static void cpres_cache_free(void);   /* fwd: CPU-present resource cache */
+ static void osd_staging_free(void);
++static void arb_free_all(void);   /* C205 item 6 */
+ void vk_renderer_shutdown(void) {
+     if (!s_dev) return;
++    gr_worker_stop("renderer shutdown");   /* C205 item 1: no backend call in flight while the device goes */
+     p_vkDeviceWaitIdle(s_dev);
+ #if defined(PSX_HAVE_VK_BEETLE)
+     if (vkbeetle_requested()) { vkbeetle_shutdown(); s_beetle_on = 0; }
+ #endif
+     vk_gpu_sync_internal();   /* reclaim deferred staging before tearing down */
+     cpres_cache_free();       /* FMV CPU-present cached image + staging */
++    arb_free_all();           /* C205 item 6: async ring readback slots */
+     osd_staging_free();       /* host toast OSD staging */
+     for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
+         if (s_staging_cache[i].buf)
+@@ -1702,7 +1815,10 @@
+         if (s_fence[i])       p_vkDestroyFence(s_dev, s_fence[i], NULL);
+     }
+     destroy_swapchain();
+-    if (s_work_pool) p_vkDestroyCommandPool(s_dev, s_work_pool, NULL);
++    for (int i = 0; i < 2; i++)
++        if (s_work_pools[i]) { p_vkDestroyCommandPool(s_dev, s_work_pools[i], NULL); s_work_pools[i] = VK_NULL_HANDLE; }
++    s_work_pool = VK_NULL_HANDLE;
++    s_wp_used[0] = s_wp_used[1] = s_wp_busy[0] = s_wp_busy[1] = 0; s_prev_live = 0; s_pending_n = 0;
+     if (s_cmd_pool) p_vkDestroyCommandPool(s_dev, s_cmd_pool, NULL);
+     vk_pcache_save();   /* C205 item 2 */
+     if (s_pcache) { p_vkDestroyPipelineCache(s_dev, s_pcache, NULL); s_pcache = VK_NULL_HANDLE; }
+@@ -1829,6 +1945,11 @@
+             return;
+         }
+         s_osd_cap = bytes;
++    } else if (bytes) {
++        /* C205 item 3 (also Beetle, which never drained here): the previous present's OSD copy may still read
++         * s_osd_buf; wait for that present (one frame back, normally done) before overwriting it. */
++        uint32_t pf = (s_frame_idx + VK_FRAMES - 1u) % VK_FRAMES;
++        p_vkWaitForFences(s_dev, 1, &s_fence[pf], VK_TRUE, UINT64_MAX);
+     }
+     const int margin = 8;
+     VkDeviceSize off = 0;
+@@ -1959,6 +2080,7 @@
+     si.commandBufferCount = 1; si.pCommandBuffers = &cb;
+     si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_sem_render[fr];
+     p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]);
++    s_fence_gen[fr]++;   /* C205 item 3 */
+ 
+     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
+     pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &s_sem_render[fr];
+@@ -1971,6 +2093,21 @@
+     s_frame_idx++;
+ }
+ 
++/* C205 item 3: a present that reads the VRAM image on the GPU. Old: drain the queue first. New: submit what is recorded
++ * (no wait); the present CB starts with a global barrier against everything submitted before it (queue order), its fence
++ * then closes the epoch (c205_epoch_end). */
++static void c205_present_flush(void) {
++    if (c205_nowait()) flush_work(); else gpu_sync();
++}
++static void c205_present_barrier(VkCommandBuffer cb) {
++    if (!c205_nowait()) return;
++    VkMemoryBarrier mb = { VK_STRUCTURE_TYPE_MEMORY_BARRIER };
++    mb.srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
++    mb.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_MEMORY_READ_BIT;
++    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
++                           1, &mb, 0, NULL, 0, NULL);
++}
++
+ /* Compute a letterbox rect for the swapchain given a source aspect. */
+ static void letterbox(int sw, int sh, int aw, int ah, VkOffset3D off[2]) {
+     /* center-fit aw:ah inside sw x sh */
+@@ -2031,9 +2168,10 @@
+     if (s_beetle_on) return beetle_present(disp_x, disp_y, w, h, linear, force_4_3);
+ #endif
+     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
+-    flush_tex_batch(); flush_geometry(); gpu_sync();   /* drain all draws; VRAM in TRANSFER_SRC */
++    flush_tex_batch(); flush_geometry(); c205_present_flush();   /* all draws submitted; VRAM in TRANSFER_SRC */
+     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
+     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
++    c205_present_barrier(cb);
+ 
+     int S = s_scale;
+     img_barrier(cb, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+@@ -2064,6 +2202,7 @@
+                      1, &blit, linear ? VK_FILTER_LINEAR : VK_FILTER_NEAREST);
+ 
+     finish_present(cb, sc, idx, fr);
++    if (c205_nowait()) c205_epoch_end(fr);   /* C205 item 3 */
+     perf_snapshot_present();
+     return 1;
+ }
+@@ -2199,9 +2338,10 @@
+         if (s_wide_img[k] && s_wide_base[k] == disp_x) { i = k; break; }
+     if (i < 0) return 0;
+     flush_cpu_upload();
+-    flush_tex_batch(); flush_geometry(); gpu_sync();
++    flush_tex_batch(); flush_geometry(); c205_present_flush();
+     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
+     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1;  /* frame skipped/recreated */
++    c205_present_barrier(cb);
+ 
+     int S = s_scale;
+     img_barrier(cb, sc, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+@@ -2237,6 +2377,7 @@
+     img_to(cb, s_wide_img[i], &s_wide_layout[i], VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+ 
+     finish_present(cb, sc, idx, fr);
++    if (c205_nowait()) c205_epoch_end(fr);   /* C205 item 3 */
+     perf_snapshot_present();
+     return 1;
+ }
+@@ -2466,7 +2607,10 @@
+                         int src_div, int sox, int soy, int plain, int mark_pack) {
+     if (w <= 0 || h <= 0) return;
+     s_perf_cur.blits++;
+-    if (s_ds_blit_idx >= BLIT_DESC_RING) gpu_sync();   /* ring exhausted: drain, reset idx */
++    if ((uint32_t)s_ds_blit_idx >= c205_limit(&s_ring_ds)) {    /* C205 item 3: ring end = oldest in-flight epoch */
++        if (c205_ring_room(&s_ring_ds, 1)) s_ds_blit_idx = 0;
++        else gpu_sync();   /* ring exhausted: drain, reset idx */
++    }
+     VkDescriptorSet ds = s_ds_blit_ring[s_ds_blit_idx++];
+     VkDescriptorImageInfo ii = { s_samp, src_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+     VkWriteDescriptorSet wr = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+@@ -2632,7 +2776,10 @@
+     /* Submit 2: one render pass, N scissored 2-draw blits upload-image -> hr
+      * (plain blit semantics, matching vram_upload_block's blit_region call:
+      * mask writes off, no pack mark — uploaded content IS the CPU data). */
+-    if (s_ds_blit_idx >= BLIT_DESC_RING) gpu_sync();
++    if ((uint32_t)s_ds_blit_idx >= c205_limit(&s_ring_ds)) {
++        if (c205_ring_room(&s_ring_ds, 1)) s_ds_blit_idx = 0;
++        else gpu_sync();
++    }
+     VkDescriptorSet ds = s_ds_blit_ring[s_ds_blit_idx++];
+     VkDescriptorImageInfo ii = { s_samp, s_up_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
+     VkWriteDescriptorSet wr = { VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET };
+@@ -2706,6 +2853,100 @@
+     s_gpu_dirty = 0;
+ }
+ 
++/* ---- C205 item 6 (Infrastructure #27): asynchronous VRAM readback for the dev display ring --------------------
++ * The debug server's display ring (developer tools) wants each vblank's display rect + full VRAM. Through ensure_cpu
++ * that is a full pack + copy + vkQueueWaitIdle per vblank (~1.9 ms of the emulation thread, C205a). Here the same pack
++ * + copy is recorded into the frame's work (a staging slot), and the pixels are taken once the GPU finished it, a
++ * present or two later (no wait); the data is still that vblank's. The CPU mirror / s_gpu_dirty are not touched: guest
++ * VRAM reads keep syncing themselves exactly as with the ring off. PSX_C205_RING_ASYNC=0: the old synchronous path. */
++#define ARB_N 6
++static struct { VkBuffer buf; VkDeviceMemory mem; void *map; uint64_t seq; uint32_t tag; int busy; } s_arb[ARB_N];
++int vk_renderer_async_ring_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C205_RING_ASYNC"); on = !(e && e[0] == '0'); }
++    extern int psx_netplay_active(void);
++    return on && s_ctx_ok && s_ready && !BEETLE_ON && s_vram && !psx_netplay_active();
++}
++int vk_renderer_async_vram_kick(uint32_t tag) {
++    if (!vk_renderer_async_ring_on()) return 0;
++    int k = -1;
++    for (int i = 0; i < ARB_N; i++) if (!s_arb[i].busy) { k = i; break; }
++    if (k < 0) return 0;
++    if (!s_arb[k].buf) {
++        VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
++        bci.size = (VkDeviceSize)VRAM_W * VRAM_H * 2; bci.usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT;
++        bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
++        if (p_vkCreateBuffer(s_dev, &bci, NULL, &s_arb[k].buf) != VK_SUCCESS) { s_arb[k].buf = VK_NULL_HANDLE; return 0; }
++        VkMemoryRequirements req; p_vkGetBufferMemoryRequirements(s_dev, s_arb[k].buf, &req);
++        VkMemoryAllocateInfo mi = { VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO };
++        mi.allocationSize = req.size;
++        mi.memoryTypeIndex = find_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                           VK_MEMORY_PROPERTY_HOST_COHERENT_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
++        if (mi.memoryTypeIndex == UINT32_MAX)
++            mi.memoryTypeIndex = find_mem_type(req.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                               VK_MEMORY_PROPERTY_HOST_COHERENT_BIT);
++        if (mi.memoryTypeIndex == UINT32_MAX || p_vkAllocateMemory(s_dev, &mi, NULL, &s_arb[k].mem) != VK_SUCCESS) {
++            p_vkDestroyBuffer(s_dev, s_arb[k].buf, NULL); s_arb[k].buf = VK_NULL_HANDLE; return 0;
++        }
++        p_vkBindBufferMemory(s_dev, s_arb[k].buf, s_arb[k].mem, 0);
++        if (p_vkMapMemory(s_dev, s_arb[k].mem, 0, bci.size, 0, &s_arb[k].map) != VK_SUCCESS) {
++            p_vkDestroyBuffer(s_dev, s_arb[k].buf, NULL); p_vkFreeMemory(s_dev, s_arb[k].mem, NULL);
++            s_arb[k].buf = VK_NULL_HANDLE; s_arb[k].mem = VK_NULL_HANDLE; return 0;
++        }
++    }
++    flush_cpu_upload();   /* as ensure_cpu: pending CPU writes, open batches, then a full pack */
++    flush_tex_batch(); flush_geometry();
++    rect_add(&s_pack_dirty, 0, 0, VRAM_W - 1, VRAM_H - 1);
++    pack_flush();
++    VkCommandBuffer cb = begin_oneshot();
++    if (!cb) return 0;
++    img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    VkBufferImageCopy rc = {0};
++    rc.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; rc.imageSubresource.layerCount = 1;
++    rc.imageExtent.width = VRAM_W; rc.imageExtent.height = VRAM_H; rc.imageExtent.depth = 1;
++    p_vkCmdCopyImageToBuffer(cb, s_raw_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, s_arb[k].buf, 1, &rc);
++    VkBufferMemoryBarrier bb = { VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER };
++    bb.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT; bb.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
++    bb.srcQueueFamilyIndex = bb.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    bb.buffer = s_arb[k].buf; bb.size = VK_WHOLE_SIZE;
++    p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0, 0, NULL, 1, &bb, 0, NULL);
++    img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    end_oneshot(cb);
++    s_arb[k].seq = ++s_seq_now; s_arb[k].tag = tag; s_arb[k].busy = 1;
++    return 1;
++}
++/* Deliver the oldest finished readback (copy 1024x512 halfwords to out, *tag = its kick tag): 1, else 0.
++ * wait = 1: finish it now (fence wait, or a drain when its epoch is still open). */
++int vk_renderer_async_vram_poll(int wait, uint32_t *tag, uint16_t *out) {
++    int k = -1;
++    for (int i = 0; i < ARB_N; i++)
++        if (s_arb[i].busy && (k < 0 || s_arb[i].seq < s_arb[k].seq)) k = i;
++    if (k < 0) return 0;
++    uint64_t q = s_arb[k].seq;
++    if (q > s_seq_done) {
++        for (int i = 0; i < 2 && q > s_seq_done; i++) {          /* ended epochs: done once their present fence is */
++            if (!s_wp_busy[i] || s_wp_seq_end[i] < q || i == s_wp) continue;
++            uint32_t f = s_wp_fence[i];
++            int signaled = s_fence_gen[f] != s_wp_gen[i] || p_vkGetFenceStatus(s_dev, s_fence[f]) == VK_SUCCESS;
++            if (signaled || wait) c205_pool_wait(i);
++        }
++        if (q > s_seq_done) {
++            if (!wait) return 0;
++            gpu_sync();                                          /* still in the open epoch */
++        }
++    }
++    if (out) memcpy(out, s_arb[k].map, (size_t)VRAM_W * VRAM_H * 2);
++    if (tag) *tag = s_arb[k].tag;
++    s_arb[k].busy = 0;
++    return 1;
++}
++static void arb_free_all(void) {
++    for (int i = 0; i < ARB_N; i++) {
++        if (s_arb[i].buf) { p_vkUnmapMemory(s_dev, s_arb[i].mem); p_vkDestroyBuffer(s_dev, s_arb[i].buf, NULL); p_vkFreeMemory(s_dev, s_arb[i].mem, NULL); }
++        memset(&s_arb[i], 0, sizeof s_arb[i]);
++    }
++}
++
+ /* ---- backend vtable ---------------------------------------------------- */
+ /* Also initialize the software renderer on the SAME VRAM array so a failed
+  * Vulkan context creation can fall back to software cleanly (mirrors how the GL
+@@ -3075,10 +3316,12 @@
+ }
+ /* Ensure room for `need` verts (flush mid-batch only between primitives). */
+ static void ensure_room(uint32_t need) {
+-    if (s_vbase + s_vcount + need > VK_VBUF_VERTS) {
++    if (s_vbase + s_vcount + need > c205_limit(&s_ring_v)) {     /* C205 item 3: ring end = oldest in-flight epoch */
+         flush_geometry();
+-        if (s_vbase + need > VK_VBUF_VERTS)
+-            gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
++        if (s_vbase + need > c205_limit(&s_ring_v)) {
++            if (c205_ring_room(&s_ring_v, need)) s_vbase = 0;   /* next lap, previous epochs finished */
++            else gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
++        }
+     }
+ }
+ /* Open / continue an untextured batch with the current blend/mask state; drains
+@@ -3363,10 +3606,12 @@
+          s_texfilter != s_tb_filter ||
+          twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
+         flush_tex_batch();
+-    if (s_tbase + s_tcount + 3 > VK_TBUF_VERTS) {
++    if (s_tbase + s_tcount + 3 > c205_limit(&s_ring_t)) {        /* C205 item 3: see ensure_room */
+         flush_tex_batch();
+-        if (s_tbase + 3 > VK_TBUF_VERTS)
+-            gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
++        if (s_tbase + 3 > c205_limit(&s_ring_t)) {
++            if (c205_ring_room(&s_ring_t, 3)) s_tbase = 0;
++            else gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
++        }
+     }
+     if (s_tcount == 0) {
+         s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/host_c201.c psxrecomp/runtime/src/host_c201.c
+--- base_runtime/src/host_c201.c	2026-11-06 00:34:15.020963800 +0100
++++ psxrecomp/runtime/src/host_c201.c	2026-11-06 04:03:59.127958900 +0100
+@@ -107,6 +107,7 @@
+ static char s_gpu_gl[128], s_gpu_vk[128], s_renderer[32];
+ static char s_eco[48] = "not tried", s_prio[32] = "not tried", s_pcore[64] = "not tried";
+ static int s_classes, s_top_class;       /* CPU efficiency classes on this machine, the most performant one */
++static ULONG s_top_ids[256], s_top_n, s_low_ids[256], s_low_n;   /* C205: CPU set ids of the top / lowest class */
+ static unsigned char s_class_of[256];    /* group * 64 + logical index -> efficiency class */
+ 
+ static int env_off(const char *name) {
+@@ -145,11 +146,23 @@
+     }
+     s_top_class = top < 0 ? 0 : top;
+     for (int c = 0; c < 32; c++) if (seen & (1u << c)) s_classes++;
++    int low = 255;
++    for (ULONG off = 0; off + 20 <= len;) {
++        DWORD size = *(DWORD *)(buf + off);
++        if (size < 20) break;
++        if (*(DWORD *)(buf + off + 4) == 0 && buf[off + 18] < low) low = buf[off + 18];
++        off += size;
++    }
++    s_top_n = s_low_n = 0;
+     for (ULONG off = 0; off + 20 <= len;) {
+         DWORD size = *(DWORD *)(buf + off);
+         if (size < 20) break;
+         if (*(DWORD *)(buf + off + 4) == 0 && buf[off + 18] == (unsigned char)s_top_class && *nids < cap)
+             ids[(*nids)++] = *(DWORD *)(buf + off + 8);
++        if (*(DWORD *)(buf + off + 4) == 0 && buf[off + 18] == (unsigned char)s_top_class && s_top_n < 256)
++            s_top_ids[s_top_n++] = *(DWORD *)(buf + off + 8);
++        if (*(DWORD *)(buf + off + 4) == 0 && buf[off + 18] == (unsigned char)low && s_low_n < 256)
++            s_low_ids[s_low_n++] = *(DWORD *)(buf + off + 8);
+         off += size;
+     }
+     free(buf);
+@@ -267,6 +280,41 @@
+     fflush(stdout);
+ }
+ 
++/* C205 (Infrastructure #27): placement of a helper thread, called by the thread itself.
++ * kind 0 (GPU worker: the emulation thread waits on it at fences) = like the emulation thread: EcoQoS opt-out, ABOVE_NORMAL,
++ * the top core class (P-cores) on hybrid CPUs. kind 1 (dev-tool / rewind background workers) = EcoQoS ON (efficiency
++ * mode), BELOW_NORMAL, the lowest core class (E-cores) where present. Writes a short description into out. */
++void host_c205_thread_setup(int kind, const char *name, char *out, int cap) {
++    HMODULE k = GetModuleHandleA("kernel32.dll");
++    if (name && k) {
++        typedef HRESULT (WINAPI *PFN_SetThreadDescription)(HANDLE, PCWSTR);
++        PFN_SetThreadDescription sd = (PFN_SetThreadDescription)(void *)GetProcAddress(k, "SetThreadDescription");
++        wchar_t w[64]; int i = 0;
++        for (; name[i] && i < 63; i++) w[i] = (wchar_t)(unsigned char)name[i];
++        w[i] = 0;
++        if (sd) sd(GetCurrentThread(), w);
++    }
++    if (env_off("PSX_C201")) { if (out) snprintf(out, cap, "untuned (PSX_C201=0)"); return; }
++    PFN_SetThreadInformation sti = k ? (PFN_SetThreadInformation)(void *)GetProcAddress(k, "SetThreadInformation") : NULL;
++    int eco = 0;
++    if (sti && !env_off("PSX_C201_ECO")) {
++        C201_POWER_THROTTLING_STATE s = { 1, 0x1, kind == 1 ? 0x1u : 0u };   /* EXECUTION_SPEED: on (1) only for kind 1 */
++        eco = sti(GetCurrentThread(), 3 /* ThreadPowerThrottling */, &s, sizeof s) ? 1 : 0;
++    }
++    int pr = SetThreadPriority(GetCurrentThread(), kind == 0 ? THREAD_PRIORITY_ABOVE_NORMAL : kind == 2 ? THREAD_PRIORITY_NORMAL
++                                                                                           : THREAD_PRIORITY_BELOW_NORMAL);
++    int cs = 0;
++    PFN_SetThreadSelectedCpuSets ss = k ? (PFN_SetThreadSelectedCpuSets)(void *)GetProcAddress(k, "SetThreadSelectedCpuSets") : NULL;
++    if (ss && s_classes >= 2 && !env_off("PSX_C201_PCORE")) {
++        if (kind == 0 && s_top_n >= 2) cs = ss(GetCurrentThread(), s_top_ids, s_top_n) ? 1 : 0;
++        if (kind >= 1 && s_low_n >= 1) cs = ss(GetCurrentThread(), s_low_ids, s_low_n) ? 2 : 0;
++    }
++    if (out) snprintf(out, cap, "%s, %s, %s", kind != 1 ? (eco ? "EcoQoS opted out" : "EcoQoS unchanged")
++                                                        : (eco ? "EcoQoS on" : "EcoQoS unchanged"),
++                      pr ? (kind == 0 ? "above normal" : kind == 2 ? "normal" : "below normal") : "priority unchanged",
++                      cs == 1 ? "P-cores" : cs == 2 ? "E-cores" : s_classes >= 2 ? "any core (sets failed)" : "any core (no hybrid CPU)");
++}
++
+ void host_c201_set_gpu(const char *api, const char *name) {
+     if (!api || !name) return;
+     if (!strcmp(api, "opengl")) snprintf(s_gpu_gl, sizeof s_gpu_gl, "%s", name);
+@@ -314,7 +362,8 @@
+     FILETIME c, e, kt, ut;
+     return s_thread && GetThreadTimes(s_thread, &c, &e, &kt, &ut) ? ft64(kt, ut) : 0;
+ }
+-uint64_t host_c202_busy(void) { return (uint64_t)(thread_cpu100ns() / 10u); }   /* C202b */
++uint64_t gr_worker_wait_us(void);
++uint64_t host_c202_busy(void) { return (uint64_t)(thread_cpu100ns() / 10u) + gr_worker_wait_us(); }   /* C202b; C205: + GPU worker waits */
+ static ULONGLONG process_cpu100ns(void) {
+     FILETIME c, e, kt, ut;
+     return GetProcessTimes(GetCurrentProcess(), &c, &e, &kt, &ut) ? ft64(kt, ut) : 0;
+@@ -369,6 +418,9 @@
+         s_tsc0 = s_last = __rdtsc(); s_qpc0 = (uint64_t)q.QuadPart;
+         s_thr0 = thread_cpu100ns(); s_proc0 = process_cpu100ns();
+         c205_reset();
++        { char t[8]; (void)gr_worker_json(t, (int)sizeof t, 0, 1); }   /* C205 #27: worker counters too */
++        { extern int debug_server_trace_worker_json(char *, int, unsigned, int); char t[8];
++          (void)debug_server_trace_worker_json(t, (int)sizeof t, 0, 1); }
+         g_hprof_on = 1;
+         return snprintf(out, cap, "{\"started\":1}");
+     }
+@@ -398,6 +450,12 @@
+         n--;
+         n += snprintf(out + n, cap - n, ",");
+         if (n < cap) n += c205_json(out + n, cap - n, s_vb);
++        if (n < cap - 2) {                                 /* C205 #27: GPU / helper worker counters */
++            int k = gr_worker_json(out + n + 1, cap - n - 1, s_vb, 0);
++            if (k > 0) { out[n] = ','; n += 1 + k; }
++            extern int debug_server_trace_worker_json(char *, int, unsigned, int);
++            if (n < cap - 2) { k = debug_server_trace_worker_json(out + n + 1, cap - n - 1, s_vb, 0); if (k > 0) { out[n] = ','; n += 1 + k; } }
++        }
+         if (n < cap) n += snprintf(out + n, cap - n, "}");
+     }
+     return n < cap ? n : cap - 1;
+@@ -409,6 +467,7 @@
+ void host_c201_startup(void) {}
+ void host_c201_set_gpu(const char *a, const char *n) { (void)a; (void)n; }
+ void host_c201_after_renderer(const char *r) { (void)r; }
++void host_c205_thread_setup(int kind, const char *name, char *out, int cap) { (void)kind; (void)name; if (out && cap > 0) snprintf(out, cap, "untuned"); }
+ void hprof_vblank_sample(void) {}
+ uint64_t host_c202_busy(void) { return 0; }
+ int  host_prof_json(char *out, int cap, int reset) { (void)reset; return cap > 2 ? snprintf(out, cap, "{}") : 0; }
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/main.cpp psxrecomp/runtime/src/main.cpp
+--- base_runtime/src/main.cpp	2026-11-05 21:26:40.420921500 +0100
++++ psxrecomp/runtime/src/main.cpp	2026-11-06 03:30:22.844107900 +0100
+@@ -30,7 +30,8 @@
+ #include "png_write.h"       /* png_write_rgb — present_shot readback */
+ #include "overlay_capture.h"
+ #include "overlay_loader.h"
+-extern "C" int g_psx_dev_tools;   /* C110 (debug_server.c) */
++extern "C" int g_psx_dev_on;      /* C110 (debug_server.c); C205 item 6: the developer-tools switch */
++extern "C" void psx_dev_flags_update(void);
+ #include "autocompile.h"
+ #include "code_provider.h"
+ extern "C" void psx_event_step_conservative_env_init(void);
+@@ -7772,6 +7773,7 @@
+     }
+ 
+     /* ---- Display from our VRAM ---- */
++    GR_FENCE(C205_S_DISPLAY);   /* driver_personal C205 item 1: every queued draw done before the scanout reads */
+     probe_reached = 1;
+     uint32_t w = 0, h = 0;
+     uint32_t present_w = 0;  /* display width actually presented (w + native-wide EXTRA) */
+@@ -8256,6 +8258,7 @@
+ 
+ static void sdl_vblank_present(void) {
+     hprof_vblank_sample();                       /* driver_personal C201: foreground / core class / clock samples */
++    gr_worker_vblank();                          /* driver_personal C205 item 1: netplay switches the GPU worker off */
+     HPROF_BEGIN(c201_hp, HPROF_HOST);   /* the body: HOST, with MODS / REWIND / PRESENT / PACE inside */
+     NetplayVblankEpilogue ep = sdl_vblank_present_body();
+     HPROF_END(c201_hp);
+@@ -14274,12 +14277,13 @@
+ #ifndef PSX_NO_DEBUG_TOOLS
+         {   /* C110 (driver_personal): the TCP debug server + recorders only as developer tools: --debug-port on the
+              * command line (test copies, tools) or a plugin's request (driver.personal dev-mode, activated above). */
+-            if (cli_debug_port > 0) g_psx_dev_tools = 1;
+-            if (g_psx_dev_tools) debug_server_init(debug_port);
++            if (cli_debug_port > 0) g_psx_dev_on = 1;
++            if (g_psx_dev_on) debug_server_init(debug_port);
+             if (const char* e = std::getenv("PSX_RECORDERS_OFF"))   /* measurement: server up, recorders off */ {
+-                if (e[0] == '1') g_psx_dev_tools = 0;
++                if (e[0] == '1') g_psx_dev_on = 0;
+             }
+-            if (!g_psx_dev_tools) std::printf("psxrecomp: developer tools off (no debug server, no recorders)\n");
++            psx_dev_flags_update();   /* C205 item 6 */
++            if (!g_psx_dev_on) std::printf("psxrecomp: developer tools off (no debug server, no recorders)\n");
+         }
+ #else
+         (void)debug_port;
+@@ -14314,6 +14318,7 @@
+ 
+   if (g_headless) {
+     std::fprintf(stdout, "psxrecomp: headless frontend enabled\n");
++    gr_worker_start();   /* driver_personal C205 item 1: the GPU worker for the headless software renderer too */
+   } else {
+     /* ---- SDL init ---- */
+     /* Scale quality governs SDL's logical-size -> window scaling. Linear when
+@@ -14597,6 +14602,7 @@
+     latency_ring_set_backend(g_vk_active ? "vulkan" : g_gl_active ? "opengl" : "software");
+     host_c201_after_renderer(g_vk_active ? (vkbeetle_active() ? "vulkan-beetle" : "vulkan")
+                                          : g_gl_active ? "opengl" : "software");   /* driver_personal C201 */
++    gr_worker_start();   /* driver_personal C205 item 1: GPU worker thread (PSX_C205_GPU_WORKER=1; software / Beetle) */
+     latency_ring_set_present_mode(present_effective_swap_interval());
+     /* Title bar shows the clean game title (set at window creation); the active
+      * renderer is reported via the debug server / config, not appended here. */
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/memory.c psxrecomp/runtime/src/memory.c
+--- base_runtime/src/memory.c	2026-11-05 21:24:00.122990100 +0100
++++ psxrecomp/runtime/src/memory.c	2026-11-06 03:30:22.831593000 +0100
+@@ -1050,7 +1050,8 @@
+  * the watch-word last-writer table tracks the exact producing store. No-op
+  * unless the parity ring is armed. */
+ extern void parity_trace_note_write(uint32_t addr, uint32_t width, uint32_t writer_pc);
+-extern int g_psx_dev_tools;   /* C202 */
++extern int g_parity_trace_armed;   /* C205 item 6 (Infrastructure #27): skip the call while disarmed */
++extern int g_psx_dev_on;      /* C202; C205 item 6: the developer-tools switch (g_psx_dev_tools = block observers) */
+ 
+ /* Effective writer PC for provenance: during a DMA transfer the last CPU-store
+  * PC is stale/unrelated, so attribute DMA-sourced RAM writes to the PC that
+@@ -1781,9 +1782,9 @@
+             }
+         }
+         if (phys == D44_PHYS) d44_note(phys, read_ram_word(phys), val);
+-        if (g_psx_dev_tools) {   /* C202: both return at once without dev tools; skip the calls */
++        if (g_psx_dev_on) {   /* C202: both return at once without dev tools; skip the calls */
+             debug_server_trace_write_check(phys, read_ram_word(phys), val, 4);
+-            parity_trace_note_write(phys, 4, effective_store_pc());
++            if (g_parity_trace_armed) parity_trace_note_write(phys, 4, effective_store_pc());
+         }
+         card_data_writes_check(phys, val, 4);
+         dirty_ram_mark_kernel_write(phys);
+@@ -1911,9 +1912,9 @@
+     uint32_t phys = psx_phys_addr(addr);
+ 
+     if (phys < RAM_SIZE) {
+-        if (g_psx_dev_tools) {   /* C202: both return at once without dev tools; skip the calls */
++        if (g_psx_dev_on) {   /* C202: both return at once without dev tools; skip the calls */
+             debug_server_trace_write_check(phys, (uint32_t)read_ram_half(phys), (uint32_t)val, 2);
+-            parity_trace_note_write(phys, 2, effective_store_pc());
++            if (g_parity_trace_armed) parity_trace_note_write(phys, 2, effective_store_pc());
+         }
+         card_data_writes_check(phys, (uint32_t)val, 2);
+         dirty_ram_mark_kernel_write(phys);
+@@ -2250,9 +2251,9 @@
+     uint32_t phys = psx_phys_addr(addr);
+ 
+     if (phys < RAM_SIZE) {
+-        if (g_psx_dev_tools) {   /* C202: both return at once without dev tools; skip the calls */
++        if (g_psx_dev_on) {   /* C202: both return at once without dev tools; skip the calls */
+             debug_server_trace_write_check(phys, (uint32_t)ram[phys], (uint32_t)val, 1);
+-            parity_trace_note_write(phys, 1, effective_store_pc());
++            if (g_parity_trace_armed) parity_trace_note_write(phys, 1, effective_store_pc());
+         }
+         card_data_writes_check(phys, (uint32_t)val, 1);
+         dirty_ram_mark_kernel_write(phys);
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/mod_runtime.cpp psxrecomp/runtime/src/mod_runtime.cpp
+--- base_runtime/src/mod_runtime.cpp	2026-11-01 00:37:38.676666600 +0100
++++ psxrecomp/runtime/src/mod_runtime.cpp	2026-11-06 03:30:22.844608200 +0100
+@@ -1573,5 +1573,6 @@
+ }
+ 
+ /* C110 (driver_personal): a trusted plugin turns the developer tools on (debug server + recorders); call at activation. */
+-extern "C" int g_psx_dev_tools;
+-extern "C" void psx_mod_request_dev_tools(void) { g_psx_dev_tools = 1; }
++extern "C" int g_psx_dev_on;      /* C205 item 6: the developer-tools switch (debug_server.c) */
++extern "C" void psx_dev_flags_update(void);
++extern "C" void psx_mod_request_dev_tools(void) { g_psx_dev_on = 1; psx_dev_flags_update(); }
+diff -ruN --strip-trailing-cr -x overlay_codegen_hash.h base_runtime/src/parity_trace.c psxrecomp/runtime/src/parity_trace.c
+--- base_runtime/src/parity_trace.c	2026-10-26 22:39:53.279154500 +0100
++++ psxrecomp/runtime/src/parity_trace.c	2026-11-06 03:30:22.840602900 +0100
+@@ -60,7 +60,8 @@
+     s_rseq = 0;
+ }
+ 
+-void parity_trace_arm(int on)        { s_armed = on ? 1u : 0u; }
++int g_parity_trace_armed;   /* C205 item 6: memory.c skips the per-store call while disarmed */
++void parity_trace_arm(int on)        { s_armed = on ? 1u : 0u; g_parity_trace_armed = (int)s_armed; }
+ void parity_trace_reset(void)        {
+     s_seq = 0; s_frozen = 0; memset(s_ring, 0, sizeof(s_ring));
+     s_rseq = 0; memset(s_rring, 0, sizeof(s_rring));
+@@ -135,8 +136,8 @@
+ 
+ void parity_trace_note_write(uint32_t addr, uint32_t width, uint32_t writer_pc)
+ {
+-    extern int g_psx_dev_tools;
+-    if (!g_psx_dev_tools) return;   /* C110 */
++    extern int g_psx_dev_on;
++    if (!g_psx_dev_on) return;   /* C110 (C205: g_psx_dev_on) */
+     if (!s_armed || s_frozen) return;
+     uint32_t pa    = addr & 0x1FFFFFFFu;
+     uint32_t pa_hi = pa + (width ? width : 1u);

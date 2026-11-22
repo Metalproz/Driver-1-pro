@@ -1,0 +1,208 @@
+--- a/psxrecomp/runtime/src/mod_runtime.cpp
++++ b/psxrecomp/runtime/src/mod_runtime.cpp
+@@ -155,26 +155,39 @@
+     state().error = error;
+ }
+ 
++/* C166 (driver_personal, Infrastructure #6 31.10.): mark a range executable-dirty only when the write CHANGES RAM. After a
++ * savestate restore / rewind the plan is re-applied over RAM that already holds the patched bytes (= the compiled image);
++ * marking every patched page dirty sent ~all of the game's text to the interpreter for the rest of the session, where
++ * local jal chains skipped the mod function-entry hooks (car packs: H-tex / H-model never ran -> 'loads the Buick'). */
++static int c166_off(void) {     /* PSX_C166_OFF=1: the old behaviour (A/B tests) */
++    static int v = -1;
++    if (v < 0) { const char* e = std::getenv("PSX_C166_OFF"); v = (e && e[0] == '1') ? 1 : 0; }
++    return v;
++}
++static bool write_bytes_changed(uint32_t at, const std::vector<uint8_t>& bytes) {
++    bool changed = c166_off() != 0;
++    for (size_t i = 0; i < bytes.size(); ++i) {
++        if (psx_read_byte(at + (uint32_t)i) != bytes[i]) changed = true;
++        psx_write_byte(at + (uint32_t)i, bytes[i]);
++    }
++    return changed;
++}
++
+ void apply_main_write(const ModResolution::Write& write) {
+     if (write.fields.empty()) {
+-        for (size_t i = 0; i < write.replacement.size(); ++i)
+-            psx_write_byte((uint32_t)write.location + (uint32_t)i,
+-                           write.replacement[i]);
+-        dirty_ram_mark_executable_range(
+-            (uint32_t)write.location & 0x1FFFFFFFu,
+-            (uint32_t)write.replacement.size());
++        if (write_bytes_changed((uint32_t)write.location, write.replacement))
++            dirty_ram_mark_executable_range(
++                (uint32_t)write.location & 0x1FFFFFFFu,
++                (uint32_t)write.replacement.size());
+         return;
+     }
+     for (const ModResolution::Write::Field& field : write.fields) {
+-        for (size_t i = 0; i < field.replacement.size(); ++i)
+-            psx_write_byte(
+-                (uint32_t)write.location +
+-                    (uint32_t)field.offset + (uint32_t)i,
+-                field.replacement[i]);
+-        dirty_ram_mark_executable_range(
+-            ((uint32_t)write.location +
+-             (uint32_t)field.offset) & 0x1FFFFFFFu,
+-            (uint32_t)field.replacement.size());
++        if (write_bytes_changed((uint32_t)write.location + (uint32_t)field.offset,
++                                field.replacement))
++            dirty_ram_mark_executable_range(
++                ((uint32_t)write.location +
++                 (uint32_t)field.offset) & 0x1FFFFFFFu,
++                (uint32_t)field.replacement.size());
+     }
+ }
+ 
+@@ -1442,13 +1455,33 @@
+     return 1;
+ }
+ 
+-extern "C" void psx_mod_function_entry(CPUState* cpu, uint32_t address) {
++/* C166 (driver_personal, Infrastructure #6 31.10.): the dirty-RAM interpreter fires the hooks only at a DISPATCH entry; a
++ * jal / jalr whose callee is on a dirty page chains locally (no dispatch) and skipped them. The interpreter now calls
++ * psx_mod_function_entry_local_call at such a chained call; if the same transfer is later surfaced to a dispatch (pump
++ * boundary) or handed to the compiled function, that entry skips its one duplicate (g_mod_entry_skip_once; the interpreter
++ * clears it when it keeps running the callee locally). */
++extern "C" uint32_t g_mod_entry_skip_once = 0;
++static void fire_function_entry_plugins(CPUState* cpu, uint32_t address) {
+     using namespace PSXRecompV4;
+-    if (!cpu) return;
+     for (const FunctionEntryPlugin& plugin : function_entry_plugins()) {
+         if (plugin.address == address) plugin.callback(cpu, address);
+     }
+ }
++extern "C" void psx_mod_function_entry(CPUState* cpu, uint32_t address) {
++    if (!cpu) return;
++    if (g_mod_entry_skip_once) {
++        uint32_t skip = g_mod_entry_skip_once;
++        g_mod_entry_skip_once = 0;
++        if (skip == address) return;
++    }
++    fire_function_entry_plugins(cpu, address);
++}
++extern "C" void psx_mod_function_entry_local_call(CPUState* cpu, uint32_t address) {
++    if (!cpu || PSXRecompV4::c166_off()) return;
++    g_mod_entry_skip_once = 0;
++    fire_function_entry_plugins(cpu, address);
++    g_mod_entry_skip_once = address;
++}
+ 
+ extern "C" int mod_runtime_disc_overlay_covers(uint32_t lba) {
+     using namespace PSXRecompV4;
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -8132,6 +8132,22 @@
+ /* Deterministic harness receipt: unlike the savestate acknowledgement above,
+  * this reports the safe-boundary completion generation after savestate_poll
+  * has actually applied or rejected the request. */
++/* driver_personal (Infrastructure #6, C166): the rewind panel from the test runner: {"cmd":"rewind","op":"open"|"move"|"accept"|"cancel","delta":N} (the same calls as F8 / Select+R3, the panel arrows and accept). */
++static void handle_rewind(int id, const char *json)
++{
++    extern int psx_rewind_toggle(void); extern int psx_rewind_accept(void); extern int psx_rewind_cancel(void);
++    extern void psx_rewind_move(int delta); extern int psx_rewind_is_open(void); extern int psx_rewind_count(void); extern void psx_rewind_capture_stats(uint32_t out[5]); uint32_t cs[5]; psx_rewind_capture_stats(cs);
++    char op[16];
++    if (!json_get_str(json, "op", op, sizeof(op))) { send_err(id, "missing op"); return; }
++    int r = 1;
++    if (!strcmp(op, "open")) r = psx_rewind_is_open() ? 1 : psx_rewind_toggle();
++    else if (!strcmp(op, "move")) psx_rewind_move(json_get_int(json, "delta", -1));
++    else if (!strcmp(op, "accept")) r = psx_rewind_accept();
++    else if (!strcmp(op, "cancel")) r = psx_rewind_cancel();
++    else { send_err(id, "op must be open|move|accept|cancel"); return; }
++    send_fmt("{\"id\":%d,\"ok\":true,\"result\":%d,\"open\":%d,\"count\":%d,\"capture\":[%u,%u,%u,%u,%u]}", id, r, psx_rewind_is_open(), psx_rewind_count(), cs[0], cs[1], cs[2], cs[3], cs[4]);
++}
++
+ static void handle_savestate_status(int id, const char *json)
+ {
+     (void)json;
+@@ -13894,6 +13910,7 @@
+     { "input_route_stop",  handle_input_route_stop },
+     { "input_route_status",handle_input_route_status },
+     { "savestate",         handle_savestate },
++    { "rewind",            handle_rewind },
+     { "savestate_status",  handle_savestate_status },
+     { "turbo",             handle_turbo },
+     { "turbo_state",       handle_turbo_state },
+--- a/psxrecomp/runtime/src/dirty_ram_interp.c
++++ b/psxrecomp/runtime/src/dirty_ram_interp.c
+@@ -497,6 +497,9 @@
+ /* Forward decls from memory.c — used to read instruction bytes. */
+ extern uint8_t *memory_get_ram_ptr(void);
+ extern void dirty_ram_mark_executable_range(uint32_t phys, uint32_t len);
++/* C166 (driver_personal): mod function-entry hooks for jal / jalr chained locally (mod_runtime.cpp) */
++extern void psx_mod_function_entry_local_call(CPUState *cpu, uint32_t address);
++extern uint32_t g_mod_entry_skip_once;
+ 
+ /* MIPS instruction field decoders. */
+ static inline uint32_t op_field    (uint32_t i) { return (i >> 26) & 0x3Fu; }
+@@ -1725,6 +1728,7 @@
+                 int _r = dispatch_nonlocal_call(cpu, target, return_pc, next_pc_out);
+                 CRET(g_nl_exit_code | ((_r && g_nl_exit_code == CRES_NL_RET) ? 0x100u : 0u), _r);
+             }
++            psx_mod_function_entry_local_call(cpu, target);   /* C166: hooks on a locally chained call */
+             cpu->pc = target;
+             CRET(CRES_PCCHAIN, 1);
+ #undef CRET
+@@ -1938,6 +1942,7 @@
+             return dispatch_nonlocal_call(cpu, target, return_pc, next_pc_out);
+         }
+         XRES(XRES_PCCHAIN);
++        psx_mod_function_entry_local_call(cpu, target);   /* C166: hooks on a locally chained call */
+         cpu->pc = target;
+         return 1;
+ #undef XRES
+@@ -3298,6 +3303,7 @@
+                 pc = target;
+                 current_page = target_phys >> 12;
+                 current_page_dirty = 1; /* is_local_dirty_target proved it */
++                g_mod_entry_skip_once = 0;  /* C166: the callee runs here; its hooks already fired */
+                 if ((insns_executed & 0xFFF) == 0) {
+                     debug_server_poll();
+                     debug_server_wait_if_paused();
+--- a/psxrecomp/runtime/src/psx_rewind.c
++++ b/psxrecomp/runtime/src/psx_rewind.c
+@@ -140,6 +140,8 @@
+ }
+ float psx_rewind_slide(void) { return 0.f; }
+ 
++int psx_rewind_count(void) { return 0; }
++void psx_rewind_capture_stats(uint32_t out[5]) { for (int i = 0; i < 5; i++) out[i] = 0; }
+ #else /* PSX_HAS_RBENGINE_SNAP */
+ 
+ typedef struct RwThumb {
+@@ -457,6 +459,10 @@
+     return rewind_wanted() && s_configured && s_ring != NULL;
+ }
+ 
++static uint32_t s_cap_dbg[5];   /* driver_personal C166: attempts, no ring, unsafe pc, save failed, store failed */
++/* driver_personal (C166): snapshot count + capture attempt / failure counters for the debug command */
++int psx_rewind_count(void) { return (int)s_count; }
++void psx_rewind_capture_stats(uint32_t out[5]) { for (int i = 0; i < 5; i++) out[i] = s_cap_dbg[i]; }
+ int psx_rewind_is_open(void)
+ {
+     return s_open;
+@@ -488,18 +494,20 @@
+     uint32_t tick = s_frame;
+     uint32_t pc;
+ 
++    s_cap_dbg[0]++;
+     if (!cpu || !s_ring)
+-        return 0;
++        { s_cap_dbg[1]++; return 0; }
+     pc = rewind_resolve_resume_pc(cpu, resume_pc);
+     if (!psx_irq_resume_context_snapshot_safe_at(pc) || !resume_pc_ok(pc))
+-        return 0;
++        { s_cap_dbg[2]++; return 0; }
+     snap = *cpu;
+     snap.pc = pc;
+     if (!boot_state_save_buffer_raw(&snap, s_bios, s_entry, &blob, &len) ||
+         !blob || !len)
+-        return 0;
++        { s_cap_dbg[3]++; return 0; }
+     if (!rbe_snap_ring_store(s_ring, tick, blob, len)) {
+         free(blob);
++        s_cap_dbg[4]++;
+         return 0;
+     }
+     capture_thumb(thumb);

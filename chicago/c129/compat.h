@@ -11,9 +11,14 @@ typedef unsigned int u_int;
 #ifndef NULL
 #define NULL 0
 #endif
-#define MAX_CARS 20
+#define MAX_CARS 24                     // [C129] Driver 1: car 0 = player, 1..22 = AI (D2: 20)
+#define TANNER_COLLIDER_CARID (MAX_CARS)
 #define SPECIAL_CAR_SLOT 4
 #define CONTROL_TYPE_NONE 0
+#define CONTROL_TYPE_PLAYER 1
+#define CONTROL_TYPE_CIV_AI 2
+#define CONTROL_TYPE_PURSUER_AI 3
+#define CONTROL_TYPE_CUTSCENE 7
 
 struct VECTOR { int vx, vy, vz, pad; };
 struct SVECTOR { short vx, vy, vz, pad; };
@@ -98,7 +103,7 @@ enum {
 };
 enum { CIV_AI_THRUST_ACCELERATE = 0, CIV_AI_THRUST_STOP_AT_NODE = 1, CIV_AI_THRUST_STOP = 3, CIV_AI_THRUST_YIELD = 6 };
 
-struct CAR_COSMETICS { SVECTOR colBox; };
+struct CAR_COSMETICS { SVECTOR colBox; SVECTOR cog; };
 
 struct EXTRA_CIV_DATA {                // only what InitNodeList reads
     int surfInd;
@@ -112,7 +117,7 @@ struct EXTRA_CIV_DATA {                // only what InitNodeList reads
 
 struct CAR_DATA {
     struct {
-        struct { int t[3]; } where;
+        struct { short m[3][3]; int t[3]; } where;
         int direction;
         int wheel_speed;
         struct { VECTOR location; } oBox;
@@ -124,6 +129,10 @@ struct CAR_DATA {
     struct { CIV_STATE c; } ai;
     u_char id;
     u_char controlType;
+    u_char controlFlags;
+    int thrust;
+    int wheel_angle;
+    u_short totalDamage;
 };
 
 struct CDATA2D {
@@ -149,6 +158,8 @@ struct PLAYER_SHELL { int playerCarId; struct { int on; } horn; };
 #define DIFF_ANGLES_R(A, B, RANGE) (((((B) - (A)) + (RANGE >> 1)) & RANGE - 1) - (RANGE >> 1))
 #define DIFF_ANGLES(A, B)       DIFF_ANGLES_R(A, B, 4096)
 #define ABS(a)                  fst_abs(a)
+#define MAX(a, b)               ((a) > (b) ? (a) : (b))
+#define CAR_INDEX(cp)           (int)((cp) - car_data)
 static inline int fst_abs(int x) { return x < 0 ? -x : x; }
 
 #define IS_STRAIGHT_SURFACE(surfid) (((surfid) > -1) && ((surfid) & 0xFFFFE000) == 0 && ((surfid) & 0x1FFF) < NumDriver2Straights)
@@ -173,7 +184,7 @@ static inline int fst_abs(int x) { return x < 0 ? -x : x; }
 #define GET_NEXT_NODE(cp, relNode) (relNode + 1 > cp->ai.c.targetRoute + 12 ? relNode - 12 : relNode + 1)
 #define GET_NODE_ID(cp, node) int((node) - cp->ai.c.targetRoute)
 #define CIV_STATE_SET_CONFUSED(cp) \
-    cp->ai.c.thrustState = CIV_AI_THRUST_STOP; cp->ai.c.ctrlState = CIV_AI_CTRL_EMPTY;
+    cp->ai.c.thrustState = CIV_AI_THRUST_STOP; cp->ai.c.ctrlState = CIV_AI_CTRL_EMPTY; c129_conf_line = __LINE__;
 
 // --- globals (compat.cpp; the guest adapter fills them) ------------------------------------------------------------
 extern const short* rcossin_tbl;                // 4096 x (sin, cos), libgte's table (Driver 1's exe holds the same one)
@@ -185,6 +196,7 @@ extern CAR_DATA car_data[MAX_CARS + 2];
 extern PLAYER_SHELL MainPlayer;
 extern int CameraCnt, frameStart;
 extern int gCurrentMissionNumber, numParkedCars, maxParkedCars;
+extern int c129_conf_line;   // [C129] test aid: the source line of the last CIV_STATE_SET_CONFUSED
 extern char makeLimoPullOver, limoId, junctionLightsPhase[2];
 extern int makeNextNodeCtrlNode;
 extern int test42, test123, test555;
@@ -211,5 +223,28 @@ int CreateNewNode(CAR_DATA* cp);
 int CivFindStation(CAR_DATA* cp);
 int CivFindPointOnPath(CAR_DATA* cp, int station, VECTOR* ppoint);
 int CivSteerAngle(CAR_DATA* cp);
+
+// d2civ_ctrl.cpp (C129 phase 3)
+extern int brakeLength[MAX_CARS];
+extern int c129_horn_req[MAX_CARS + 1];
+extern int c129_tanner_on, c129_tanner_pos[3], c129_tanner_dir;
+extern char cookieCount;
+int InitCivState(CAR_DATA* cp, EXTRA_CIV_DATA* extraData);
+void SetUpTrafficLightPhase(void);
+int TrafficLightCycle(int exit);
+void AttemptUnPark(CAR_DATA* cp);
+int CivAccelTrafficRules(CAR_DATA* cp, int* distToNode);
+void SetUpCivCollFlags(void);
+int CivAccel(CAR_DATA* cp);
+int CivControl(CAR_DATA* cp);
+int c129_road_in_cell(int x, int z);
+int GetSurfaceIndex(VECTOR* pos);
+extern int (*c129_ric_fn)(int x, int z);     // [C261] Driver 2's RoadInCell (plugin), NULL = c129_road_in_cell
+extern int c129_cop_ping;
+extern int c129_xd_mult, c129_xd_fx, c129_xd_fz, c129_xd_cos;   // C300 (#96): Extra-draw forward ping ring
+extern int c129_ping_cookie;   // [C353 #115] a stored chase ping's cookie (-1 = none)
+extern int c129_limo_ping, c129_player_siren;   // [C268 #87] M33: PingInCivCar(666) / the player's police car (Driver 1 cop mode)                     // [C261] PingIn as Driver 2's requestCopCar
+extern int (*c129_ric_y_fn)(int x, int z, int* vy);   // [C285] RoadInCell + the road plane's level (pos->vy)
+int c129_pingin_place(CAR_DATA* newCar, int baseX, int baseY, int baseZ, EXTRA_CIV_DATA* civDatOut, int* pos, int* dirOut, int* laneOut);
 
 #endif

@@ -1,0 +1,98 @@
+{
+ "what": "#87: Driver 2's M7 with its mission events (CHI_U2_BRIDGES=1): bridges 1-4 held up, bridge 5 held down until T15, LORRY trucks T10 (across bridge 5's north end, z 191.5k) and T11 (both ends of the compound's east-west road z 247k: the 'This way is blocked' point T13). Driver 2's way out (offroad.py planner with the truck boxes and the raised leaves of bridges 1-4): the yard's west arch -> south through the compound's alleys to its south-east exit onto the north-south road x -271360 at z ~201k (T10's trucks block it at z 191.5k) -> north on it to z ~305k (T11's 3 east trucks wall off the east bank at z 243-249.6k; the sliver south of them at z ~243.3k, planner radius 140-170, was not drivable in game: the bot stuck there 70 s) -> round the north end onto the east bank (x ~-266k) -> south along the bank to the stop-cops zone T15 (r 6000; the 2nd TriggerEvent 2 then raises bridge 5: 1.5 deg after 5 s, 15 deg after 10 s) -> through the wall gap (-268.9k, 188k) onto bridge 5 -> south over it to T14 (r 10398). ~457k D2. #78 / #79's lead (no trucks): devtest/infra87/m7_lead_79.json.",
+ "mission": 7,
+ "car_target": 8,
+ "route_from": [
+  -291119,
+  318664
+ ],
+ "legs": [
+  {
+   "to": [
+    -273048,
+    201240
+   ],
+   "grid": 1,
+   "avoid": [
+    1,
+    2,
+    3,
+    4,
+    5,
+    6,
+    7,
+    9
+   ],
+   "v": 5000,
+   "wins": [
+    160000
+   ]
+  },
+  {
+   "to": [
+    -271360,
+    305000
+   ],
+   "road": 1
+  },
+  {
+   "to": [
+    -266000,
+    300000
+   ],
+   "grid": 1,
+   "v": 5000,
+   "wins": [
+    48000
+   ]
+  },
+  {
+   "to": [
+    -266800,
+    220000
+   ],
+   "grid": 1,
+   "v": 8000,
+   "wins": [
+    96000
+   ]
+  },
+  {
+   "to": [
+    -267000,
+    190500
+   ],
+   "grid": 1,
+   "v": 6000,
+   "wins": [
+    48000
+   ]
+  },
+  {
+   "to": [
+    -271300,
+    186000
+   ],
+   "grid": 1,
+   "v": 5500
+  },
+  {
+   "to": [
+    -271300,
+    160000
+   ],
+   "road": 0
+  }
+ ],
+ "blocked_bridges": [
+  1,
+  2,
+  3,
+  4
+ ],
+ "multicar": [
+  10,
+  11
+ ],
+ "door_side": 1
+}

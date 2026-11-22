@@ -337,6 +337,49 @@ def _entry(e1, e2, d, loads):
 ENTRY_W = float(os.environ.get("CHI_POLISH_ENTRY_W", "0"))   # weight of switches at region entry (0: corr4)
 
 
+# --- C212 (Infrastructure #34, 06.11.): entry switches that FREEZE the game ---------------------
+# Driver 1's spool-sync wait (0x800334B4 -> 0x80032F98) holds the game while an area loads and the
+# car's cell is within 6 cells of the edge the firing entry points at (d 0: cell z > 24, 1: x > 24,
+# 2: z < 6, 3: x < 6; the direction is gp+0xAC0 = the last entry the switch rule examined, i.e.
+# for the own-area fallback the second entry's). An entry switch whose entry points back at the edge
+# the car just crossed therefore freezes the game for the whole load (~200 sectors, 1.2-1.4 s at 2x;
+# measured c212_area Chicago xd: 72 + 81 frozen vblanks, cell 0). CHI_C212_STALL_W > 0 adds these
+# crossings (street-weighted, both ways) to the entry search's cost; 0 = before.
+STALL_W = float(os.environ.get("CHI_C212_STALL_W", "0"))
+
+
+def _fire_dir(entries, ix, iz, loaded):
+    last = None
+    for area, d in entries:
+        if area == loaded:
+            continue
+        last = d
+        if (d == 0 and iz > BAND_HI) or (d == 1 and ix > BAND_HI) or (d == 2 and iz < BAND_LO) or (d == 3 and ix < BAND_LO):
+            return area, d
+    if loaded not in (entries[0][0], entries[1][0]):
+        return entries[1][0], last
+    return loaded, None
+
+
+def _guard(d, ix, iz):
+    return (d == 0 and iz > 24) or (d == 1 and ix > 24) or (d == 2 and iz < 6) or (d == 3 and ix < 6)
+
+
+def _stall(e1, e2, d, loads):
+    """Cell crossings of the edge (both ways) whose entry switch freezes the game (see above)."""
+    n = 0
+    for (x1, z1), (x2, z2) in _edge_cells(d):
+        for ea, eb, xa, za, xb, zb in ((e1, e2, x1, z1, x2, z2), (e2, e1, x2, z2, x1, z1)):
+            for L in loads:
+                if _fire(ea, xa, za, L) != L:
+                    continue
+                a, dd = _fire_dir(eb, xb, zb, L)
+                if a != L and dd is not None and _guard(dd, xb, zb):
+                    n += 1
+                    break
+    return n
+
+
 def fix_pingpong(connected: dict, region_area: dict, edge_weight=None, rounds=12):
     w = edge_weight or {}
     regs = sorted(connected)
@@ -360,6 +403,8 @@ def fix_pingpong(connected: dict, region_area: dict, edge_weight=None, rounds=12
             c += ww * _pp(ent, connected[q], d, ld)
             if ENTRY_W:
                 c += ENTRY_W * ww * _entry(ent, connected[q], d, ld)
+            if STALL_W:                                # C212: entry switches that freeze the game
+                c += STALL_W * ww * _stall(ent, connected[q], d, ld)
         nb, d = ent[0]
         if nb != region_area[r]:                       # preloading towards the street-heavy side: tiny bonus
             dx, dz = DIRS[d]
@@ -386,6 +431,7 @@ def fix_pingpong(connected: dict, region_area: dict, edge_weight=None, rounds=12
         return uniq
 
     before = total_pingpong(connected, region_area)
+    st_before = total_stall(connected, region_area, w) if STALL_W else 0
     for _ in range(rounds):
         changed = 0
         for r in regs:
@@ -400,7 +446,10 @@ def fix_pingpong(connected: dict, region_area: dict, edge_weight=None, rounds=12
             for d in (0, 1):
                 dx, dz = DIRS[d]
                 q = (r[0] + dx, r[1] + dz)
-                if q not in connected or not _pp(connected[r], connected[q], d, loads_near(r) | loads_near(q)):
+                if q not in connected:
+                    continue
+                lq = loads_near(r) | loads_near(q)
+                if not _pp(connected[r], connected[q], d, lq) and not (STALL_W and _stall(connected[r], connected[q], d, lq)):
                     continue
                 cur = cost(r, connected[r]) + cost(q, connected[q])
                 old_r, old_q = connected[r], connected[q]
@@ -419,6 +468,9 @@ def fix_pingpong(connected: dict, region_area: dict, edge_weight=None, rounds=12
             break
     after = total_pingpong(connected, region_area)
     print("switch entries: ping-pong cell crossings %d -> %d (CHI_POLISH_PINGPONG)" % (before, after))
+    if STALL_W:
+        print("switch entries: freezing entry crossings (street-weighted) %.0f -> %.0f (CHI_C212_STALL_W=%g)" % (
+            st_before, total_stall(connected, region_area, w), STALL_W))
     return connected
 
 
@@ -432,4 +484,18 @@ def total_pingpong(connected, region_area):
                 loads = {connected[r][0][0], connected[r][1][0], connected[q][0][0], connected[q][1][0],
                          region_area.get(r), region_area.get(q)}
                 n += _pp(connected[r], connected[q], d, loads)
+    return n
+
+
+def total_stall(connected, region_area, w):
+    """C212: street-weighted freezing entry crossings (street edges of the region pair x crossings / 30)."""
+    n = 0.0
+    for r in connected:
+        for d in (0, 1):
+            dx, dz = DIRS[d]
+            q = (r[0] + dx, r[1] + dz)
+            if q in connected:
+                loads = {connected[r][0][0], connected[r][1][0], connected[q][0][0], connected[q][1][0],
+                         region_area.get(r), region_area.get(q)}
+                n += w.get(tuple(sorted((r, q))), 0) * _stall(connected[r], connected[q], d, loads) / RC
     return n

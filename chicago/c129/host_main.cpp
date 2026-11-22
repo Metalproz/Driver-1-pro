@@ -2,6 +2,7 @@
 // print the path. Same core / data / route code (route.h) as the mipsel harness (mips_main.cpp) -> outputs must match.
 //   host_main ROADS.bin RCOSSIN.bin ROAD_ID [FRAMES=1800] [SPEED=40] [EVERY=15] [LANE=-1 first AI lane]
 // ROAD_ID: straight id, or 0x4000|curve. Output lines: frame x z dir road lane ctrl
+// ROAD_ID -1 = the phase 3 controller run (route.h c129_run_ctrl): -1 FRAMES BX EVERY BZ
 #include "route.h"
 #include <cstdio>
 #include <cstdlib>
@@ -32,5 +33,6 @@ int main(int argc, char** argv) {
     int frames = argc > 4 ? atoi(argv[4]) : 1800, speed = argc > 5 ? atoi(argv[5]) : 40, every = argc > 6 ? atoi(argv[6]) : 15;
     int want_lane = argc > 7 ? atoi(argv[7]) : -1;
     c129_bind_roads(roads.data(), (const short*)tab.data());
+    if (road == -1) return c129_run_ctrl(speed, want_lane, frames, every, c129_print);   // phase 3: -1 FRAMES BX EVERY BZ
     return c129_run_route(road, frames, speed, every, want_lane, c129_print);
 }

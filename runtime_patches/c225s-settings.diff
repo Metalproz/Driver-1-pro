@@ -1,0 +1,300 @@
+--- a/psxrecomp/runtime/src/main.cpp	2026-11-07 22:46:40.782156000 +0100
++++ b/psxrecomp/runtime/src/main.cpp	2026-11-07 23:23:58.851527000 +0100
+@@ -1229,6 +1229,17 @@
+ static int s_mod_gpu_max_scale = 4;
+ static int s_user_video_renderer = -1, s_user_video_scale = -1;
+ static int s_user_geometry_correction = -1, s_user_perspective_texturing = -1;
++/* driver_personal C225 / Q101 (Infrastructure #56, user 07.11.): the renderer and PGXP live in Settings for this game.
++ * Settings > Renderer offers Vulkan (default, recommended) / OpenGL / Software with internal resolution 1-16x for Vulkan;
++ * one 'PGXP precision' switch drives geometry correction + perspective textures together (default ON with Vulkan when
++ * settings.toml says nothing); a Vulkan choice this PC cannot start runs OpenGL (<= 4x). The Mods duplicates ('PGXP
++ * Precision', 'GPU renderer (enhanced)') leave the build (manifest_overlay *.remove). CHI_C225S=0 = the old behaviour. */
++static int c225s_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = std::getenv("CHI_C225S"); v = !(e && e[0] == '0'); }
++    return v;
++}
++static int s_c225s_vk_auto = 0;   /* this run's Vulkan came from Settings (OpenGL fallback if it does not start) */
+ extern "C" int g_mod_pgxp_cpu_mode;
+ static float         g_video_pgxp_tolerance        = 0.5f;
+ static int           g_video_renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
+@@ -11641,7 +11652,9 @@
+         gi->locked_pad_mode = locked_pad_mode_i;
+         gi->lock_device = ctrl_lock_device_b ? 1 : 0;
+         gi->aspect_mask = 0;
+-        gi->renderer_labels = kPsxRendererLabels;
++        /* driver_personal C225 / Q101: Vulkan is the recommended renderer for this game */
++        static const char* const kPsxRendererLabelsC225[] = { "Software", "OpenGL", "Vulkan (Recommended)" };
++        gi->renderer_labels = c225s_on() ? kPsxRendererLabelsC225 : kPsxRendererLabels;
+         gi->num_renderers = vulkan_offered_b ? 3 : 2;
+         gi->settings_bindings = 1;
+         gi->assist_binding_labels = kPsxHostShortcutLabels;
+@@ -12286,7 +12299,7 @@
+                                      gc.ws_cull_h_imms.data(), (int)gc.ws_cull_h_imms.size());
+             /* gc.runtime.offer_turbo_loads is deprecated and ignored — see
+              * turbo_loads_offered above. Nothing to assign. */
+-            vulkan_offered = gc.vulkan_offered;
++            vulkan_offered = gc.vulkan_offered || c225s_on();   /* C225 / Q101 */
+             /* Register the [widescreen.backdrop] store PCs so the dirty-RAM
+              * interpreter applies the backdrop screenX squash on the interp
+              * path (overlay backdrop handlers run interpreted when no cache
+@@ -12615,6 +12628,15 @@
+             g_frame_interpolation = us.frame_interpolation ? 1 : 0;
+         if (us.has_frame_interpolation_fps)
+             g_frame_interpolation_fps = us.frame_interpolation_fps;
++        if (c225s_on()) {   /* C225 / Q101: Vulkan by default, one PGXP switch (default on with Vulkan) */
++            if (!us.has_renderer) g_video_renderer = 2;
++            if (!us.has_supersampling && g_video_renderer == 2 && g_video_scale < 2) g_video_scale = 2;   /* 2x: laptops too */
++            const bool any = us.has_geometry_correction || us.has_perspective_texturing;
++            const int pg = any ? ((us.has_geometry_correction && us.geometry_correction) ||
++                                  (us.has_perspective_texturing && us.perspective_texturing) ? 1 : 0)
++                               : (g_video_renderer == 2 ? 1 : 0);
++            g_video_geometry_correction = g_video_perspective_texturing = pg;
++        }
+     }
+ 
+     /* lock_mode: the game supports exactly ONE pad type (e.g. X4 / Tomba 2 are
+@@ -13182,8 +13204,8 @@
+             /* Fresh / invalid seed → OpenGL (DEFAULT_VIDEO_RENDERER), never
+              * Software — unless the user explicitly saved software. */
+             if (ls.renderer < 0 || ls.renderer > (vulkan_offered ? 2 : 1))
+-                ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
+-            if (ls.renderer == 0 && !user_settings_has_renderer &&
++                ls.renderer = c225s_on() ? 2 : PSXRecompV4::DEFAULT_VIDEO_RENDERER;
++            if (ls.renderer == 0 && !user_settings_has_renderer && !c225s_on() &&
+                 PSXRecompV4::DEFAULT_VIDEO_RENDERER != 0)
+                 ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
+             ls.supersampling      = seed.supersampling;
+@@ -13681,6 +13703,9 @@
+                 g_video_fmv_filter = seed.fmv_filter;
+                 g_video_geometry_correction   = seed.geometry_correction ? 1 : 0;
+                 g_video_perspective_texturing = seed.perspective_texturing ? 1 : 0;
++                if (c225s_on())   /* C225 / Q101: one 'PGXP precision' switch */
++                    g_video_geometry_correction = g_video_perspective_texturing =
++                        (seed.geometry_correction || seed.perspective_texturing) ? 1 : 0;
+                 g_video_screen    = seed.screen_kind;
+                 g_auto_skip_fmv = skip_fmv_offered && seed.auto_skip_fmv ? 1 : 0;
+                 g_turbo_loads_enabled =
+@@ -13887,6 +13912,24 @@
+                      g_mod_gpu_pgxp ? "on" : "off", s_user_video_renderer, s_user_video_scale);
+     }
+ 
++    /* driver_personal C225 / Q101: Vulkan chosen in Settings (or the default): if this PC has no usable Vulkan, OpenGL at
++     * <= 4x instead (toast); a CLI --renderer decides on its own (tests, laptop S0). */
++    if (c225s_on() && g_video_renderer == 2 && !s_mod_gpu_applied && cli_renderer < 0 && !net_cfg.enabled) {
++#ifdef PSX_HAVE_VULKAN
++        const int vk_ok = vk_renderer_probe();
++#else
++        const int vk_ok = 0;
++#endif
++        if (vk_ok) {
++            s_c225s_vk_auto = 1;
++        } else {
++            g_video_renderer = 1;
++            if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
++            host_osd_push("Vulkan is not available on this PC: using OpenGL", 8000);
++            std::fprintf(stdout, "psxrecomp: C225 settings: no usable Vulkan, OpenGL at %dx\n", g_video_scale);
++        }
++    }
++
+     /* CLI overrides win over config — applied last, before backend/port init.
+      * Enables a soak fleet: several instances on distinct ports + renderers,
+      * including BIOS instances that have no [game]-block config. */
+@@ -14049,6 +14092,7 @@
+     if (g_video_scale < 1) g_video_scale = 1;
+     {   /* driver_personal C198: only the Mods option on Vulkan may ask for more than 4x */
+         const int max_scale = (s_mod_gpu_applied && g_video_renderer == 2) ? s_mod_gpu_max_scale
++                            : (c225s_on() && g_video_renderer == 2) ? 16   /* C225 / Q101: Settings' Vulkan 1-16x */
+                                                                           : SW_MAX_INTERNAL_SCALE;
+         if (g_video_scale > max_scale) g_video_scale = max_scale;
+     }
+@@ -14573,7 +14617,7 @@
+     if (g_video_renderer == 2) {
+         vk_renderer_set_present_mode(present_effective_swap_interval());
+         g_vk_active = (vk_renderer_init_context(sdl_window) != 0);
+-        if (!g_vk_active && s_mod_gpu_applied && !net_cfg.enabled) {
++        if (!g_vk_active && (s_mod_gpu_applied || s_c225s_vk_auto) && !net_cfg.enabled) {
+             /* driver_personal C198: the Mods option's Vulkan passed vk_renderer_probe but did not
+              * start on this window: reopen the window for OpenGL (<= 4x) instead of dropping to
+              * software. Nothing has run on the old window yet (boot happens after this). */
+@@ -14604,9 +14648,11 @@
+                                               (double)g_frame_interpolation_fps,
+                                               g_frame_period_ms > 0.0 ? 1000.0 / g_frame_period_ms : 59.94,
+                                               g_frame_interpolation_blend);
+-                host_osd_push("GPU renderer (enhanced): Vulkan did not start, using OpenGL", 8000);
+-                std::fprintf(stdout, "psxrecomp: Mods 'GPU renderer (enhanced)': Vulkan did not start, "
+-                                     "OpenGL at %dx instead\n", g_video_scale);
++                host_osd_push(s_mod_gpu_applied ? "GPU renderer (enhanced): Vulkan did not start, using OpenGL"
++                                                : "Vulkan did not start on this PC: using OpenGL", 8000);
++                std::fprintf(stdout, "psxrecomp: %s: Vulkan did not start, "
++                                     "OpenGL at %dx instead\n",
++                             s_mod_gpu_applied ? "Mods 'GPU renderer (enhanced)'" : "C225 settings", g_video_scale);
+             } else {
+                 gr_set_backend(GR_BACKEND_SOFTWARE);
+             }
+@@ -15628,6 +15674,9 @@
+                 g_video_scale = ls.supersampling;
+                 g_video_geometry_correction = ls.geometry_correction ? 1 : 0;
+                 g_video_perspective_texturing = ls.perspective_texturing ? 1 : 0;
++                if (c225s_on())   /* C225 / Q101: one 'PGXP precision' switch */
++                    g_video_geometry_correction = g_video_perspective_texturing =
++                        (ls.geometry_correction || ls.perspective_texturing) ? 1 : 0;
+             }
+             g_video_aa = ls.antialiasing;
+             g_video_texfilter = ls.texture_filter;
+diff -ruN a/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp recomp-ui/src/common/backends/imgui/launcher_imgui.cpp
+--- a/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp	2026-11-07 22:46:40.968281100 +0100
++++ b/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp	2026-11-07 22:50:59.168706800 +0100
+@@ -2594,15 +2594,28 @@
+         row_label("Renderer", th);
+         if (ImGui::Button(ui_text(launcher_model_renderer_label(m)), ImVec2(px(220), px(30))))
+             launcher_model_toggle_renderer(m);
++        if (launcher_c225s_on() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal))   /* driver_personal C225 */
++            ImGui::SetTooltip("How the game is drawn.\n"
++                              "Vulkan: the fastest and sharpest choice, recommended.\n"
++                              "OpenGL: use it if Vulkan does not work on your PC\n"
++                              "(the game also switches to OpenGL by itself then).\n"
++                              "Software: the original look, drawn without the graphics card.\n"
++                              "Takes effect at the next game start.");
+     }
+ 
+     if (m->has_supersampling) {
+-        row_label("Supersampling", th);
++        row_label(launcher_c225s_on() ? "Internal resolution" : "Supersampling", th);
+         ImGui::PushID("supersampling");
+         if (ImGui::Button(ui_text(launcher_model_supersampling_label(m)), ImVec2(px(120), px(30))))
+             launcher_model_cycle_supersampling(m);
+         ImGui::PopID();
+-        if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
++        if (launcher_c225s_on() && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {   /* driver_personal C225 */
++            ImGui::SetTooltip("How sharp the 3D picture is, as a multiple of the PlayStation's.\n"
++                              "Vulkan: 1x to 16x. 2x suits laptops, 4x and more need a\n"
++                              "desktop graphics card (16x needs about 1.5 GB of video memory).\n"
++                              "OpenGL and Software: up to 4x.\n"
++                              "Takes effect at the next game start.");
++        } else if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayNormal)) {
+             ImGui::SetTooltip(
+                 "Internal-resolution SSAA.\n"
+                 "Offline: full software/GL supersampling.\n"
+@@ -2695,6 +2708,18 @@
+         // Perspective textures are unaffected by that problem: they only change
+         // UV interpolation inside a polygon whose provenance is already proven,
+         // so no vertex moves and adjacent polygons cannot disagree about an edge.
++        if (launcher_c225s_on()) {   /* driver_personal C225 / Q101: one switch for both PGXP parts */
++            row_label("PGXP precision", th);
++            bool pg = launcher_model_pgxp(m) != 0;
++            if (ImGui::Checkbox("##pgxp", &pg))
++                launcher_model_toggle_pgxp(m);
++            if (ImGui::IsItemHovered())
++                ImGui::SetTooltip("Steadier 3D: stops polygons from wobbling and\n"
++                                  "textures on large roads and walls from warping\n"
++                                  "as the camera moves. Only the picture changes,\n"
++                                  "the game plays exactly the same. On by default.\n"
++                                  "Takes effect at the next game start.");
++        } else {
+         row_label("Perspective textures", th);
+         bool persp = m->s.perspective_texturing != 0;
+         if (ImGui::Checkbox("##persptex", &persp))
+@@ -2705,6 +2730,7 @@
+                               "camera moves.\n\nApplied only to polygons the "
+                               "runtime can prove came from the 3D pipeline, so "
+                               "2D art and menus are left alone.");
++        }
+     }
+ 
+     if (m->has_screen_kind) {
+diff -ruN a/recomp-ui/src/common/launcher_model.c recomp-ui/src/common/launcher_model.c
+--- a/recomp-ui/src/common/launcher_model.c	2026-11-07 22:46:40.978313100 +0100
++++ b/recomp-ui/src/common/launcher_model.c	2026-11-07 22:50:59.163693100 +0100
+@@ -16,6 +16,21 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++/* driver_personal C225 / Q101 (user 07.11.): this game's Vulkan renderer takes internal resolutions 1-16x (OpenGL /
++ * Software keep 1-4x) and one 'PGXP precision' switch drives geometry correction + perspective textures together.
++ * CHI_C225S=0 = the launcher as before. */
++int launcher_c225s_on(void) {
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("CHI_C225S"); v = !(e && e[0] == '0'); }
++    return v;
++}
++static int lm_renderer_is_vulkan(const LauncherModel* m) {
++    if (!m->renderer_labels || m->num_renderers <= 0) return 0;
++    const char* lab = m->renderer_labels[m->s.renderer >= 0 && m->s.renderer < m->num_renderers ? m->s.renderer : 0];
++    return lab && strstr(lab, "Vulkan") != NULL;
++}
++static int lm_ss_max(const LauncherModel* m) { return (launcher_c225s_on() && lm_renderer_is_vulkan(m)) ? 16 : 4; }
++
+ #if defined(_WIN32)
+ #  include <windows.h>
+ #else
+@@ -593,7 +608,8 @@
+             if (kWindowWidths[i] == m->s.window_width) { ok = 1; break; }
+         if (!ok) m->s.window_width = kWindowWidths[0];
+     }
+-    if (m->has_supersampling) m->s.supersampling = clampi(m->s.supersampling ? m->s.supersampling : 1, 1, 4);
++    if (m->has_supersampling) m->s.supersampling = clampi(m->s.supersampling ? m->s.supersampling : 1, 1,
++                                                          launcher_c225s_on() ? 16 : 4);   /* C225: 1-16x for Vulkan */
+     if (m->has_screen_kind) {
+         // Clamp against the active profile's screen-model vocabulary (GBA has
+         // 5 LCD models; the legacy PSX-era set has 4) — see screen_kind_vocab.
+@@ -1448,6 +1464,7 @@
+     // cycles its full list; the legacy pair stays a 2-value toggle.
+     if (m->renderer_labels && m->num_renderers > 0) {
+         m->s.renderer = (m->s.renderer + 1) % m->num_renderers;
++        if (m->s.supersampling > lm_ss_max(m)) m->s.supersampling = lm_ss_max(m);   /* C225: > 4x is Vulkan only */
+         return;
+     }
+     m->s.renderer = !m->s.renderer;
+@@ -1467,6 +1484,13 @@
+ }
+ 
+ void launcher_model_cycle_supersampling(LauncherModel* m) {
++    if (lm_ss_max(m) > 4) {   /* C225: Vulkan 1, 2, 3, 4, 6, 8, 12, 16 */
++        static const int k[] = { 1, 2, 3, 4, 6, 8, 12, 16 };
++        int v = m->s.supersampling, n = (int)(sizeof k / sizeof k[0]), i = 0;
++        while (i < n && k[i] <= v) i++;
++        m->s.supersampling = i < n ? k[i] : 1;
++        return;
++    }
+     int v = clampi(m->s.supersampling ? m->s.supersampling : 1, 1, 4);
+     m->s.supersampling = (v % 4) + 1;
+ }
+@@ -1475,7 +1499,7 @@
+     /* Settings SSAA: offline full SW/GL path; netplay dual-raster uses this
+      * for OpenGL present quality while SW authority stays 1×. */
+     static char buf[24];
+-    int v = clampi(m->s.supersampling ? m->s.supersampling : 1, 1, 4);
++    int v = clampi(m->s.supersampling ? m->s.supersampling : 1, 1, lm_ss_max(m));
+     if (v <= 1)
+         snprintf(buf, sizeof(buf), "1x");
+     else
+@@ -1551,6 +1575,14 @@
+     m->s.perspective_texturing = !m->s.perspective_texturing;
+ }
+ 
++/* C225 / Q101: 'PGXP precision' = geometry correction + perspective textures, one switch. */
++int launcher_model_pgxp(const LauncherModel* m) { return (m->s.geometry_correction || m->s.perspective_texturing) ? 1 : 0; }
++void launcher_model_toggle_pgxp(LauncherModel* m) {
++    int on = !launcher_model_pgxp(m);
++    m->s.geometry_correction = on;
++    m->s.perspective_texturing = on;
++}
++
+ /* Sub-pixel vertices are only observable in the supersampled mirror: at 1x the
+  * corrected position rounds back to the pixel it came from. Say so in the UI
+  * rather than letting the row look broken when someone ticks it at native res. */
+diff -ruN a/recomp-ui/src/common/launcher_model.h recomp-ui/src/common/launcher_model.h
+--- a/recomp-ui/src/common/launcher_model.h	2026-11-07 22:46:40.978813800 +0100
++++ b/recomp-ui/src/common/launcher_model.h	2026-11-07 22:50:59.164697000 +0100
+@@ -727,6 +727,10 @@
+ // PSX geometry precision (gated on has_geometry_precision).
+ void launcher_model_toggle_geometry_correction(LauncherModel* m);
+ void launcher_model_toggle_perspective_texturing(LauncherModel* m);
++/* driver_personal C225 / Q101: one 'PGXP precision' switch; CHI_C225S=0 = off */
++int  launcher_c225s_on(void);
++int  launcher_model_pgxp(const LauncherModel* m);
++void launcher_model_toggle_pgxp(LauncherModel* m);
+ // True when geometry correction is on but supersampling is 1x, where the
+ // correction rounds back to the native pixel and has no visible effect.
+ bool launcher_model_geometry_correction_inert(const LauncherModel* m);

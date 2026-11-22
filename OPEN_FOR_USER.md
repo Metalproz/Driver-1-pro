@@ -6,34 +6,117 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
-None right now.
+- **C532 / C533 'Stop the truck' (Havana, the bomb truck)**: we played it in story mode with videos on: the truck's damage bar disappears once you take the truck, and after the garage door closes 'Mission Complete' appears. Next time the damage bar stays or the mission doesn't end, please take a snapshot right then.
+
+- **C543 last mission, broken / missing cars**: we couldn't reproduce it (your snapshots 14-18 and our runs look normal). Next time you see cars not rendering or bugged chaser sprites (any mission), please take a snapshot right at that moment.
+
+- **C550 low-poly car undersides**: we checked the cars in your snapshots 30/35 (the GTO): the underside there is Driver 1's own model, the same as the original. Which car (or which view, e.g. a flipped car, a replay angle) looked low-poly to you? A snapshot would be ideal.
+
+- **C579 Driver 1 Pursuit cars crashing / leaving lanes**: we found no change of ours on the code that drives the Pursuit target (it matches the original disc code word for word, and a Pro-vs-vanilla run was identical), so it is most likely Driver 1's own behaviour. Please check once: does it also happen with Driver 1 Pro switched off? If yes, it's original Driver 1 (recommendation: leave it); if no, we hunt it down.
+
+- **C433 raised bridge feel**: superseded by C493 round 3 (probe 56: Driver 2-like nose-up and stall on steep raises, can be switched off). Judge it in probe 56; no answer needed now.
+
+
+
+
 
 ## Checks waiting for you
 
-### Probe "d2 cities 12" (on your desktop, 31.10.; includes everything from "d2 cities 11")
-1. Car heights and wheels (C162): pick several cars incl. a bus/truck and the Havana mini. Tyres inside the arches and on the road, lights / exhaust puff / damage smoke on the body; traffic cars no longer drop after spawning.
-2. Camera per car (C163): further back on buses/trucks, closer on the mini. Note: the camera is now lower for every car (Driver 2's height), not only big or small ones. Is that how it should feel?
-3. Car list (C161): "Page N / M - Left / Right" at the top (the font has no arrow symbols), a "Page N" row at the bottom, real car name in row 1.
+### Probe 56 ('d2 cities 56' in Driver Probe Tests, 21.11.) - played 21.11.: checks 1-3 GOOD; feedback list -> C592+ (probe 57)
+Your probe-55 list (C528-C583) + bridge r3 (longer jump), Rio canyon floor (B), stadium ramp floor, cheats (no DENSE TRAFFIC), Select Mission car list / start point. First checks:
+1. Chicago stadium ramp / tunnel on foot: floor solid near the camera.
+2. Rio: stadium-gate secret car (gate opens, drive out) + canyon (even floor, no drowning; the east-wall flip you accepted is still there).
+3. Cheats pages 2-4 + Select Mission car list / start-point screen; then a gang mission (M7 / M9): chasers ram harder.
 
-### Not yet confirmed from earlier probes (optional, whenever you play)
-- Sky: each Driver 2 city shows its own sky, day and night (C126); no noise at the start of loading (C127).
-- Sounds: Driver 2 sirens; Havana chase music; Driver 2 engine sounds after moving the menu cursor over another city (C120/C121/C137).
-- Pause-menu map in every Driver 2 city (C122); Mods > Quality of Life > "Rewind" and the "Full Pro experience" section (C130/C131).
-- City menu page 2 pictures for Las Vegas and Rio.
+### Probe 55 ('d2 cities 55' in Driver Probe Tests, 19.11.) - superseded by 56
+Fixes from your probe-54 list (C476-C519): Driver 1 black minimap arrow again, minimap zoom +20% with red out-of-bounds edges, D2-style map screen (arrow keys, 60 fps), proximity bar under Damage, real car names, player car lit like Driver 1 (no dark spots), D1 shadows sized per car, camera distance like D1, Rio sea/shore/skyline/mountain area, Chicago blue water under the bridges, no drowning in dry void, Havana shore walls gone, Vegas neon/train ends, bench sitters, church sound (day only for now), heli tilt, M5 cops lit, D1 police car keeps its own siren, wall sliding, Rio viaduct hole, tunnel road/walls, tree shadows, reverse lights, LA day revamp, Chicago bridge jump at full speed (your choice B). Not in yet (probe 56): parked cars holding still, the church at dawn, the red triangle under the M40 helicopter arrow.
+Answered 20.11.: car look and minimap / map screen GOOD; the bridge: good direction, needs more work (C493 r3). Your 73 new snapshots + list = rows C528-C583, being worked on for probe 56.
 
-### Questions about your last session
-- 30.10. 16:33 and 16:40 (probe "d2 cities 6"): the game froze twice. What were you doing right before (city, menu, ride)? Infrastructure is analysing the dumps (C140).
-1. 28.10. ~17:30-17:45 on the laptop (probe "q73 chicago night"): the game froze 3 times and crashed once (after Newtown, while driving a Driver 2 city, after picking LA day). What were you doing, and how did it look (frozen picture, black screen, sound loop)? Cause found + fixed (C135, two bugs: wrong level table for Newtown/Desert; special car overwriting memory after a city switch), now in probe "d2 cities 6". Anything else you noticed?
+### Caine's compound see-through walls + truck corner textures (C592 / C593), when you play it again
+Our tests at your snapshots 2-4 and 4 truck views showed nothing. Please record a short video (Win+Alt+R) or take 3-4 snapshots
+(F9) from different angles while it's visible, and say where you are (inside which warehouse / which truck).
 
-### Car names for the car select screen (C157, whenever you like)
-- Check the proposed real names on the contact sheets in `driver_personal/design/previews/out/cars/`
-  (d1_sheet1_miami_sf, d1_sheet2_la_ny, d1_sheet3_newtown_interview_training, d2_sheet1_chicago_havana, d2_sheet2_vegas_rio).
-  Driver 2 names are mostly confident; Driver 1 names are guesses or "Traffic Car N" placeholders for you to name. Full table: `design/previews/car_names.json`.
+### Rewind "unloads stuff" (C616), when you see it again
+Press F9 right after the rewind that went wrong, and note what disappeared (buildings, textures, cars, sound). Our tests (4 Driver 2 cities x 3 rounds) couldn't make it happen.
 
-### Waiting for details from you
-- Havana map fixes: you said you'd send details later (27.10.).
+### M2 end: camera slowly sinking (C422), when you see it again
+Take a snapshot while the camera is sinking (which shot: first after the chase, or later?). In our test runs the first shot of the M2 end stays still, same as Driver 2.
+
+### Car lights flickering, Vulkan (C416), when you see it again
+A snapshot or a short clip (Win+Alt+R) while it flickers: which city, which car, Extra draw on or off, rain or not.
+
+### Black spots on cars (C424), when you see them again
+A snapshot (or Win+Alt+R clip) where the black spots are clearly visible, and which car (yours or another one). Our tests at your M7 spot found nothing on the cars.
+
+### White pieces through walls in Caine's compound (C427), when you see it again
+A snapshot while the white triangles or the bridge girders show through a wall (Mission 7, after the bridges go up). Our camera at your old spot shows it correctly; yours was closer, so the snapshot needs your exact camera position.
+
+### Screen shake (C231), when you see it again
+Which cars and city, and what you were doing (speed, straight road / corner / bumps / braking). A short clip helps most: Win+Alt+R starts and stops a recording (Xbox Game Bar), or take 3-4 snapshots in a row while it shakes, like last time.
+
+### Later from you (no reminders)
+- Optional, beyond Driver 2 (C520 / C522): a car shadow that hangs over a ledge stretches the same way it does in Driver 2, and night damage smoke is black, as in Driver 1. Should we change either? My recommendation: no, keep them like the originals.
+- Custom pictures for the Driver 2 maps on the city menu.
+- Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 21.11. evening: **C590 D5 = B**, and ALL PC-only features become ONE Mods option "Max Quality (PC only)" (C334 textures merged in); **C449** keep as is; old test copies deleted (2.7 GB, your OK); probe 56 played: stadium ramp, Rio secret car, menus, Caine's vans GOOD; your 37-point list + 52 snapshots -> triage #196, new rows from C592.
+- 21.11. **C587** Q1 add the Havana lift sound + rule: turn on all D2 content that's present but switched off (C590); Q2 = B (cheats on for the session; the two track switches message only, tracks -> backlog); Q3 own row (C589).
+- 20.11. **C493** low raises: keep the longer jump. **C557** Rio canyon = B: full Driver 2 depth, a car that falls in stays down until restart (in probe 56). **C564** SF minimap: keep Driver 1's look (closed).
+- 20.11. **C515** (car drops into the water at a lift's start/end): cause found and fixed by #179 (C493 round 3), in probe 56; the 'when you see it again' check is closed.
+- 20.11. **C573 DENSE TRAFFIC**: removed for now; moved to the ROADMAP backlog 'Future ideas' for a possible emulator RAM increase.
+- 20.11.: probe 55 car look + map approved; bridge -> C493 r3; full feedback list -> C528-C583. Q: why no CD loading? -> answered in chat (CD speed normal; C260 removed the waits, C224 hid the CD Speed option).
+- 15.11. **C310 laptop pacing**: run 3 (6/6 rows) proves the fix - the old rule cut the CPU ceiling 200 -> 125 % (Miami 85 % speed, 32 % late frames), the new rule CHI_C310_OC holds 200 % (Miami 98 %, late frames <= 1 %). Goes into probe 53. Remaining Chicago slowdown on battery saver = host speed (optimisation), not the pacer. S0 Desktop folders deleted (results in devtest/infra147).
+- 09.11. **Q113** yes: remove the main-menu row 'Undercover (Driver 2)'; Undercover -> New Game (Driver 1) / New Game (Driver 2); pick-any list only via dev Mods 'unlock all' > Select Mission (C288). **Q114** stamp A (letters closer), placed top right, almost over the right-hand letters of the DRIVER logo (C287).
+- 09.11. **Probe 45 review:** 1-3 all good (approved -> dev client). **Q112 = A**: car + cops in Driver 2 cities as fast as in Driver 2 (scaled), timers stay Driver 2's (C294). Correction 09.11. 19:40: the '0.6x' was a measurement error (crash into scenery on the test straight); the player car already matches Driver 2 x1.32 within 1.5 %, as the user expected; only the cops are ~8 % too fast -> trimmed to Driver 2. New: C273-C293 (reflections, ped paths, no-go areas, honk at Tanner, Miami bridges, ping pong sides, Tanner night shadow, car shadows, lights through cars, tyre glitch, vanishing buildings, parking, spawn heights, TANK / ONE HIT, PRO stamp, Undercover menu, cone hitbox, LA holes, swap speed, horn, Survival font).
+- 08.11. **Q109** A (later: Replay Mission list of finished missions; pick-any list -> cheat/dev option). **Q110** A (own D2 story save). **Q111** A but every cheat may be chosen and must work in D2 missions (no need to test finishability with cheats); car select off in story missions. = go for U1 (#75).
+- 08.11. **Q108** yes: Driver 2 cities use Driver 2's gravity scaled to our size (-9842); Driver 1 cities unchanged (#65, C267).
+- 08.11. **Q106** MINIS keeps Driver 1's camera. **Q107** HELL + ULTRA SPEED may both be on; either-or groups: NIGHTMARE / HELL, SUPER / ULTRA SPEED, PING PONG / ULTRA only; NIGHTMARE + ULTRA SPEED allowed too (user correction) (#64).
+- 08.11. **Q104** yes (taken police car = full felony + D2 stuck rule); the car picked at car select / level start always starts at felony 0. **Q105** no entering cars while a chase is on (user rule beyond D2); where a chase is running when Tanner is in a car (scenarios / missions) the chase music starts at once.
+- 08.11. **Q103** walls: free TEXLOW rule now; HUD move (+1/3 page everywhere) later as its own task (C264); no car-special pages, no smaller areas.
+- 08.11. **Q102** walls: yes to the free TEXLOW rule + the +1 page; the +1 page turned out to be already used (S2, 20.10.) -> Q103.
+- 08.11. **Probe 44 review:** 1-3 all good (approved -> dev client). New: C245-C261 (door zones, chase music rule, horns, enter rules, cones, shadows, wheels, cheats, bridge round 2, Rio water tiles, holes to 98%, walls, render distance, collision, inland water, seamless streaming, D2 traffic pathing).
+- 08.11. **Renderer place:** Settings > Display (not Mods > Performance) - as built for probe 45 (Q101).
+- 07.11. **Q101** one place for renderer settings (Settings > Renderer: Vulkan default / OpenGL / Software; one PGXP switch; Mods duplicates go; Beetle hidden fallback until the laptop check): yes (#56, probe 45).
+- 07.11. **Q99 / Q100 withdrawn by Strategy:** the ride-height table was wrong (the 7 vehicles already look exactly like Driver 2; only the invisible physics pivot differs) and raising the Thunderbird +10 made no measurable difference to the camera. Nothing changed. C231 (screen shake) stays open until we can see it.
+- 07.11. **Q98** all four Driver 2 cities open from the start on a new card (when Driver 1 Pro is on): yes, keep (C238 closed; LA / NY keep Driver 1's Undercover locks).
+- 07.11. **Q95** hide CD Speed: yes. **Q96** remove Bezel Artwork: yes. **Q97** Driver 1 Pro on by default for a fresh install: yes (C224, #55 applies).
+- 07.11. **Probe 43 review:** menu good except D2 cities picture crop + "Interview (beta)" -> "Interview" (C233); round-3 fixes all good; on-foot round 4 (C226-C229); NY crash, screen shake, bus collision (C230-C232); full D2 map audit (C234), Chicago bridges like D2 (C235), cop pathing like D2 (C237).
+- 07.11. **Q94 Rio sea:** yes, Driver 2 water in Driver 2 maps (C236).
+- 07.11. **Mods client:** "Driver 1 Pro" all-in-one, no Gameplay category, Rewind under Developer, Skip Intro to the loading screen, no "Start at city select", plain-language descriptions, merge/remove duplicate and bloated settings (C224).
+- 07.11. **Own Vulkan renderer >= 2% faster than Beetle**, so Beetle can be dropped for distribution (C225).
+- 07.11. probe "d2 cities 42": FPS fix works; getting into cars works. New: C204 n-s (police lights on Tanner, cops still searching after swap, car sprites after swaps, footstep / Hey sounds, handbrake state on the left car, Tanner look vs D2), C213 f-k (click sound cut, blink timing, centred page title, Back skips weather for Newtown / Desert / Interview, Miami group first, Desert car select), C206 covers full picture, C214 pause / game-over FPS, C215 Nightmare NY software renderer corruption (snapshots), C216 engine sounds gone after map change, C217 Extra-draw pop-ins.
+- 06.11. laptop S0 measure done (probe 41): ~14 FPS in every renderer, Uncap stuck at 100-125 % because the emulation core is full (guest code ~85 % of a core even without dev tools); results in dev/user_logs/s0_laptop_20261106 -> C209 (#39).
+- 06.11. probe "d2 cities 41": collision, Driving-Game gate, car sizes, traffic variety good. New: moving cars must stop ~3 s like D2, the left car must keep its physics and stay solid, blocked cars honk, getting into a car did not work, Tanner low quality in Chicago (full Tanner everywhere), Tanner not turning / animating (C204 g-l); FPS still swings 30/20 (C209, log saved); covers lack colours (C206); menu blink / back-to-top / outline / city car first / Interview beta car grey (C213).
+- 06.11. On foot rule: no getting out / into other cars in Driver 1 missions or any Driving Game (Survival, Pursuit, ...); Take a Ride only; future Driver 2 missions must be able to allow it (C204).
+- 06.11. Q93 = B, 1.11 (C210): per map: Driver 2 cars (and Tanner) x1.11 in Driver 1 cities, Driver 1 cars x0.90 in Driver 2 cities; boxes / wheels / ride height / shadow scaled with them, handling unchanged, classic D1 untouched.
+- 06.11. probe "d2 cities 39": on foot + Tanner + everything listed good, Tanner in Vulkan good, map pictures good, New York / Uncap / snapshot / rewind good -> approved (ships to your dev client + laptop copy). New: on-foot camera like Driver 2 but only while on foot (C204 d); the car engine keeps running after getting out (C204 e); sound idea: load only the entered car's sounds in place of the old car's (C204 f); traffic spawns wrecked cars and few colours (C208); pictures v4: less touched up, D2 loading screens zoomed out, "Driver 1 cities" / "Driver 2 cities" rows with D1 / D2 loading-screen art, by a Sonnet 5.5 designer (C206).
+- 06.11. Q90 = A (get out: hold UP + TRIANGLE), Q91 = A (Take a Ride only for now, missions later), Q92 = A (D1 pedestrian stand-in for stage 1a); user: D2 Tanner right after (stage 1c next, then 1b any car).
+- 05.11. probe 35 check 1: some improvement, but New York still 15-20 FPS (Beetle and ours, 4x, Uncap), CPU low -> C202 (#24); Beetle boot loading screen black and white -> C203 (#24); new feature request: on foot like Driver 2 on all maps, needed for D2 missions -> C204 (#25).
+- 04.11. Q89 = A: the Beetle Vulkan variant gets our own (clean-room) shaders matching its layout; no GPL code (C198).
+- 04.11. Q88 = A: official LunarG Vulkan SDK 1.4.363.0 installed by Strategy via winget (hash verified, admin prompt confirmed by you) at C:/VulkanSDK/1.4.363.0 (C198).
+- 03.11. Q87: yes to all 6 points (extend our renderers, OpenGL fallback, one new Mods option "GPU renderer (enhanced)" off by default, only licence-safe code, measure first, up to 16x / laptop 2x). Addition: ALSO build Beetle PSX's Vulkan renderer in as a second variant so you can compare both; the goal is a Vulkan renderer (C198).
+- 03.11. probes "d2 cities 26"-"29" review: all good (laptop no slow start with Uncap CPU on, NY ~30 FPS, horns whole, D1 taxi / cop damage clean, cheats in saved + quick replays, Nightmare replay, Interview car list, car names, Noclip past the map edge) -> approved (ships to your dev client + laptop copy). New: Ping pong bounce 10x stronger than now (C197). New separate Mods option: GPU hardware renderer (Vulkan, PGXP, up to 16x resolution, true colour, texture filters; DuckStation as benchmark) -> design study first (C198).
+- 03.11. Q86 = A: "Uncap CPU" becomes a plain on/off; on = the game raises the speed only as far as it needs for 30 FPS, within what the PC can hold (C195).
+- 02.11. probe "d2 cities 25" review: D2 traffic (lanes, lights, junctions, Havana start), honking, Survival in Newtown / D2 cities, scores save/load, Dirt Track list, car names in row 1, Nightmare in Vegas, Vegas pole lights: good -> approved (ships to your dev client). New: not every cheat is in replays, e.g. Feather -> all cheats now and in future (C190); some D2 car horns sound glitchy (C191); damage textures glitchy on some cars (C192); Ping pong must trigger on any contact / angle (C193); Interview has no car choice (C194); Uncap CPU speed seems not to work in D1 maps (25 fps at 500 %), check real speed-up, a simple "Uncap CPU" on/off aiming at 30 fps is fine (C195). Q85 = B (Dirt Track Day only). Earlier checks confirmed: own skies per D2 city, D2 sirens, Havana chase music, pause map, Vegas / Rio menu pictures (custom D2 pictures later by you), Havana map fixes OK now, 28.10. / 30.10. freezes OK. Car names: Strategy researches the missing ones; the rest you add later yourself.
+- 01.11. Rename "Uncap GPU usage" -> "Uncap CPU speed" (it sets the emulated CPU speed): yes (C179).
+- 01.11. Q84 = B: Driver 2 police cars picked as your car use their city's player car engine / horn (AI cops unchanged).
+- 01.11. probe "d2 cities 14": rain ambience good. Menu sounds replaced by engine hum / horn after Chicago + Miami rides (fix in progress). New: thunder sound (Driver 1 has none, Driver 2 has it -> both games, C175); engine / horn per car incl. traffic cars + demo Buick, traffic cars without own sounds use the city's player car sounds (C176). Next: any car in Driver 1 cities (C177), then traffic driving like Driver 2 (C129).
+- 01.11. Q83: Driver 1 car engine sound in Driver 2 cities: first use free sound memory to give it the full sound (no cut, no quality loss); only where there is no room, shorten the loop (A), lower quality only if a short loop sounds choppy.
+- 01.11. Q82 = A: the dark tile in the demo's Miami night-rain sky gets brightened to match (colour fix only).
+- 01.11. Q81 = A: with the Euro Demo 43 disc added, Miami Rain uses the demo's night-rain sky; without it the normal Miami rain sky.
+- 01.11. Q80 = A: Los Angeles gets its own rain sky with its own skyline (Design), instead of New York's copy.
+- 01.11. Q79 = B: Driver 1 cities (Miami, SF, NY, LA) also get Dawn, Dusk and Snow (Driver 1's own tint / snow on the day or rain sky).
+  Music, same rotation idea: D1 Dawn = another city's day (Miami -> LA, LA -> Miami, SF -> NY, NY -> SF), D1 Dusk = another
+  city's night, different from its rain song (Miami -> SF, LA -> NY, SF -> LA, NY -> Miami), Snow = the city's own day music.
+- 01.11. Q78 (rain music): one whole song from another city of the same game, rotated fairly (normal + chase from that song):
+  D1 Rain: Miami -> New York night, LA -> San Francisco night, San Francisco -> Miami night, New York -> LA night.
+  D2 Rain (another city's night): Chicago -> Havana, Havana -> Las Vegas, Las Vegas -> Rio, Rio -> Chicago.
+  D2 Dawn (another city's day): Chicago -> Las Vegas, Havana -> Rio, Las Vegas -> Chicago, Rio -> Havana.
+  D2 Dusk (another city's night, different from its rain song): Chicago -> Rio, Havana -> Chicago, Las Vegas -> Havana, Rio -> Las Vegas.
+  Day and Night keep each city's own songs.
+- 01.11. Q77 / beta cars (your rule: add only if truly different): Interview beta m07 is a distinct body -> added as "Beta Car (Interview)" with New York paint (option A); m06 / m08 are smaller early copies of the Miami Cutlass / SF car -> left out; the 1998 demo Buick (same body as the retail Skylark, yellow paint) is added via the optional Euro Demo 43 disc (C173). Demo police car = the Interview police car already in the list.
+- 31.10. probe "d2 cities 12": tyres, lights, smoke, camera good. New: big vehicles burn out / vibrate at standstill (C164), size/weight handling like D2 with regular cars unchanged, mini can't turn (C165), "1970 Mini" loads the wrong car -> name/data checkup (C166, backlog), Driver 1 cars selectable in D2 cities (C157 b), car list back to left/right with a hint (C161), menu move sound in cheats / city / car select (C167), wall + car hitboxes vs models for all cars (C168).
 - 31.10. Q76 = A: keep the exact Driver 2 start in Havana and accept oncoming traffic pushing the parked car until Driver 2's own traffic code reaches Havana (C129).
 - 31.10. probe "d2 cities 11": car select good. New: page hint + real name for row 1 (C161), per-car ride height / wheels as in D2 (C162), per-car camera distance as in D2 (C163).
 - 31.10. "d2 cities 9" stalls at 01:34 / 01:36 (no answer needed): both were 2-second waits on the graphics card driver, not a game bug;
@@ -64,3 +147,12 @@ None right now.
   D2 traffic lanes/diagonals/curves (C129), rewind as its own Mods setting (C130), rename "Chicago" section to
   "Full Pro experience" + warning (C131). Git: yes, use it (local commits resumed 28.10.).
 - 27.10. Q68 = B: Driver 2 cities stay virtual cities in LA's slot with their own menu rows.
+
+## C301 night look, asked 10.11. 20:10 (Strategy)
+1. Exhaust puff at night in D2 cities (Driver 2 has none; ours stays bright white): dim it at night (rec) / hide it in D2 cities / keep.
+2. Havana street-lamp halos (ours = Driver 1's big glows, D2 = small lamp lights): match D2 (rec) / keep.
+3. Car body ~0.8 of D2's night brightness + headlight pool grey instead of D2's warm tint: match D2 (rec) / keep.
+
+## C317 cutscene skip, asked 11.11. (Strategy)
+Driver 2 on PS1 has no cutscene skip (REDRIVER2 added Pause > Skip). Allow skipping mission cutscenes from the pause menu (rec) / no skip, like PS1 D2.
+

@@ -1,0 +1,725 @@
+--- a/psxrecomp/runtime/src/gpu_vk_renderer.c
++++ b/psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -79,6 +79,7 @@
+ static int s_beetle_on;      /* the library made our device and its renderer is up */
+ #define BEETLE_ON s_beetle_on
+ #endif
++#include "gpu_hires.h"       /* C334 (driver_personal #106): full-size texture index image */
+ #include "vk_shaders_spv.h"   /* generated: spv_geo_vert/frag, spv_geo_tex_vert/frag,
+                                *            spv_pack_comp, spv_blit_vert/frag */
+ 
+@@ -392,6 +393,12 @@
+ static VkDescriptorSetLayout s_dsl_blit;  /* binding0: src sampler (frag) */
+ static VkDescriptorSet s_ds_tex;
+ static VkDescriptorSet s_ds_pack;
++/* C334 (driver_personal #106): binding 1 of s_ds_tex = R8_UINT index image of gpu_hires.c (8192 x 2048 while the
++ * feature is on, else a 1x1 image holding 255 = 'none': the shader then takes the VRAM nibble exactly as before). */
++static VkImage s_hr_img; static VkDeviceMemory s_hr_mem; static VkImageView s_hr_view;
++static VkImageLayout s_hr_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++static int s_hr_w;                         /* 0 = not created, 1 = the 1x1 'off' image, -1 = failed, else width */
++static void hr_put(int x4, int y, int w4, int h, const uint8_t *idx);
+ /* Blit src image is rebound per blit; a ring of sets avoids updating a set still
+  * in flight (work is no longer waited per-op). Cycled within a frame; the index
+  * resets at gpu_sync (which waits the queue idle). */
+@@ -433,6 +440,7 @@
+ }
+ 
+ static void perf_snapshot_present(void) {
++    gpu_hires_verify(s_vram);   /* C334 test aid (PSX_HIRES_VERIFY=1) */
+     s_perf_cur.present_idx = s_present_idx++;
+     s_perf_cur.present_qpc = SDL_GetPerformanceCounter();
+     s_perf_ring[s_perf_head % VK_PERF_RING] = s_perf_cur;
+@@ -1327,7 +1335,10 @@
+                                            VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+         VkDescriptorSetLayoutCreateInfo ci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
+         ci.bindingCount = 1; ci.pBindings = &b;
+-        if (p_vkCreateDescriptorSetLayout(s_dev, &ci, NULL, &s_dsl_tex) != VK_SUCCESS) return vk_die("dsl tex");
++        VkDescriptorSetLayoutBinding tb[2] = { b, b };   /* C334: binding 1 = the full-size texture index image */
++        tb[1].binding = 1;
++        VkDescriptorSetLayoutCreateInfo tci = ci; tci.bindingCount = 2; tci.pBindings = tb;
++        if (p_vkCreateDescriptorSetLayout(s_dev, &tci, NULL, &s_dsl_tex) != VK_SUCCESS) return vk_die("dsl tex");
+         if (p_vkCreateDescriptorSetLayout(s_dev, &ci, NULL, &s_dsl_blit) != VK_SUCCESS) return vk_die("dsl blit");
+         VkDescriptorSetLayoutBinding pb[2] = {
+             { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
+@@ -1339,7 +1350,7 @@
+     /* Descriptor pool + sets: ds_tex (1) + ds_pack (1) + blit ring (BLIT_DESC_RING). */
+     {
+         VkDescriptorPoolSize sizes[2] = {
+-            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BLIT_DESC_RING + 2 },
++            { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, BLIT_DESC_RING + 3 },   /* + C334 binding */
+             { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          1 } };
+         VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
+         pci.maxSets = BLIT_DESC_RING + 2; pci.poolSizeCount = 2; pci.pPoolSizes = sizes;
+@@ -1825,6 +1836,10 @@
+     if (s_pl_blit) p_vkDestroyPipelineLayout(s_dev, s_pl_blit, NULL);
+     if (s_pl_pack) p_vkDestroyPipelineLayout(s_dev, s_pl_pack, NULL);
+     if (s_dpool)    p_vkDestroyDescriptorPool(s_dev, s_dpool, NULL);
++    if (s_hr_view) { p_vkDestroyImageView(s_dev, s_hr_view, NULL); s_hr_view = VK_NULL_HANDLE; }   /* C334 */
++    if (s_hr_img)  { p_vkDestroyImage(s_dev, s_hr_img, NULL); s_hr_img = VK_NULL_HANDLE; }
++    if (s_hr_mem)  { p_vkFreeMemory(s_dev, s_hr_mem, NULL); s_hr_mem = VK_NULL_HANDLE; }
++    s_hr_w = 0; s_hr_layout = VK_IMAGE_LAYOUT_UNDEFINED;
+     if (s_dsl_tex)  p_vkDestroyDescriptorSetLayout(s_dev, s_dsl_tex, NULL);
+     if (s_dsl_pack) p_vkDestroyDescriptorSetLayout(s_dev, s_dsl_pack, NULL);
+     if (s_dsl_blit) p_vkDestroyDescriptorSetLayout(s_dev, s_dsl_blit, NULL);
+@@ -3102,6 +3117,11 @@
+         flush_geometry();
+     }
+     s_da_x1 = x1; s_da_y1 = y1; s_da_x2 = x2; s_da_y2 = y2;
++    if (gpu_hires_on() && x2 >= GPU_HIRES_X0 && x2 >= x1 && y2 >= y1) {   /* C334: drawing into the texture area */
++        static int c334_da_warn;
++        if (!c334_da_warn++) fprintf(stdout, "psxrecomp: vulkan: full-size textures: draw area %d,%d-%d,%d covers texture pages\n", x1, y1, x2, y2);
++        gpu_hires_dirty(x1, y1, x2 - x1 + 1, y2 - y1 + 1, NULL, 0, hr_put);
++    }
+ }
+ static void vkb_get_draw_area(int *x1, int *y1, int *x2, int *y2) {
+     if (x1) *x1 = s_da_x1; if (y1) *y1 = s_da_y1; if (x2) *x2 = s_da_x2; if (y2) *y2 = s_da_y2;
+@@ -3119,6 +3139,8 @@
+     if (x + w > VRAM_W) w = VRAM_W - x; if (y + h > VRAM_H) h = VRAM_H - y;
+     if (w <= 0 || h <= 0) return;
+     up_add(x, y, x + w - 1, y + h - 1);
++    if (gpu_hires_on() && x + w > GPU_HIRES_X0 && s_vram)          /* C334: re-match the filled texels */
++        gpu_hires_dirty(x, y, w, h, s_vram + (size_t)y * VRAM_W + x, VRAM_W, hr_put);
+ }
+ 
+ /* Same policy as GL: skip framebuffer-sized depth24 (RGB888) transfers only;
+@@ -3203,6 +3225,11 @@
+         return;
+     }
+     up_add_transfer(x, y, w, h);   /* exact touched rects, incl. per-pixel wrap */
++    {   static int c334_dbg = -1;
++        if (c334_dbg < 0) { const char *e = getenv("PSX_HIRES_LOG"); c334_dbg = e && *e == '1' ? 20 : 0; }
++        if (c334_dbg > 0 && x + w > GPU_HIRES_X0) { c334_dbg--; fprintf(stdout, "psxrecomp: vulkan: C334 upload %d,%d %dx%d hires_on %d ready %d\n", x, y, w, h, gpu_hires_on(), s_ready); }
++    }
++    if (gpu_hires_on() && x + w > GPU_HIRES_X0) gpu_hires_upload(x, y, w, h, data, hr_put);   /* C334 */
+ }
+ 
+ void vk_renderer_restage_vram_after_savestate(void) {
+@@ -3216,6 +3243,7 @@
+     s_depth24_skip_up = 0;
+     up_add_transfer(0, 0, VRAM_W, VRAM_H);
+     flush_cpu_upload();
++    if (gpu_hires_on()) gpu_hires_upload(0, 0, VRAM_W, VRAM_H, s_vram, hr_put);   /* C334: rewind / state load */
+     if (gpu_display_is_depth24()) {
+         s_depth24_skip_up = 1;
+         depth24_mark_scanout_band();
+@@ -3627,7 +3655,77 @@
+  * semi-transparent texels with PS1 blending). Per-prim texture state rode in the
+  * vertex; the batch keys (semi/mask/twin/filter) drive the push constants and
+  * pipeline. The raw mirror was made coherent at append time (flush_pack_if_sampling). */
++/* ---- C334 (driver_personal #106): full-size texture index image ------------------------------------------- */
++static void hr_bind(void) {
++    VkDescriptorImageInfo ii = { s_samp, s_hr_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
++    VkWriteDescriptorSet w; memset(&w, 0, sizeof w);
++    w.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; w.dstSet = s_ds_tex; w.dstBinding = 1; w.descriptorCount = 1;
++    w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; w.pImageInfo = &ii;
++    p_vkUpdateDescriptorSets(s_dev, 1, &w, 0, NULL);
++}
++/* Create (or, with grow, replace the 1x1 by the full size once) the index image; cleared to 255 = no replacement.
++ * grow = 0 from flush_tex_batch (never flushes: only the first creation); grow = 1 from the upload path. */
++static void flush_tex_batch(void);
++static void hr_ensure(int grow) {
++    if (s_hr_w < 0 || s_hr_w > 1 || (s_hr_w == 1 && !grow)) return;
++    int want = gpu_hires_on() ? GPU_HIRES_W4 * GPU_HIRES_S : 1, hh = want > 1 ? GPU_HIRES_H * GPU_HIRES_S : 1;
++    if (s_hr_w == want) return;
++    if (want > 1) {
++        VkPhysicalDeviceProperties pr; p_vkGetPhysicalDeviceProperties(s_phys, &pr);
++        if ((uint32_t)want > pr.limits.maxImageDimension2D) {
++            fprintf(stdout, "psxrecomp: vulkan: full-size textures need a %d px wide image (device max %u): off\n",
++                    want, pr.limits.maxImageDimension2D);
++            if (s_hr_w == 1) { s_hr_w = -1; return; }
++            want = hh = 1;
++        }
++    }
++    if (s_hr_w == 1) {                     /* replacing the 1x1 image: nothing in flight may still read it */
++        flush_tex_batch(); flush_geometry();
++        vk_gpu_sync_internal();
++        p_vkDestroyImageView(s_dev, s_hr_view, NULL); p_vkDestroyImage(s_dev, s_hr_img, NULL);
++        p_vkFreeMemory(s_dev, s_hr_mem, NULL);
++        s_hr_view = VK_NULL_HANDLE; s_hr_img = VK_NULL_HANDLE; s_hr_mem = VK_NULL_HANDLE;
++    }
++    if (!make_image(VK_FORMAT_R8_UINT, want, hh, VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
++                    VK_IMAGE_ASPECT_COLOR_BIT, &s_hr_img, &s_hr_mem, &s_hr_view)) { s_hr_w = -1; return; }
++    s_hr_layout = VK_IMAGE_LAYOUT_UNDEFINED;
++    VkCommandBuffer cb = begin_oneshot();
++    img_to(cb, s_hr_img, &s_hr_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    VkClearColorValue cv; memset(&cv, 0, sizeof cv); cv.uint32[0] = 255;
++    VkImageSubresourceRange rr; memset(&rr, 0, sizeof rr);
++    rr.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; rr.levelCount = 1; rr.layerCount = 1;
++    p_vkCmdClearColorImage(cb, s_hr_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &cv, 1, &rr);
++    img_to(cb, s_hr_img, &s_hr_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    end_oneshot(cb);
++    hr_bind();
++    s_hr_w = want;
++    if (want > 1) fprintf(stdout, "psxrecomp: vulkan: full-size textures on (%d x %d index image)\n", want, hh);
++}
++/* gpu_hires.c's put: copy w4*S x h*S indices into the image at texel (x4, y) of the covered region. */
++static void hr_put(int x4, int y, int w4, int h, const uint8_t *idx) {
++    if (!s_ready) return;
++    hr_ensure(1);
++    if (s_hr_w <= 1 || w4 <= 0 || h <= 0) return;
++    const int S = GPU_HIRES_S;
++    size_t bytes = (size_t)w4 * S * (size_t)h * S;
++    VkBuffer buf; VkDeviceMemory mem; void *map;
++    if (!make_staging((VkDeviceSize)bytes, &buf, &mem, &map)) return;
++    memcpy(map, idx, bytes);
++    flush_tex_batch(); flush_geometry();   /* queued draws still see the old texels (PS1 order) */
++    VkBufferImageCopy c; memset(&c, 0, sizeof c);
++    c.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; c.imageSubresource.layerCount = 1;
++    c.imageOffset.x = x4 * S; c.imageOffset.y = y * S;
++    c.imageExtent.width = (uint32_t)(w4 * S); c.imageExtent.height = (uint32_t)(h * S); c.imageExtent.depth = 1;
++    VkCommandBuffer cb = begin_oneshot();
++    img_to(cb, s_hr_img, &s_hr_layout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
++    p_vkCmdCopyBufferToImage(cb, buf, s_hr_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &c);
++    img_to(cb, s_hr_img, &s_hr_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    end_oneshot(cb);
++    defer_staging(buf, mem);
++}
++
+ static void flush_tex_batch(void) {
++    if (s_hr_w == 0 && s_ready) hr_ensure(0);   /* C334: binding 1 exists before the first textured draw */
+     if (s_tcount == 0 || !s_ready) return;
+     s_perf_cur.tex_flushes++;
+     uint32_t base = s_tbase, n = s_tcount;
+@@ -3854,6 +3952,8 @@
+     if (sy + h > VRAM_H) h = VRAM_H - sy;
+     if (dy + h > VRAM_H) h = VRAM_H - dy;
+     if (w <= 0 || h <= 0) return;
++    if (gpu_hires_on() && dx + w > GPU_HIRES_X0)                    /* C334: source texels from the CPU mirror */
++        gpu_hires_dirty(dx, dy, w, h, (s_vram && !s_cpu_dirty) ? s_vram + (size_t)sy * VRAM_W + sx : NULL, VRAM_W, hr_put);
+     s_perf_cur.copy_rects++;
+     int S = s_scale;
+ 
+--- a/psxrecomp/runtime/src/gpu_gl_renderer.c
++++ b/psxrecomp/runtime/src/gpu_gl_renderer.c
+@@ -67,6 +67,7 @@
+ #include "gpu_render.h"
+ #include "gpu_sw_renderer.h"
+ #include "gpu_gl_renderer.h"
++#include "gpu_hires.h"     /* C334 (driver_personal #106): full-size texture index image */
+ #include "frame_interpolation.h"
+ #include "host_osd.h"
+ #include "psx_savestate_menu.h"
+@@ -115,6 +116,8 @@
+ #define PSXGL_DEPTH24_STENCIL8      0x88F0
+ #define PSXGL_R16UI                 0x8234
+ #define PSXGL_RED_INTEGER           0x8D94
++#define PSXGL_R8UI_C334             0x8232
++#define PSXGL_TEXTURE1_C334         0x84C1
+ #define PSXGL_FUNC_ADD              0x8006
+ #define PSXGL_FUNC_REVERSE_SUBTRACT 0x800B
+ #define PSXGL_CONSTANT_ALPHA        0x8003
+@@ -378,6 +381,9 @@
+ 
+ /* TEX program uniforms. */
+ static GLint s_uVram = -1, s_uTpage = -1, s_uClut = -1, s_uDepth = -1;
++/* C334 (driver_personal #106): unit 1 = R8UI index image of gpu_hires.c (8192 x 2048 while the Mods option is on, else
++ * 1x1 holding 255 = 'none': the shader then reads the VRAM nibble exactly as before). */
++static GLuint s_hrt_tex; static int s_hrt_w; static GLint s_uHires = -1;
+ static GLint s_uRaw = -1, s_uSemipass = -1, s_uSemimode = -1;
+ static GLint s_uTwin = -1, s_uMaskset = -1, s_uFilter = -1;
+ static GLint s_uLimits = -1;
+@@ -1044,6 +1050,8 @@
+     "flat in ivec4 v_limits;  /* prim uv sampling bounds (inclusive, post-wrap) */\n"
+     "flat in int v_semi;      /* GP0 command has semi-transparency enabled */\n"
+     "uniform usampler2D u_vram;\n"
++    "uniform usampler2D u_hires;  /* C334: full-size texture indices, 4x4 per VRAM texel of x 512..1023 */\n"
++    "int g_hsu = -1, g_hsv = 0;\n"
+     "uniform int u_semipass;  /* 0=all texels, 1=STP=0 only, 2=STP=1 only */\n"
+     "uniform int u_semimode;  /* PS1 blend mode; drives dual-source factors */\n"
+     "uniform ivec4 u_twin;    /* texture window: mask_x, mask_y, off_x, off_y */\n"
+@@ -1064,7 +1072,15 @@
+     "  }\n"
+     "  if (v_depth == 0) {\n"
+     "    int px = vram_at(v_tpage.x + (u >> 2), v_tpage.y + v);\n"
+-    "    return vram_at(v_clut.x + ((px >> ((u & 3) * 4)) & 0xF), v_clut.y);\n"
++    "    int ix = (px >> ((u & 3) * 4)) & 0xF;\n"
++    "    if (g_hsu >= 0) {\n"
++    "      int x4 = (((v_tpage.x + (u >> 2)) & 1023) << 2) | (u & 3);\n"
++    "      if (x4 >= 2048) {\n"
++    "        int hv = int(texelFetch(u_hires, ivec2((x4 - 2048) * 4 + g_hsu, ((v_tpage.y + v) & 511) * 4 + g_hsv), 0).r);\n"
++    "        if (hv != 255) ix = hv;\n"
++    "      }\n"
++    "    }\n"
++    "    return vram_at(v_clut.x + ix, v_clut.y);\n"
+     "  } else if (v_depth == 1) {\n"
+     "    int px = vram_at(v_tpage.x + (u >> 1), v_tpage.y + v);\n"
+     "    return vram_at(v_clut.x + ((px >> ((u & 1) * 8)) & 0xFF), v_clut.y);\n"
+@@ -1081,6 +1097,9 @@
+     "   * default is the PS1's affine (noperspective) mapping. */\n"
+     "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
+     "  if (u_filter == 0) {\n"
++    "    if (v_depth == 0 && textureSize(u_hires, 0).x > 1) {\n"
++    "      g_hsu = clamp(int(fract(uv.x) * 4.0), 0, 3); g_hsv = clamp(int(fract(uv.y) * 4.0), 0, 3);\n"
++    "    }\n"
+     "    int raw = fetch_texel(int(floor(uv.x)), int(floor(uv.y)));\n"
+     "    if (raw == 0) discard;\n"
+     "    rgb = col5(raw);\n"
+@@ -1777,6 +1796,53 @@
+     return mirror_x_center_only((int)floorf(flo), (int)ceilf(fhi));
+ }
+ 
++/* ---- C334 (driver_personal #106): full-size texture index image ------------------------------------------ */
++static void flush_tex_batch(void);
++static GLuint make_tex(GLenum internal, int w, int h, GLenum fmt, GLenum type);
++static void gl_hr_fill(GLuint t, int w, int h) {
++    uint8_t *ff = (uint8_t *)malloc((size_t)w * h);
++    if (!ff) return;
++    memset(ff, 255, (size_t)w * h);
++    GLint al = 4; glGetIntegerv(GL_UNPACK_ALIGNMENT, &al); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    glBindTexture(GL_TEXTURE_2D, t);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, PSXGL_RED_INTEGER, GL_UNSIGNED_BYTE, ff);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, al);
++    free(ff);
++}
++static void gl_hr_ensure(int grow) {
++    if (s_hrt_w < 0 || s_hrt_w > 1 || (s_hrt_w == 1 && !grow)) return;
++    int want = gpu_hires_on() ? GPU_HIRES_W4 * GPU_HIRES_S : 1, hh = want > 1 ? GPU_HIRES_H * GPU_HIRES_S : 1;
++    if (s_hrt_w == want) return;
++    if (want > 1) {
++        GLint mx = 0; glGetIntegerv(GL_MAX_TEXTURE_SIZE, &mx);
++        if (mx < want) {
++            fprintf(stdout, "psxrecomp: opengl: full-size textures need a %d px wide texture (max %d): off\n", want, (int)mx);
++            if (s_hrt_w == 1) { s_hrt_w = -1; return; }
++            want = hh = 1;
++        }
++    }
++    if (s_hrt_w == 1) { flush_flat_batch(); flush_tex_batch(); glDeleteTextures(1, &s_hrt_tex); s_hrt_tex = 0; }
++    p_glActiveTexture(PSXGL_TEXTURE1_C334);
++    s_hrt_tex = make_tex(PSXGL_R8UI_C334, want, hh, PSXGL_RED_INTEGER, GL_UNSIGNED_BYTE);
++    gl_hr_fill(s_hrt_tex, want, hh);
++    p_glActiveTexture(PSXGL_TEXTURE0);
++    s_hrt_w = want;
++    if (want > 1) fprintf(stdout, "psxrecomp: opengl: full-size textures on (%d x %d index image)\n", want, hh);
++}
++static void gl_hr_put(int x4, int y, int w4, int h, const uint8_t *idx) {
++    if (!s_raster_ok) return;
++    gl_hr_ensure(1);
++    if (s_hrt_w <= 1 || w4 <= 0 || h <= 0) return;
++    flush_flat_batch(); flush_tex_batch();     /* queued draws still see the old texels (PS1 order) */
++    const int S = GPU_HIRES_S;
++    GLint al = 4; glGetIntegerv(GL_UNPACK_ALIGNMENT, &al); glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
++    p_glActiveTexture(PSXGL_TEXTURE1_C334);
++    glBindTexture(GL_TEXTURE_2D, s_hrt_tex);
++    glTexSubImage2D(GL_TEXTURE_2D, 0, x4 * S, y * S, w4 * S, h * S, PSXGL_RED_INTEGER, GL_UNSIGNED_BYTE, idx);
++    p_glActiveTexture(PSXGL_TEXTURE0);
++    glPixelStorei(GL_UNPACK_ALIGNMENT, al);
++}
++
+ static void flush_tex_batch(void) {
+     if (s_tb_n == 0) return;
+     int nverts = s_tb_n, semi = s_tb_semi;
+@@ -1786,6 +1852,10 @@
+ 
+     hr_begin(1);
+     p_glUseProgram(s_tex_prog);
++    if (s_hrt_w == 0) gl_hr_ensure(0);      /* C334: unit 1 exists before the first textured draw */
++    p_glActiveTexture(PSXGL_TEXTURE1_C334);
++    glBindTexture(GL_TEXTURE_2D, s_hrt_tex);
++    p_glUniform1i(s_uHires, 1);
+     p_glActiveTexture(PSXGL_TEXTURE0);
+     glBindTexture(GL_TEXTURE_2D, s_raw_tex);
+     p_glUniform1i(s_uVram, 0);
+@@ -2309,7 +2379,7 @@
+     s_pq[0] = q0; s_pq[1] = q1; s_pq[2] = q2;
+     sw_set_perspective_triangle(enabled, q0, q1, q2);
+ }
+-static void glb_set_draw_area(int x1,int y1,int x2,int y2) { flush_flat_batch(); flush_tex_batch(); s_area_x1=x1; s_area_y1=y1; s_area_x2=x2; s_area_y2=y2; sw_set_draw_area(x1,y1,x2,y2); }
++static void glb_set_draw_area(int x1,int y1,int x2,int y2) { flush_flat_batch(); flush_tex_batch(); s_area_x1=x1; s_area_y1=y1; s_area_x2=x2; s_area_y2=y2; if (gpu_hires_on() && s_raster_ok && x2 >= GPU_HIRES_X0 && x2 >= x1 && y2 >= y1) gpu_hires_dirty(x1, y1, x2 - x1 + 1, y2 - y1 + 1, NULL, 0, gl_hr_put);   /* C334 */ sw_set_draw_area(x1,y1,x2,y2); }
+ static void glb_get_draw_area(int *x1,int *y1,int *x2,int *y2) { sw_get_draw_area(x1,y1,x2,y2); }
+ static void glb_set_draw_offset(int x,int y) { flush_flat_batch(); flush_tex_batch(); s_off_x=x; s_off_y=y; sw_set_draw_offset(x,y); }
+ 
+@@ -2340,12 +2410,14 @@
+         sw_fill_rect(x,y,w,h,c);
+     if (!s_raster_ok) return;
+     gpu_fill(x,y,w,h,c);
++    if (gpu_hires_on() && x + w > GPU_HIRES_X0) gpu_hires_dirty(x, y, w, h, NULL, 0, gl_hr_put);   /* C334 */
+ }
+ static void glb_copy_rect(int sx,int sy,int dx,int dy,int w,int h){
+     if (s_cpu_auth_dual || !s_raster_ok)
+         sw_copy_rect(sx,sy,dx,dy,w,h);
+     if (!s_raster_ok) return;
+     gpu_copy_rect(sx,sy,dx,dy,w,h);
++    if (gpu_hires_on() && dx + w > GPU_HIRES_X0) gpu_hires_dirty(dx, dy, w, h, NULL, 0, gl_hr_put);   /* C334 */
+ }
+ static void glb_draw_textured_triangle(int x0,int y0,int u0,int v0,int x1,int y1,int u1,int v1,int x2,int y2,int u2,int v2,uint16_t cx,uint16_t cy,uint16_t tp){
+     if (s_cpu_auth_dual || !s_raster_ok)
+@@ -2547,6 +2619,7 @@
+     }
+     up_add_transfer(x, y, w, h);   /* exact touched rects, incl. per-pixel wrap */
+     coh_record(GL_COH_UPLOAD, x, y, x+w-1, y+h-1);
++    if (gpu_hires_on() && s_raster_ok && x + w > GPU_HIRES_X0) gpu_hires_upload(x, y, w, h, d, gl_hr_put);   /* C334 */
+ }
+ static void glb_vram_transfer_out(int x,int y,int w,int h,uint16_t *d){ ensure_cpu(); sw_vram_transfer_out(x,y,w,h,d); }
+ 
+@@ -2691,6 +2764,8 @@
+     if (!make_fbo(&s_scratch_fbo, s_scratch_tex, 0)) return 0;
+ 
+     s_uVram  = p_glGetUniformLocation(s_tex_prog, "u_vram");
++    s_uHires = p_glGetUniformLocation(s_tex_prog, "u_hires");   /* C334 */
++    s_hrt_w = 0; s_hrt_tex = 0;
+     s_uTpage = p_glGetUniformLocation(s_tex_prog, "u_tpage");
+     s_uClut  = p_glGetUniformLocation(s_tex_prog, "u_clut");
+     s_uDepth = p_glGetUniformLocation(s_tex_prog, "u_depth");
+@@ -3069,6 +3144,7 @@
+     s_depth24_skip_up = 0;
+     up_add_transfer(0, 0, VRAM_W, VRAM_H);
+     flush_cpu_upload();
++    if (gpu_hires_on()) gpu_hires_upload(0, 0, VRAM_W, VRAM_H, s_vram, gl_hr_put);   /* C334: rewind / state load */
+     if (gpu_display_is_depth24()) {
+         s_depth24_skip_up = 1;
+         depth24_mark_scanout_band();
+@@ -4043,6 +4119,7 @@
+             present_shot_done(wrote);
+         }
+     }
++    gpu_hires_verify(s_vram);   /* C334 test aid (PSX_HIRES_VERIFY=1) */
+     SDL_GL_SwapWindow(s_win);
+ }
+ 
+--- a/psxrecomp/runtime/src/main.cpp
++++ b/psxrecomp/runtime/src/main.cpp
+@@ -2243,19 +2243,25 @@
+     if (f.is_open()) f << path.string() << "\n";
+ }
+ 
++static int c334_hidden_window(void) {   /* driver_personal C334: PSX_HIDDEN_WINDOW=1 test copies never show a modal */
++    static int v = -1;
++    if (v < 0) { const char *e = std::getenv("PSX_HIDDEN_WINDOW"); v = e && *e == '1'; }
++    return v;
++}
++
+ static void launcher_warning(const char* title, const std::string& msg) {
+     std::fprintf(stderr, "%s: %s\n", title, msg.c_str());
+ #ifdef _WIN32
+     // Headless (--headless / PSX_HEADLESS): NEVER pop a blocking modal — it would
+     // hang an unattended/CI/scripted run forever waiting for a click.
+-    if (!g_headless) MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONWARNING);
++    if (!g_headless && !c334_hidden_window()) MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONWARNING);
+ #endif
+ }
+ 
+ static void launcher_info(const char* title, const std::string& msg) {
+     std::fprintf(stderr, "%s: %s\n", title, msg.c_str());
+ #ifdef _WIN32
+-    if (!g_headless) MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONINFORMATION);
++    if (!g_headless && !c334_hidden_window()) MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONINFORMATION);
+ #endif
+ }
+ 
+@@ -2267,7 +2273,7 @@
+                               std::filesystem::path& out, const char* cli_flag) {
+     // Headless: never open an interactive file dialog (it blocks). Fail the
+     // resolve so boot aborts cleanly with the stderr message the caller printed.
+-    if (g_headless) {
++    if (g_headless || c334_hidden_window()) {   /* + C334 hidden-window test copies */
+         std::fprintf(stderr,
+             "psxrecomp: headless — cannot prompt for '%s'.\n"
+             "  Supply it on the command line:  %s <path>   (or set it in game.toml).\n",
+@@ -2537,7 +2543,7 @@
+ static std::filesystem::path g_prelaunch_root;
+ 
+ static void run_prelaunch(const std::filesystem::path& exe_dir) {
+-    if (g_prelaunch_cmd.empty() || g_headless) return;
++    if (g_prelaunch_cmd.empty() || g_headless || c334_hidden_window()) return;
+     const char* off = std::getenv("PSX_NO_PRELAUNCH");
+     if (off && off[0] == '1') return;
+ #ifdef _WIN32
+@@ -14493,6 +14499,13 @@
+      * the image), 2 = exclusive fullscreen (real display-mode change), 0 =
+      * windowed. Matches the in-game Alt+Enter / Cmd+Ctrl+F hotkey behaviour. */
+     win_flags |= psx_fullscreen_flag_for_mode(g_fullscreen);
++    /* driver_personal C334 (#106): PSX_HIDDEN_WINDOW=1 = test copies with a real GL / Vulkan context that never show on
++     * screen: created hidden (never shown, so no taskbar button / Alt-Tab entry) and as a utility (tool) window, never
++     * maximized / fullscreen / raised. Default off. */
++    static const int c334_hidden = [] { const char *e = std::getenv("PSX_HIDDEN_WINDOW"); return e && *e == '1'; }();
++    if (c334_hidden)
++        win_flags = (win_flags & ~(Uint32)(SDL_WINDOW_SHOWN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_FULLSCREEN |
++                                           SDL_WINDOW_FULLSCREEN_DESKTOP)) | SDL_WINDOW_HIDDEN | SDL_WINDOW_UTILITY;
+     /* Open at the user-chosen window size (default 1280 wide) instead of the
+      * old hardcoded 640x480, so the game doesn't boot into a tiny window. The
+      * height follows the configured display aspect (4:3 native, wider for the
+@@ -14525,7 +14538,7 @@
+      * the work area, decorations and taskbar included. Only when the request
+      * was "fit the display" (window_width unset) -- an explicit width is a
+      * deliberate choice and is left alone. */
+-    if (!g_fullscreen && !g_video_win_w_explicit)
++    if (!g_fullscreen && !g_video_win_w_explicit && !c334_hidden)
+         SDL_MaximizeWindow(sdl_window);
+ 
+     /* Host refresh: if the panel matches the current guest cadence, record it
+@@ -14638,7 +14651,7 @@
+                 return 1;
+             }
+             psx_apply_window_icon(sdl_window, argv[0]);
+-            if (!g_fullscreen && !g_video_win_w_explicit)
++            if (!g_fullscreen && !g_video_win_w_explicit && !c334_hidden)
+                 SDL_MaximizeWindow(sdl_window);
+             g_video_renderer = 1;
+             gr_set_backend(GR_BACKEND_OPENGL);
+--- a/psxrecomp/runtime/runtime.cmake
++++ b/psxrecomp/runtime/runtime.cmake
+@@ -319,6 +319,7 @@
+     ${PSXRECOMP_ROOT}/runtime/src/gpu_render.c
+     ${PSXRECOMP_ROOT}/runtime/src/gpu_gl_renderer.c
+     ${PSXRECOMP_ROOT}/runtime/src/gpu_vk_renderer.c
++    ${PSXRECOMP_ROOT}/runtime/src/gpu_hires.c
+     ${PSXRECOMP_ROOT}/runtime/src/dma_gpu_ll.c
+     ${PSXRECOMP_ROOT}/runtime/src/dma.c
+     ${PSXRECOMP_ROOT}/runtime/src/mdec.c
+--- a/psxrecomp/runtime/shaders/geo_tex.frag (C334 block; see the file for the lookup)
++++ b/psxrecomp/runtime/shaders/geo_tex.frag (C334 block; see the file for the lookup)
+@@ -15,6 +15,12 @@
+ layout(location = 8) flat   in int  v_persp;  /* 1 = use v_uv_p, else affine */
+ 
+ layout(set = 0, binding = 0) uniform usampler2D u_vram;
++/* C334 (driver_personal #106): full-size texture indices (gpu_hires.c), 4 x 4 sub-texels per VRAM texel of the
++ * texture area x 512..1023 (4-bit texel x 2048..4095); 255 = none. A 1x1 image = feature off: the VRAM nibble is
++ * used exactly as before. Nearest filtering only. */
++layout(set = 0, binding = 1) uniform usampler2D u_hires;
++const int HR_S = 4;
++int g_hsu = -1, g_hsv = 0;   /* sub-texel of the current sample, -1 = no full-size lookup */
+ 
+ layout(push_constant) uniform PC {
+     float u_shift;
+--- a/psxrecomp/runtime/src/gpu_hires.c
++++ b/psxrecomp/runtime/src/gpu_hires.c
+@@ -0,0 +1,204 @@
++/* gpu_hires.c - C334 (driver_personal, Infrastructure #106): host-only full-size texture replacement.
++ * See gpu_hires.h. Table format (<lev>.hrt.bin, written by driver_personal/chicago/texrepack.py c334_blob):
++ *   "HRT1", u32 n, n x { u16 x, y, w, h (page-local 4-bit texels), u64 FNV-1a over the w*h shrunk texel values,
++ *   u16 ow, oh, u32 offset }, then the data block (ow*oh original texel values, one byte each).
++ * Texture pages are 256 x 256 4-bit texels at 64-halfword / 256-row alignment, so a page-local position is the
++ * same in every slot: entries are matched in every 256 x 256 block of the covered region. */
++#include "gpu_hires.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++typedef struct { uint16_t x, y, w, h; uint64_t hash; uint16_t ow, oh; const uint8_t *data; } HrEnt;
++typedef struct { uint16_t x, y, w, h; int first, n; } HrGrp;
++
++static volatile int s_enabled;
++static volatile int s_ready;                 /* tables loaded and indexed */
++static HrEnt  *s_ent;  static int s_nent, s_cap_ent;
++static HrGrp  *s_grp;  static int s_ngrp;
++static uint8_t **s_files; static int s_nfiles;
++static uint16_t s_shadow[GPU_HIRES_H * (GPU_HIRES_W4 / 4)];   /* VRAM halfwords x 512..1023, y 0..511 */
++static uint8_t *s_out;  static size_t s_out_cap;
++static unsigned s_n_upload, s_n_eval, s_n_match, s_n_dirty;
++
++void gpu_hires_enable(void) { s_enabled = 1; }
++int  gpu_hires_on(void) { return s_enabled && s_ready; }
++
++static int ent_cmp(const void *a, const void *b) {
++    const HrEnt *p = a, *q = b;
++    if (p->y != q->y) return p->y < q->y ? -1 : 1;
++    if (p->x != q->x) return p->x < q->x ? -1 : 1;
++    if (p->w != q->w) return p->w < q->w ? -1 : 1;
++    if (p->h != q->h) return p->h < q->h ? -1 : 1;
++    return p->hash < q->hash ? -1 : p->hash > q->hash ? 1 : 0;
++}
++
++static void build_index(void) {
++    qsort(s_ent, (size_t)s_nent, sizeof *s_ent, ent_cmp);
++    free(s_grp); s_grp = NULL; s_ngrp = 0;
++    if (!s_nent) return;
++    s_grp = (HrGrp *)malloc(sizeof *s_grp * (size_t)s_nent);
++    for (int i = 0; i < s_nent; i++) {
++        HrEnt *e = &s_ent[i];
++        HrGrp *g = s_ngrp ? &s_grp[s_ngrp - 1] : NULL;
++        if (g && g->x == e->x && g->y == e->y && g->w == e->w && g->h == e->h) { g->n++; continue; }
++        g = &s_grp[s_ngrp++];
++        g->x = e->x; g->y = e->y; g->w = e->w; g->h = e->h; g->first = i; g->n = 1;
++    }
++}
++
++int gpu_hires_load(const char *path) {
++    FILE *f = fopen(path, "rb");
++    if (!f) return 0;
++    fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
++    uint8_t *b = (n > 8) ? (uint8_t *)malloc((size_t)n) : NULL;
++    if (!b || fread(b, 1, (size_t)n, f) != (size_t)n || memcmp(b, "HRT1", 4)) { fclose(f); free(b); return 0; }
++    fclose(f);
++    uint32_t cnt; memcpy(&cnt, b + 4, 4);
++    size_t head = 8 + (size_t)cnt * 24;
++    if (head > (size_t)n) { free(b); return 0; }
++    const uint8_t *data = b + head; size_t dlen = (size_t)n - head;
++    int added = 0;
++    s_ready = 0;
++    for (uint32_t i = 0; i < cnt; i++) {
++        const uint8_t *r = b + 8 + (size_t)i * 24;
++        HrEnt e; uint32_t off;
++        memcpy(&e.x, r, 2); memcpy(&e.y, r + 2, 2); memcpy(&e.w, r + 4, 2); memcpy(&e.h, r + 6, 2);
++        memcpy(&e.hash, r + 8, 8); memcpy(&e.ow, r + 16, 2); memcpy(&e.oh, r + 18, 2); memcpy(&off, r + 20, 4);
++        if (!e.w || !e.h || !e.ow || !e.oh || e.x + e.w > 256 || e.y + e.h > 256 ||
++            (size_t)off + (size_t)e.ow * e.oh > dlen) continue;
++        e.data = data + off;
++        if (s_nent == s_cap_ent) {
++            s_cap_ent = s_cap_ent ? s_cap_ent * 2 : 4096;
++            s_ent = (HrEnt *)realloc(s_ent, sizeof *s_ent * (size_t)s_cap_ent);
++        }
++        s_ent[s_nent++] = e; added++;
++    }
++    s_files = (uint8_t **)realloc(s_files, sizeof *s_files * (size_t)(s_nfiles + 1));
++    s_files[s_nfiles++] = b;
++    build_index();
++    s_ready = s_nent > 0;
++    return added;
++}
++
++static inline int nib(int x4, int y) {      /* region texel (x4 0..2047, y 0..511) from the shadow */
++    uint16_t hw = s_shadow[y * (GPU_HIRES_W4 / 4) + (x4 >> 2)];
++    return (hw >> ((x4 & 3) * 4)) & 15;
++}
++static uint64_t hash_at(int x4, int y, int w, int h) {
++    uint64_t hv = 0xCBF29CE484222325ull;
++    for (int j = 0; j < h; j++)
++        for (int i = 0; i < w; i++)
++            hv = (hv ^ (uint64_t)nib(x4 + i, y + j)) * 0x100000001B3ull;
++    return hv;
++}
++
++/* Re-evaluate block (bx, by) for the changed block-local rect [rx0, rx1) x [ry0, ry1) and emit it. */
++static void eval_block(int bx, int by, int rx0, int ry0, int rx1, int ry1, gpu_hires_put_fn put) {
++    const int S = GPU_HIRES_S;
++    int ex0 = rx0, ey0 = ry0, ex1 = rx1, ey1 = ry1;
++    for (int k = 0; k < s_ngrp; k++) {       /* grow the emitted rect over every texture the change touches */
++        const HrGrp *g = &s_grp[k];
++        if (g->x < rx1 && g->x + g->w > rx0 && g->y < ry1 && g->y + g->h > ry0) {
++            if (g->x < ex0) ex0 = g->x;
++            if (g->y < ey0) ey0 = g->y;
++            if (g->x + g->w > ex1) ex1 = g->x + g->w;
++            if (g->y + g->h > ey1) ey1 = g->y + g->h;
++        }
++    }
++    int ew = ex1 - ex0, eh = ey1 - ey0;
++    if (ew <= 0 || eh <= 0) return;
++    size_t need = (size_t)ew * S * (size_t)eh * S;
++    if (need > s_out_cap) { free(s_out); s_out = (uint8_t *)malloc(need); s_out_cap = s_out ? need : 0; if (!s_out) return; }
++    memset(s_out, 255, need);
++    int ox4 = bx * 256, oy = by * 256;
++    for (int k = 0; k < s_ngrp; k++) {
++        const HrGrp *g = &s_grp[k];
++        if (!(g->x < ex1 && g->x + g->w > ex0 && g->y < ey1 && g->y + g->h > ey0)) continue;
++        s_n_eval++;
++        uint64_t hv = hash_at(ox4 + g->x, oy + g->y, g->w, g->h);
++        const HrEnt *m = NULL;
++        for (int i = 0; i < g->n; i++)
++            if (s_ent[g->first + i].hash == hv) { m = &s_ent[g->first + i]; break; }
++        if (!m) continue;
++        s_n_match++;
++        int cx0 = g->x > ex0 ? g->x : ex0, cx1 = g->x + g->w < ex1 ? g->x + g->w : ex1;
++        int cy0 = g->y > ey0 ? g->y : ey0, cy1 = g->y + g->h < ey1 ? g->y + g->h : ey1;
++        int tw = g->w * S, th = g->h * S;
++        for (int ty = (cy0 - g->y) * S; ty < (cy1 - g->y) * S; ty++) {
++            const uint8_t *srow = m->data + (size_t)((ty * m->oh) / th) * m->ow;
++            uint8_t *drow = s_out + (size_t)((g->y - ey0) * S + ty) * ((size_t)ew * S) + (size_t)(g->x - ex0) * S;
++            for (int tx = (cx0 - g->x) * S; tx < (cx1 - g->x) * S; tx++)
++                drow[tx] = srow[(tx * m->ow) / tw] & 15;
++        }
++    }
++    put(ox4 + ex0, oy + ey0, ew, eh, s_out);
++    static int log = -1;
++    if (log < 0) { const char *e = getenv("PSX_HIRES_LOG"); log = e && *e == '1'; }
++    if (log) fprintf(stdout, "gpu_hires: block %d,%d rect %d,%d %dx%d -> evals %u matches %u\n",
++                     bx, by, ex0, ey0, ew, eh, s_n_eval, s_n_match);
++}
++
++static void eval_rect(int x4a, int ya, int x4b, int yb, gpu_hires_put_fn put) {   /* region texels, end exclusive */
++    for (int by = ya >> 8; by <= (yb - 1) >> 8 && by < 2; by++)
++        for (int bx = x4a >> 8; bx <= (x4b - 1) >> 8 && bx < 8; bx++) {
++            int rx0 = x4a - bx * 256, rx1 = x4b - bx * 256, ry0 = ya - by * 256, ry1 = yb - by * 256;
++            if (rx0 < 0) rx0 = 0;
++            if (ry0 < 0) ry0 = 0;
++            if (rx1 > 256) rx1 = 256;
++            if (ry1 > 256) ry1 = 256;
++            if (rx0 < rx1 && ry0 < ry1) eval_block(bx, by, rx0, ry0, rx1, ry1, put);
++        }
++}
++
++/* Clip a VRAM rect to the covered region; returns 0 if outside. */
++static int clip(int *x, int *y, int *w, int *h, int *sx, int *sy) {
++    *sx = *sy = 0;
++    if (*x < GPU_HIRES_X0) { *sx = GPU_HIRES_X0 - *x; *w -= *sx; *x = GPU_HIRES_X0; }
++    if (*y < 0) { *sy = -*y; *h += *y; *y = 0; }
++    if (*x + *w > 1024) *w = 1024 - *x;
++    if (*y + *h > GPU_HIRES_H) *h = GPU_HIRES_H - *y;
++    return *w > 0 && *h > 0;
++}
++
++void gpu_hires_upload(int x, int y, int w, int h, const uint16_t *data, gpu_hires_put_fn put) {
++    if (!gpu_hires_on() || !put || !data) return;
++    int pitch = w, sx, sy;
++    if (!clip(&x, &y, &w, &h, &sx, &sy)) return;
++    s_n_upload++;
++    for (int j = 0; j < h; j++)
++        memcpy(&s_shadow[(y + j) * (GPU_HIRES_W4 / 4) + (x - GPU_HIRES_X0)], data + (size_t)(sy + j) * pitch + sx,
++               (size_t)w * 2);
++    eval_rect((x - GPU_HIRES_X0) * 4, y, (x - GPU_HIRES_X0 + w) * 4, y + h, put);
++}
++
++void gpu_hires_dirty(int x, int y, int w, int h, const uint16_t *src, int src_pitch, gpu_hires_put_fn put) {
++    if (!gpu_hires_on() || !put) return;
++    int sx, sy;
++    if (!clip(&x, &y, &w, &h, &sx, &sy)) return;
++    s_n_dirty++;
++    for (int j = 0; j < h; j++) {
++        uint16_t *d = &s_shadow[(y + j) * (GPU_HIRES_W4 / 4) + (x - GPU_HIRES_X0)];
++        if (src) memcpy(d, src + (size_t)(sy + j) * src_pitch + sx, (size_t)w * 2);
++        else memset(d, 0, (size_t)w * 2);      /* unknown content: never matches a texture (texel 0 rows hash apart) */
++    }
++    eval_rect((x - GPU_HIRES_X0) * 4, y, (x - GPU_HIRES_X0 + w) * 4, y + h, put);
++}
++
++void gpu_hires_stats(char *out, int cap) {
++    snprintf(out, (size_t)cap, "hires on=%d entries=%d groups=%d files=%d uploads=%u evals=%u matches=%u dirty=%u",
++             gpu_hires_on(), s_nent, s_ngrp, s_nfiles, s_n_upload, s_n_eval, s_n_match, s_n_dirty);
++}
++
++void gpu_hires_verify(const uint16_t *vram) {
++    static int on = -1; static unsigned n, checks, bad_total;
++    if (on < 0) { const char *e = getenv("PSX_HIRES_VERIFY"); on = e && *e == '1'; }
++    if (!on || !vram || !gpu_hires_on() || (++n % 120)) return;
++    unsigned bad = 0; int fx = -1, fy = -1;
++    for (int y = 0; y < GPU_HIRES_H; y++)
++        for (int x = 0; x < GPU_HIRES_W4 / 4; x++)
++            if (s_shadow[y * (GPU_HIRES_W4 / 4) + x] != vram[y * 1024 + GPU_HIRES_X0 + x]) { if (!bad) { fx = x + GPU_HIRES_X0; fy = y; } bad++; }
++    checks++; bad_total += bad != 0;
++    fprintf(stdout, "gpu_hires: verify %u: %u halfwords differ (first %d,%d); checks with a difference %u; matches %u\n",
++            checks, bad, fx, fy, bad_total, s_n_match);
++}
+--- a/psxrecomp/runtime/include/gpu_hires.h
++++ b/psxrecomp/runtime/include/gpu_hires.h
+@@ -0,0 +1,32 @@
++/* gpu_hires.h - C334 (driver_personal, Infrastructure #106): host-only full-size texture replacement.
++ *
++ * A game that has to shrink 4-bit textures to fit the PS1's VRAM can hand the runtime tables of
++ * (page-local position, size, hash of the shrunk texels, original texels). The runtime keeps a copy
++ * of the texture area of VRAM (x 512..1023), finds those textures there after every CPU upload and
++ * builds a 4x index image (8192 x 2048, one byte per texel, 255 = none) that the Vulkan renderer's
++ * textured shader reads instead of the VRAM nibble. Off (default) = nothing allocated, nothing called. */
++#ifndef GPU_HIRES_H
++#define GPU_HIRES_H
++#include <stdint.h>
++
++#define GPU_HIRES_S   4          /* sub-texels per VRAM texel, each axis */
++#define GPU_HIRES_X0  512        /* VRAM halfword x where the covered region starts */
++#define GPU_HIRES_W4  2048       /* covered width in 4-bit texels (x 512..1023) */
++#define GPU_HIRES_H   512
++
++/* put(x4, y, w4, h, idx): write idx (w4*S x h*S bytes, row-major) into the index image at texel (x4, y) of the
++ * covered region (x4 0..2047, y 0..511). */
++typedef void (*gpu_hires_put_fn)(int x4, int y, int w4, int h, const uint8_t *idx);
++
++void gpu_hires_enable(void);                      /* turn the feature on (before or after the renderer starts) */
++int  gpu_hires_on(void);                          /* 1 = enabled and at least one table loaded */
++int  gpu_hires_load(const char *path);            /* add one <lev>.hrt.bin table; returns entries loaded */
++/* a CPU upload of w x h halfwords at (x, y) (data = the uploaded words); re-matches and calls put */
++void gpu_hires_upload(int x, int y, int w, int h, const uint16_t *data, gpu_hires_put_fn put);
++/* VRAM changed by the GPU (copy / fill / draw): src = the new halfwords or NULL (unknown -> no match there) */
++void gpu_hires_dirty(int x, int y, int w, int h, const uint16_t *src, int src_pitch, gpu_hires_put_fn put);
++void gpu_hires_stats(char *out, int cap);         /* one-line counters for logs / the debug server */
++/* test aid (PSX_HIRES_VERIFY=1): every 120th call compares the copy with the CPU VRAM and logs any difference */
++void gpu_hires_verify(const uint16_t *vram);
++
++#endif

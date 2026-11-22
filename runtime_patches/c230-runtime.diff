@@ -1,0 +1,39 @@
+--- base/src/cdrom.c
++++ psxrecomp/runtime/src/cdrom.c
+@@ -2666,6 +2666,24 @@
+     return g_disc_speed_divisor != 1;   /* 0 = instant, >1 = divided */
+ }
+ 
++/* C230 (driver.personal, 07.11.): with a fictional fast cadence (C211 lock windows, instant / divided speed) the next
++ * sector could land while the guest was still handling the previous one's DMA completion. Driver 1's spool reader ends
++ * a request in the data-ready callback (ready callback cleared) and starts the next one (Setloc + ReadS, ready callback
++ * back) from the CD-DMA completion callback; a read-ahead sector whose INT1 was already raised then reached the new
++ * request as its first sector -> every chunk of that region one sector late (PVS table shifted, objects / cell data
++ * wrong, last sector missing; NY crash = the PVS decoder running off its buffer). On hardware the read-ahead sector
++ * comes ~225,000 cycles later, long after the restart. With the hold on (plugin cdrom_set_isr_hold), no sector lands
++ * while the CD DMA runs, the CPU is inside the exception handler, or a CD / DMA interrupt is still pending; the hold is
++ * still capped at the authentic sector period below. Off = before. */
++static int s_isr_hold;
++void cdrom_set_isr_hold(int on) { s_isr_hold = on ? 1 : 0; }
++extern uint32_t i_mask;
++extern int psx_get_in_exception(void);
++
++static int accelerated_consumer_blocked(void) {
++    if (!accelerated_read_active()) return 0;
++    if (pending_dataready) return 1;
++    if (s_isr_hold && (dma_cdrom_transfer_active() || psx_get_in_exception() || (i_stat & i_mask & 0x0Cu))) return 1;   /* C230 */
+     /* C211: under the lock never refill the buffer under a running sector DMA (fictional cadence: the guest's copy of
+      * this sector must finish before the next one lands; the hold below is still capped at the authentic period) */
+     if (lock_active() && irq_flag != 0 && dma_cdrom_transfer_active()) return 1;
+--- base/include/cdrom.h
++++ psxrecomp/runtime/include/cdrom.h
+@@ -64,6 +64,9 @@
+ int  cdrom_lock_quiet(void);
+ int  cdrom_lock_reading(void);
+ uint64_t cdrom_lock_sectors(void);
++/* C230 (driver.personal): accelerated reads wait until the guest has handled the previous sector (no CD DMA running, not
++ * in the exception handler, no CD / DMA interrupt pending). Off unless a plugin sets it (driver.personal: CHI_C230, default on). */
++void cdrom_set_isr_hold(int on);
+ 
+ /* Strict, config-driven warm-load route accelerator. Up to 16 routes may be
+  * registered after cdrom_init. A route arms only after arm_lba and activates

@@ -1,0 +1,512 @@
+# C198 S1 (Infrastructure #20 04.11.): real Vulkan build (LunarG SDK, build-time only), Vulkan present_shot, staging buffers
+# TRANSFER_DST, scale up to 16x on Vulkan (device-capped), and the builtin Mods option 'GPU renderer (enhanced)' (default off).
+diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
+index 98e8836..e62656c 100644
+--- a/runtime/src/gpu_vk_renderer.c
++++ b/runtime/src/gpu_vk_renderer.c
+@@ -44,6 +44,8 @@ void vk_renderer_present_blank(void){}
+ void vk_renderer_sync_cpu(void){}
+ void vk_renderer_restage_vram_after_savestate(void){}
+ void vk_renderer_set_present_mode(int m){(void)m;}
++int  vk_renderer_can_present_shot(void){return 0;}   /* driver_personal C198 */
++int  vk_renderer_probe(void){return 0;}
+ int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
+ const GpuRenderBackend *vk_backend_get(void) { return 0; }
+ 
+@@ -233,6 +235,7 @@ static void staging_destroy(VkBuffer buf, VkDeviceMemory mem) {
+ static VkSwapchainKHR   s_swapchain;
+ static VkFormat         s_sc_format;
+ static VkExtent2D       s_sc_extent;
++static int              s_sc_readable;   /* driver_personal C198: swapchain has TRANSFER_SRC (present_shot) */
+ static uint32_t         s_sc_count;
+ static VkImage          s_sc_images[8];
+ static int              s_present_mode_req = 1;   /* 1 tear-free, 0 IMMEDIATE, -1 MAILBOX */
+@@ -866,6 +869,9 @@ static int create_swapchain(void) {
+     ci.imageExtent = ext;
+     ci.imageArrayLayers = 1;
+     ci.imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
++    /* driver_personal C198: TRANSFER_SRC where offered, so present_shot can read the composed frame back. */
++    s_sc_readable = (caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;
++    if (s_sc_readable) ci.imageUsage |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+     ci.imageSharingMode = VK_SHARING_MODE_EXCLUSIVE;
+     ci.preTransform = caps.currentTransform;
+     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+@@ -1363,6 +1369,90 @@ static inline uint16_t rgba8_to_rgb555(const uint8_t in[4]) {
+                       (in[3] >= 0x80 ? 0x8000 : 0));
+ }
+ 
++/* driver_personal C198: scales above 4x (the 'GPU renderer (enhanced)' Mods option) are capped by
++ * the device: the VRAM-sized render targets (RGBA8 VRAM + D24S8 + RGBA8 scratch = 12 bytes per
++ * texel, 6 MB x S^2) must fit the largest 2D image and half of the largest device-local heap.
++ * A lowered scale is logged and shown as a toast. Scales <= 4 (the launcher's range) were never
++ * checked before and fit any device this backend runs on; they pass through unchanged. */
++static void vk_clamp_scale_to_device(void) {
++    VkPhysicalDeviceProperties pr; p_vkGetPhysicalDeviceProperties(s_phys, &pr);
++    VkDeviceSize heap = 0;
++    for (uint32_t i = 0; i < s_memprops.memoryHeapCount; i++)
++        if ((s_memprops.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) &&
++            s_memprops.memoryHeaps[i].size > heap)
++            heap = s_memprops.memoryHeaps[i].size;
++    const int want = s_scale;
++    while (s_scale > 4) {
++        const VkDeviceSize need = (VkDeviceSize)12 * VRAM_W * VRAM_H * (VkDeviceSize)s_scale * s_scale;
++        if ((uint32_t)(VRAM_W * s_scale) <= pr.limits.maxImageDimension2D && (!heap || need <= heap / 2))
++            break;
++        s_scale--;
++    }
++    if (s_scale != want) {
++        char msg[160];
++        snprintf(msg, sizeof msg, "GPU renderer: %dx does not fit this graphics card (%u MB); using %dx",
++                 want, (unsigned)(heap >> 20), s_scale);
++        fprintf(stdout, "psxrecomp: vulkan: %s\n", msg);
++        host_osd_push(msg, 8000);
++    }
++    fprintf(stdout, "psxrecomp: vulkan: internal scale %dx (render targets ~%u MB, device-local heap %u MB)\n",
++            s_scale, (unsigned)((12ull * VRAM_W * VRAM_H * (unsigned)(s_scale * s_scale)) >> 20),
++            (unsigned)(heap >> 20));
++}
++
++/* driver_personal C198: can this PC run the Vulkan backend at all? Loads the system loader
++ * (vulkan-1.dll from the graphics driver), creates a bare instance and looks for a device with a
++ * graphics queue. Used before the window exists, so the Mods option can fall back to OpenGL
++ * cleanly instead of software. Leaves nothing loaded or created behind. */
++int vk_renderer_probe(void) {
++#if defined(_WIN32)
++    const char *lib = "vulkan-1.dll";
++#elif defined(__APPLE__)
++    const char *lib = "libvulkan.1.dylib";
++#else
++    const char *lib = "libvulkan.so.1";
++#endif
++#if defined(PSX_SDL3)
++    SDL_SharedObject *so = SDL_LoadObject(lib);
++#else
++    void *so = SDL_LoadObject(lib);
++#endif
++    if (!so) return 0;
++    int ok = 0;
++    PFN_vkGetInstanceProcAddr gipa = (PFN_vkGetInstanceProcAddr)SDL_LoadFunction(so, "vkGetInstanceProcAddr");
++    PFN_vkCreateInstance ci_fn = gipa ? (PFN_vkCreateInstance)gipa(VK_NULL_HANDLE, "vkCreateInstance") : NULL;
++    if (ci_fn) {
++        VkApplicationInfo app = { VK_STRUCTURE_TYPE_APPLICATION_INFO };
++        app.pApplicationName = "psxrecomp-probe";
++        app.apiVersion = VK_API_VERSION_1_1;
++        VkInstanceCreateInfo ci = { VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO };
++        ci.pApplicationInfo = &app;
++        VkInstance inst = VK_NULL_HANDLE;
++        if (ci_fn(&ci, NULL, &inst) == VK_SUCCESS && inst) {
++            PFN_vkEnumeratePhysicalDevices en = (PFN_vkEnumeratePhysicalDevices)gipa(inst, "vkEnumeratePhysicalDevices");
++            PFN_vkGetPhysicalDeviceQueueFamilyProperties qf_fn =
++                (PFN_vkGetPhysicalDeviceQueueFamilyProperties)gipa(inst, "vkGetPhysicalDeviceQueueFamilyProperties");
++            PFN_vkDestroyInstance di = (PFN_vkDestroyInstance)gipa(inst, "vkDestroyInstance");
++            uint32_t n = 0;
++            VkPhysicalDevice devs[8];
++            if (en && qf_fn && en(inst, &n, NULL) == VK_SUCCESS && n) {
++                if (n > 8) n = 8;
++                en(inst, &n, devs);
++                for (uint32_t i = 0; i < n && !ok; i++) {
++                    uint32_t qn = 0; qf_fn(devs[i], &qn, NULL);
++                    VkQueueFamilyProperties qf[16]; if (qn > 16) qn = 16;
++                    qf_fn(devs[i], &qn, qf);
++                    for (uint32_t f = 0; f < qn; f++)
++                        if (qf[f].queueFlags & VK_QUEUE_GRAPHICS_BIT) { ok = 1; break; }
++                }
++            }
++            if (di) di(inst, NULL);
++        }
++    }
++    SDL_UnloadObject(so);
++    return ok;
++}
++
+ int vk_renderer_init_context(SDL_Window *win) {
+     s_win = win;
+ #if defined(PSX_SDL3)
+@@ -1386,6 +1476,7 @@ int vk_renderer_init_context(SDL_Window *win) {
+         return vk_die("SDL_Vulkan_CreateSurface failed");
+     if (!pick_device()) return 0;
+     if (!create_device()) return 0;
++    vk_clamp_scale_to_device();   /* driver_personal C198 */
+ 
+     VkCommandPoolCreateInfo pi = { VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO };
+     pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+@@ -1637,15 +1728,73 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
+ 
+ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr);
+ 
++#include "png_write.h"   /* driver_personal C198: present_shot */
++static int make_staging(VkDeviceSize bytes, VkBuffer *buf, VkDeviceMemory *mem, void **map);
++
++/* driver_personal C198: present_shot for Vulkan. The swapchain image holds the composed frame
++ * (display fitted to the window + OSD) at this point; copy it into a host-visible buffer in
++ * the same command buffer, wait for this frame's fence after the submit and write the PNG.
++ * Only when a shot is staged (runner / debug tools), never on the normal present path. */
++int vk_renderer_can_present_shot(void) { return s_ctx_ok && s_sc_readable; }
++
+ static void finish_present(VkCommandBuffer cb, VkImage sc,
+                            uint32_t img_idx, uint32_t fr) {
++    extern int  present_shot_take(char *out, int n);
++    extern void present_shot_done(int ok);
+     vk_osd_blit(cb, sc);
+-    img_barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+-                VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+-                VK_ACCESS_TRANSFER_WRITE_BIT, 0,
+-                VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++    char shot_path[512];
++    VkBuffer shot_buf = VK_NULL_HANDLE; VkDeviceMemory shot_mem = VK_NULL_HANDLE; void *shot_map = NULL;
++    const uint32_t sw = s_sc_extent.width, sh = s_sc_extent.height;
++    int shot = s_sc_readable && sw && sh && present_shot_take(shot_path, (int)sizeof(shot_path));
++    if (shot && !make_staging((VkDeviceSize)sw * sh * 4u, &shot_buf, &shot_mem, &shot_map)) {
++        present_shot_done(0);
++        shot = 0;
++    }
++    if (shot) {
++        img_barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                    VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                    VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++        VkBufferImageCopy rc = {0};
++        rc.imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT; rc.imageSubresource.layerCount = 1;
++        rc.imageExtent.width = sw; rc.imageExtent.height = sh; rc.imageExtent.depth = 1;
++        p_vkCmdCopyImageToBuffer(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, shot_buf, 1, &rc);
++        img_barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++                    VK_ACCESS_TRANSFER_READ_BIT, 0,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT,
++                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++    } else {
++        img_barrier(cb, sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
++                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
++                    VK_ACCESS_TRANSFER_WRITE_BIT, 0,
++                    VK_PIPELINE_STAGE_TRANSFER_BIT,
++                    VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT);
++    }
+     submit_present(cb, img_idx, fr);
++    if (shot) {
++        int wrote = 0;
++        p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, UINT64_MAX);
++        uint8_t *rgb = (uint8_t *)malloc((size_t)sw * sh * 3);
++        if (rgb) {
++            const uint8_t *src = (const uint8_t *)shot_map;
++            const int bgra = (s_sc_format == VK_FORMAT_B8G8R8A8_UNORM ||
++                              s_sc_format == VK_FORMAT_B8G8R8A8_SRGB);
++            for (size_t i = 0, n = (size_t)sw * sh; i < n; i++) {
++                rgb[i * 3 + 0] = src[i * 4 + (bgra ? 2 : 0)];
++                rgb[i * 3 + 1] = src[i * 4 + 1];
++                rgb[i * 3 + 2] = src[i * 4 + (bgra ? 0 : 2)];
++            }
++            FILE *pf = fopen(shot_path, "wb");
++            if (pf) {
++                wrote = png_write_rgb(pf, rgb, sw, sh);
++                fclose(pf);
++            }
++            free(rgb);
++        }
++        free_staging(shot_buf, shot_mem);
++        present_shot_done(wrote);
++    }
+ }
+ 
+ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
+@@ -2030,7 +2179,10 @@ static int make_staging(VkDeviceSize bytes, VkBuffer *buf, VkDeviceMemory *mem,
+     }
+ 
+     VkBufferCreateInfo bci = { VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO };
+-    bci.size = bytes; bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
++    /* driver_personal C198: the readbacks (ensure_cpu, wide band, present_shot) copy INTO these
++     * buffers, so TRANSFER_DST is required too (TRANSFER_SRC only was a spec violation that
++     * NVIDIA tolerates; stricter drivers may not). */
++    bci.size = bytes; bci.usage = VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+     bci.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+     if (p_vkCreateBuffer(s_dev, &bci, NULL, buf) != VK_SUCCESS) return 0;
+     VkMemoryRequirements req; p_vkGetBufferMemoryRequirements(s_dev, *buf, &req);
+@@ -2358,7 +2510,9 @@ static void ensure_cpu(void) {
+  * backend's init calls sw_renderer_init). When Vulkan is active the SW mirror
+  * is just the CPU readback target. */
+ static void vkb_init(uint16_t *vram) { s_vram = vram; s_cpu_dirty = 0; sw_renderer_init(vram); }
+-static void vkb_set_scale(int scale) { if (scale >= 1 && scale <= 4) s_scale = scale; }
++/* driver_personal C198: up to 16x (main.cpp still caps the launcher's path at 4x; above 4x only the 'GPU renderer
++ * (enhanced)' Mods option asks, and vk_clamp_scale_to_device lowers what the device cannot hold). */
++static void vkb_set_scale(int scale) { if (scale >= 1 && scale <= 16) s_scale = scale; }
+ static int  vkb_scale(void) { return s_scale; }
+ static void vkb_set_texture_filter(int b) { s_texfilter = b ? 1 : 0; }
+ static int  vkb_texture_filter(void) { return s_texfilter; }
+diff --git a/runtime/include/gpu_vk_renderer.h b/runtime/include/gpu_vk_renderer.h
+index 47820fa..ec32e2c 100644
+--- a/runtime/include/gpu_vk_renderer.h
++++ b/runtime/include/gpu_vk_renderer.h
+@@ -52,6 +52,10 @@ void vk_renderer_restage_vram_after_savestate(void);
+  * -1=MAILBOX. Tear-free prefers MAILBOX because the frontend already paces
+  * frames; unsupported modes fall back to FIFO (always available). */
+ void vk_renderer_set_present_mode(int mode);
++/* driver_personal C198: 1 = the swapchain can be read back (present_shot fulfilled in finish_present). */
++int  vk_renderer_can_present_shot(void);
++/* driver_personal C198: 1 = a Vulkan loader + a device with a graphics queue exist (no window needed). */
++int  vk_renderer_probe(void);
+ 
+ #ifdef __cplusplus
+ }
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 24f1028..4cb39ca 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -1206,6 +1206,16 @@ static int           g_video_geometry_correction   = 0;
+ static int           g_video_perspective_texturing = 0;
+ static int           g_video_pgxp_cpu_mode         = 0;
+ extern "C" int g_mod_pgxp_active;     /* driver_personal C199: mod_builtin_pgxp.c */
++extern "C" int g_mod_gpu_active;      /* driver_personal C198: mod_builtin_gpu.c ('GPU renderer (enhanced)') */
++extern "C" int g_mod_gpu_scale;
++extern "C" int g_mod_gpu_pgxp;
++/* driver_personal C198: while the option drives the video settings, the launcher's own values are
++ * kept here so an in-game settings Apply saves THEM (switching the option off restores today's
++ * behaviour exactly). s_mod_gpu_applied: 1 = the option replaced renderer / scale this session. */
++static int s_mod_gpu_applied = 0;
++static int s_mod_gpu_max_scale = 4;
++static int s_user_video_renderer = -1, s_user_video_scale = -1;
++static int s_user_geometry_correction = -1, s_user_perspective_texturing = -1;
+ extern "C" int g_mod_pgxp_cpu_mode;
+ static float         g_video_pgxp_tolerance        = 0.5f;
+ static int           g_video_renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
+@@ -1814,7 +1824,9 @@ extern "C" int present_shot_request(const char *path)
+      * sdl_vblank_present_body) and has no readback hook, so nothing would ever
+      * fulfil the request. Refuse honestly instead of accepting a shot that can
+      * never complete — CLAUDE.md rule 15. */
+-    if (g_vk_active) return 0;
++    /* driver_personal C198: Vulkan now fulfils the shot in finish_present
++     * (gpu_vk_renderer.c) when the swapchain offers TRANSFER_SRC. */
++    if (g_vk_active && !vk_renderer_can_present_shot()) return 0;
+     {
+         std::lock_guard<std::mutex> lk(s_present_shot_mtx);
+         std::snprintf(s_present_shot_path, sizeof(s_present_shot_path), "%s", path);
+@@ -13796,6 +13808,38 @@ int main(int argc, char** argv) {
+      * settings.toml override and the launcher's choice. No-op when unchanged. */
+     text_xlate_set_language(resolved_language.c_str());
+ 
++    /* driver_personal C198: the 'GPU renderer (enhanced)' Mods option (activation ran above) wins
++     * over settings.toml and the launcher: Vulkan at the option's scale (up to 16x), or the OpenGL
++     * renderer at <= 4x when this PC has no usable Vulkan. Off = nothing here runs. A CLI
++     * --renderer (test tools, the laptop S0 script) disables the option for that run. */
++    if (g_mod_gpu_active && !s_mod_gpu_applied && cli_renderer < 0) {
++        s_user_video_renderer = g_video_renderer;
++        s_user_video_scale = g_video_scale;
++        s_user_geometry_correction = g_video_geometry_correction;
++        s_user_perspective_texturing = g_video_perspective_texturing;
++        s_mod_gpu_applied = 1;
++#ifdef PSX_HAVE_VULKAN
++        const int vk_ok = vk_renderer_probe();
++#else
++        const int vk_ok = 0;
++#endif
++        if (vk_ok) {
++            g_video_renderer = 2;
++            s_mod_gpu_max_scale = 16;
++            g_video_scale = g_mod_gpu_scale;
++        } else {
++            g_video_renderer = 1;
++            s_mod_gpu_max_scale = SW_MAX_INTERNAL_SCALE;
++            g_video_scale = g_mod_gpu_scale > SW_MAX_INTERNAL_SCALE ? SW_MAX_INTERNAL_SCALE : g_mod_gpu_scale;
++            host_osd_push("GPU renderer (enhanced): no usable Vulkan driver, using OpenGL", 8000);
++        }
++        std::fprintf(stdout,
++                     "psxrecomp: Mods 'GPU renderer (enhanced)': %s at %dx, PGXP %s "
++                     "(launcher: renderer %d, %dx kept for when the option is off)\n",
++                     vk_ok ? "vulkan" : "opengl (no usable Vulkan)", g_video_scale,
++                     g_mod_gpu_pgxp ? "on" : "off", s_user_video_renderer, s_user_video_scale);
++    }
++
+     /* CLI overrides win over config — applied last, before backend/port init.
+      * Enables a soak fleet: several instances on distinct ports + renderers,
+      * including BIOS instances that have no [game]-block config. */
+@@ -13955,7 +13999,11 @@ session_reboot:
+      * Dual-raster: gr_set_scale(N) arms GL hr FBO @ N× while glb_set_scale
+      * keeps SW at 1×. SW-only netplay: force scale 1. Offline: full SSAA. */
+     if (g_video_scale < 1) g_video_scale = 1;
+-    if (g_video_scale > SW_MAX_INTERNAL_SCALE) g_video_scale = SW_MAX_INTERNAL_SCALE;
++    {   /* driver_personal C198: only the Mods option on Vulkan may ask for more than 4x */
++        const int max_scale = (s_mod_gpu_applied && g_video_renderer == 2) ? s_mod_gpu_max_scale
++                                                                          : SW_MAX_INTERNAL_SCALE;
++        if (g_video_scale > max_scale) g_video_scale = max_scale;
++    }
+     if (net_cfg.enabled && s_netplay_gl_present && gl_renderer_cpu_auth_dual()) {
+         gr_set_scale(g_video_scale);
+         if (g_video_scale > 1) {
+@@ -13993,6 +14041,12 @@ session_reboot:
+             g_video_perspective_texturing = 1;
+             g_video_pgxp_cpu_mode = g_mod_pgxp_cpu_mode;
+         }
++        /* driver_personal C198: the 'GPU renderer (enhanced)' option's PGXP switch decides when
++         * that option is on (a separately enabled 'PGXP Precision' option still turns it on). */
++        if (s_mod_gpu_applied && !g_mod_pgxp_active) {
++            g_video_geometry_correction = g_mod_gpu_pgxp ? 1 : 0;
++            g_video_perspective_texturing = g_mod_gpu_pgxp ? 1 : 0;
++        }
+     }
+     /* Env overrides (debug/validation path, like PSX_BIOS_HLE): arm the
+      * corrections from process start so free-running (headless) boots can be
+@@ -15126,15 +15180,17 @@ soft_return_lobby:
+         ls.audio_freq = g_audio_freq;
+         ls.volume = host_volume_get();
+         ls.window_width = g_video_win_w;
+-        ls.renderer = g_video_renderer;
++        /* driver_personal C198: while the 'GPU renderer (enhanced)' option drives these, show and save
++         * the launcher's own values, so an in-game Apply never writes the option's into settings.toml. */
++        ls.renderer = s_mod_gpu_applied ? s_user_video_renderer : g_video_renderer;
+         if (ls.renderer < 0 || ls.renderer > (vulkan_offered ? 2 : 1))
+             ls.renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
+-        ls.supersampling = g_video_scale;
++        ls.supersampling = s_mod_gpu_applied ? s_user_video_scale : g_video_scale;
+         ls.antialiasing = g_video_aa ? 1 : 0;
+         ls.texture_filter = g_video_texfilter;
+         ls.fmv_filter = cfg_fmv_filter_to_launcher(g_video_fmv_filter);
+-        ls.geometry_correction = g_video_geometry_correction ? 1 : 0;
+-        ls.perspective_texturing = g_video_perspective_texturing ? 1 : 0;
++        ls.geometry_correction = (s_mod_gpu_applied ? s_user_geometry_correction : g_video_geometry_correction) ? 1 : 0;
++        ls.perspective_texturing = (s_mod_gpu_applied ? s_user_perspective_texturing : g_video_perspective_texturing) ? 1 : 0;
+         ls.screen_kind = g_video_screen;
+         ls.frame_interp = g_frame_interpolation ? 1 : 0;
+         ls.frame_interp_fps = g_frame_interpolation_fps;
+@@ -15470,13 +15526,22 @@ soft_return_lobby:
+                 }
+                 (void)PSXRecompV4::save_user_settings(settings_path, us);
+             }
+-            g_video_renderer = ls.renderer;
+-            g_video_scale = ls.supersampling;
++            if (s_mod_gpu_applied) {
++                /* driver_personal C198: the option keeps driving the live renderer; the launcher's
++                 * choices are remembered (and were saved above) for when it is switched off. */
++                s_user_video_renderer = ls.renderer;
++                s_user_video_scale = ls.supersampling;
++                s_user_geometry_correction = ls.geometry_correction ? 1 : 0;
++                s_user_perspective_texturing = ls.perspective_texturing ? 1 : 0;
++            } else {
++                g_video_renderer = ls.renderer;
++                g_video_scale = ls.supersampling;
++                g_video_geometry_correction = ls.geometry_correction ? 1 : 0;
++                g_video_perspective_texturing = ls.perspective_texturing ? 1 : 0;
++            }
+             g_video_aa = ls.antialiasing;
+             g_video_texfilter = ls.texture_filter;
+             g_video_fmv_filter = launcher_fmv_filter_to_cfg(ls.fmv_filter);
+-            g_video_geometry_correction = ls.geometry_correction ? 1 : 0;
+-            g_video_perspective_texturing = ls.perspective_texturing ? 1 : 0;
+             g_video_screen = ls.screen_kind;
+             /* Load acceleration and FMV skipping are mod-owned on PSX, and the
+              * launcher struct these come from was snapshotted BEFORE
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 149a3fd..2212ffb 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -396,6 +396,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
+     ${PSXRECOMP_ROOT}/runtime/src/game_options.c
+     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_speed.c
+     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_pgxp.c
++    ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_gpu.c
+     ${PSXRECOMP_ROOT}/runtime/src/mod_builtin_bezel.c
+     ${PSXRECOMP_ROOT}/runtime/src/mod_packages.cpp
+     ${PSXRECOMP_ROOT}/runtime/src/mod_runtime.cpp
+diff --git a/runtime/src/mod_builtin_gpu.c b/runtime/src/mod_builtin_gpu.c
+new file mode 100644
+index 0000000..0a1e32e
+--- /dev/null
++++ b/runtime/src/mod_builtin_gpu.c
+@@ -0,0 +1,42 @@
++/*
++ * driver_personal C198 S1: framework-owned "GPU renderer (enhanced)" Mods option.
++ *
++ * Package psx.enhancement.gpu-renderer (mods/builtin/packages), default OFF. When enabled, its
++ * activation plugin records the chosen settings here; main.cpp applies them AFTER settings.toml and
++ * the launcher (so they win over the launcher's video settings) and BEFORE the backend / window are
++ * created:
++ *   - renderer: our Vulkan backend (gpu_vk_renderer.c); when no Vulkan device is usable the
++ *     launcher's OpenGL path is used instead (scale capped at OpenGL's 4x);
++ *   - internal scale 1x..16x, capped by the device's largest image and by its GPU memory
++ *     (about 6 MB x scale^2 of render targets; a too-large choice is lowered and announced);
++ *   - PGXP (sub-pixel vertices + perspective-correct textures) on/off.
++ * With the option off nothing here runs and every video setting behaves exactly as before.
++ * Host-only (M8): the PS1 path is untouched.
++ */
++#include "mod_plugins.h"
++
++#include <stdlib.h>
++#include <string.h>
++
++#define PKG_GPU "psx.enhancement.gpu-renderer"
++#define FEAT_GPU "gpu-renderer"
++
++int g_mod_gpu_active = 0;   /* 1 = the Mods option is enabled */
++int g_mod_gpu_scale = 2;    /* requested internal scale (1..16) */
++int g_mod_gpu_pgxp = 0;     /* 1 = PGXP geometry + perspective texturing */
++
++static void builtin_gpu_activate(void) {
++    char text[32] = "";
++    g_mod_gpu_active = 1;
++    if (psx_mod_option_value(PKG_GPU, FEAT_GPU, "scale", text, sizeof text)) {
++        int s = atoi(text);
++        if (s >= 1 && s <= 16) g_mod_gpu_scale = s;
++    }
++    text[0] = 0;
++    g_mod_gpu_pgxp = psx_mod_option_value(PKG_GPU, FEAT_GPU, "pgxp", text, sizeof text) &&
++                     strcmp(text, "true") == 0;
++}
++
++PSX_MOD_CONSTRUCTOR(psx_register_builtin_gpu_plugin) {
++    (void)psx_mod_register_activation_plugin("psx.gpu-renderer", builtin_gpu_activate);
++}
+diff --git a/mods/builtin/packages/psx.enhancement.gpu-renderer/1.0.0/manifest.toml b/mods/builtin/packages/psx.enhancement.gpu-renderer/1.0.0/manifest.toml
+new file mode 100644
+index 0000000..bf9d21c
+--- /dev/null
++++ b/mods/builtin/packages/psx.enhancement.gpu-renderer/1.0.0/manifest.toml
+@@ -0,0 +1,51 @@
++format_version = 5
++id = "psx.enhancement.gpu-renderer"
++version = "1.0.0"
++name = "GPU renderer (enhanced)"
++author = "psxrecomp / driver_personal"
++description = "Renders the game with the Vulkan GPU renderer at a chosen internal resolution (1x to 16x), optionally with PGXP precision. Disabled by default: with it off, the launcher's video settings are used exactly as before. When it is on, its settings replace the launcher's renderer, supersampling and PGXP settings at the next game start."
++resolver = "declarative"
++save_compatibility = "shared"
++
++# A property of the host renderer, not of a disc: ships with the framework for every game.
++[[target]]
++game_id = "*"
++
++[[feature]]
++id = "gpu-renderer"
++name = "GPU renderer (enhanced)"
++description = "Disabled by default. On: the game starts on the Vulkan renderer with the internal resolution below, ignoring the launcher's Renderer / Supersampling / PGXP choices (they come back unchanged when this is switched off). If this PC has no usable Vulkan driver, the launcher's OpenGL renderer is used instead (at most 4x). Higher internal resolutions need more GPU memory (about 6 MB x scale squared: 2x 24 MB, 4x 96 MB, 8x 384 MB, 16x 1.5 GB); a choice the graphics card cannot hold is lowered automatically and a message says so. The game's own logic sees the same pixels as before: only the picture on screen is sharper. Takes effect at the next game start."
++group = "Visual"
++default_enabled = false
++
++[[option]]
++feature = "gpu-renderer"
++id = "scale"
++label = "Internal resolution"
++description = "Rendering resolution as a multiple of the PS1's. 2x is the recommended start on laptops (integrated graphics); 4x and up are for desktop graphics cards. 16x needs about 1.5 GB of GPU memory and a fast card."
++group = "Visual"
++type = "choice"
++default = "2"
++choice = [
++  { value = "1", label = "1x (native, ~6 MB)" },
++  { value = "2", label = "2x (~24 MB, laptop default)" },
++  { value = "3", label = "3x (~54 MB)" },
++  { value = "4", label = "4x (~96 MB)" },
++  { value = "6", label = "6x (~216 MB)" },
++  { value = "8", label = "8x (~384 MB, desktop GPU)" },
++  { value = "12", label = "12x (~864 MB, desktop GPU)" },
++  { value = "16", label = "16x (~1.5 GB, high-end GPU)" },
++]
++
++[[option]]
++feature = "gpu-renderer"
++id = "pgxp"
++label = "PGXP precision"
++description = "Sub-pixel vertex positions and perspective-correct textures (less wobble and texture warping on 3D surfaces). Visual only: the game's own math is unchanged. Off by default."
++group = "Visual"
++type = "boolean"
++default = "false"
++
++[[plugin]]
++feature = "gpu-renderer"
++id = "psx.gpu-renderer"

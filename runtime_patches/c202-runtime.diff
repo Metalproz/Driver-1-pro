@@ -1,0 +1,414 @@
+# C202 (Infrastructure #23 05.11.): always-on pacer idle counter for the plugin (host_c202_pace), SPU ctrl getter for the
+# per-sample event scheduler, inline icache hit / scratchpad loads / dev-tools gates for the per-block observer and the
+# store trace hooks; optional force-inline of the cycle helpers (PSX_C202_FORCE_INLINE, off: measured no gain).
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 719166a..0a1093f 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -54,7 +54,9 @@ extern "C" void psx_event_step_conservative_env_init(void);
+ /* C201: the pacer wait is its own profiler bucket (frame_pacing.c stays untouched for its unit test). */
+ static inline void c201_pacer_wait(FramePacer *p, double period_ms) {
+     HPROF_BEGIN(t, HPROF_PACE);
++    uint64_t c202_t0 = host_c202_ticks();   /* C202: pacer idle always counted (plugin's Uncap ceiling) */
+     frame_pacer_wait(p, period_ms);
++    host_c202_add_pace(host_c202_ticks() - c202_t0);
+     HPROF_END(t);
+ }
+ #define frame_pacer_wait c201_pacer_wait
+diff --git a/runtime/src/host_c201.c b/runtime/src/host_c201.c
+index b708e0f..18f4663 100644
+--- a/runtime/src/host_c201.c
++++ b/runtime/src/host_c201.c
+@@ -7,6 +7,28 @@
+ 
+ volatile int g_hprof_on;
+ 
++/* C202 (Infrastructure #23): the pacer's idle time, always counted (main.cpp c201_pacer_wait: two counter reads per
++ * vblank), so the plugin's Uncap ceiling can tell a host short of time (no idle) from a one-off hitch. Host-only. */
++static uint64_t s_c202_pace_ticks;
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++uint64_t host_c202_ticks(void) { LARGE_INTEGER q; QueryPerformanceCounter(&q); return (uint64_t)q.QuadPart; }
++static uint64_t c202_freq(void) { static uint64_t f; if (!f) { LARGE_INTEGER q; QueryPerformanceFrequency(&q); f = (uint64_t)q.QuadPart; } return f ? f : 1u; }
++#else
++#include <time.h>
++uint64_t host_c202_ticks(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000u + (uint64_t)t.tv_nsec; }
++static uint64_t c202_freq(void) { return 1000000000u; }
++#endif
++void host_c202_add_pace(uint64_t ticks) { s_c202_pace_ticks += ticks; }
++static uint64_t c202_us(uint64_t t) { uint64_t f = c202_freq(); return t / f * 1000000u + (t % f) * 1000000u / f; }
++void host_c202_pace(uint64_t *pace_us, uint64_t *wall_us) {
++    if (pace_us) *pace_us = c202_us(s_c202_pace_ticks);
++    if (wall_us) *wall_us = c202_us(host_c202_ticks());
++}
++
+ #ifdef _WIN32
+ #ifndef WIN32_LEAN_AND_MEAN
+ #define WIN32_LEAN_AND_MEAN
+diff --git a/runtime/include/host_c201.h b/runtime/include/host_c201.h
+index e8fdba5..1646507 100644
+--- a/runtime/include/host_c201.h
++++ b/runtime/include/host_c201.h
+@@ -30,6 +30,10 @@ void hprof_leave_slow(int token);
+ void host_c201_startup(void);
+ void host_c201_set_gpu(const char *api, const char *name);
+ void host_c201_after_renderer(const char *renderer);
++/* C202 (Infrastructure #23): cumulative pacer idle time + the wall clock in microseconds (main.cpp). */
++void host_c202_pace(uint64_t *pace_us, uint64_t *wall_us);
++uint64_t host_c202_ticks(void);          /* C202: performance counter ticks */
++void host_c202_add_pace(uint64_t ticks); /* C202: add pacer wait ticks */
+ void hprof_vblank_sample(void);
+ int  host_prof_json(char *out, int cap, int reset);
+ 
+diff --git a/runtime/src/spu.c b/runtime/src/spu.c
+index dc35895..236d1e6 100644
+--- a/runtime/src/spu.c
++++ b/runtime/src/spu.c
+@@ -1601,6 +1601,10 @@ uint32_t spu_ram_peek(uint32_t addr, uint8_t *out, uint32_t len) {
+     return len;
+ }
+ 
++/* C202 (driver_personal, Infrastructure #23): SPUCNT alone for the per-sample event scheduler (interrupts.c asked for
++ * the whole global state - 24-voice loops - up to ~100k times per emulated second: 6 % of the emulation thread). */
++uint16_t spu_get_ctrl(void) { return spu_regs[reg_index(0x1F801DAAu)]; }
++
+ void spu_get_global_state(SpuGlobalState* out) {
+     if (!out) return;
+     memset(out, 0, sizeof(*out));
+diff --git a/runtime/include/spu.h b/runtime/include/spu.h
+index badec73..aeb0eea 100644
+--- a/runtime/include/spu.h
++++ b/runtime/include/spu.h
+@@ -81,6 +81,7 @@ typedef struct SpuGlobalState {
+ 
+ void spu_get_voice_state(int voice, SpuVoiceState* out);
+ void spu_get_global_state(SpuGlobalState* out);
++uint16_t spu_get_ctrl(void);   /* C202: SPUCNT only (cheap) */
+ /* Debug peek into SPU sample RAM (spu_ram TCP command). */
+ uint32_t spu_ram_peek(uint32_t addr, uint8_t *out, uint32_t len);
+ 
+diff --git a/runtime/src/interrupts.c b/runtime/src/interrupts.c
+index 6e8764e..612384f 100644
+--- a/runtime/src/interrupts.c
++++ b/runtime/src/interrupts.c
+@@ -439,7 +439,7 @@ uint32_t psx_spu_sample_event_cycles_to_next(void) {
+         g_spu_sample_pump_null_rejects++;
+         return UINT32_MAX;
+     }
+-    spu_get_global_state(&state);
++    state.ctrl = spu_get_ctrl();   /* C202: was spu_get_global_state (whole state, 24-voice loops) */
+     if ((state.ctrl & 0x0040u) == 0) {
+         g_spu_sample_ctrl_rejects++;
+         return UINT32_MAX;
+@@ -461,7 +461,7 @@ void psx_spu_sample_event_service(void) {
+     if (!spu_sample_event_mode() || !s_midframe_audio_pump)
+         return;
+     SpuGlobalState state;
+-    spu_get_global_state(&state);
++    state.ctrl = spu_get_ctrl();   /* C202: only ctrl is read below */
+     if ((state.ctrl & 0x0040u) != 0) {
+         g_spu_sample_enabled_services++;
+         g_spu_sample_last_service_phase = (uint32_t)(psx_cycle_count % 768u);
+diff --git a/runtime/include/cpu_state.h b/runtime/include/cpu_state.h
+index 66c1b78..447d285 100644
+--- a/runtime/include/cpu_state.h
++++ b/runtime/include/cpu_state.h
+@@ -352,4 +352,16 @@ static inline void debug_server_log_call_entry(uint32_t func_addr) {
+ #endif
+ #endif
+ 
++/* C202 (driver_personal, Infrastructure #23): the per-block-leader observer returns at once without developer tools
++ * (debug_server.c: 'if (!g_psx_dev_tools) return;'); test that flag inline so compiled code skips the call (~2 % of
++ * the emulation thread). debug_server.c (PSX_C202_DEBUG_IMPL) keeps the real definition. */
++#if !defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_OVERLAY_DLL_BUILD) && !defined(PSX_C202_DEBUG_IMPL) &&     (defined(__GNUC__) || defined(__clang__)) && !defined(__cplusplus)
++extern int g_psx_dev_tools;
++void debug_server_cyc_observe(uint32_t block_leader_phys);
++static inline __attribute__((always_inline)) void psx_c202_cyc_observe(uint32_t a) {
++    if (__builtin_expect(g_psx_dev_tools != 0, 0)) debug_server_cyc_observe(a);
++}
++#define debug_server_cyc_observe(a) psx_c202_cyc_observe(a)
++#endif
++
+ #endif /* PSXRECOMP_CPU_STATE_H */
+diff --git a/runtime/include/psx_icache.h b/runtime/include/psx_icache.h
+index e1d1b72..4e6831f 100644
+--- a/runtime/include/psx_icache.h
++++ b/runtime/include/psx_icache.h
+@@ -33,6 +33,19 @@ static inline void psx_icache_fetch_interp(CPUState *cpu, uint32_t addr) {
+ #endif
+ }
+ 
++/* C202 (driver_personal, Infrastructure #23): compiled code tests the HIT inline (the out-of-line call per cache line
++ * was ~3 % of the emulation thread). Same early returns as psx_icache_fetch_miss; anything else goes there, so the
++ * cache evolution and timing are unchanged. PSX_ICACHE_IMPL (psx_icache.c) keeps the real definition. */
++#if defined(PSX_ENABLE_BLOCK_CYCLES) && !defined(PSX_OVERLAY_DLL_BUILD) && !defined(PSX_ICACHE_IMPL) &&     (defined(__GNUC__) || defined(__clang__))
++static inline __attribute__((always_inline)) void psx_icache_fetch_c202(CPUState *cpu, uint32_t addr) {
++    if (__builtin_expect(!g_ls_replay_active && g_psx_icache_active > 0 &&
++                         g_psx_icache_tv[(addr & 0xFFCu) >> 2] == addr, 1))
++        return;
++    psx_icache_fetch_miss(cpu, addr);
++}
++#define psx_icache_fetch(c, a) psx_icache_fetch_c202((c), (a))
++#endif
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/runtime/src/psx_icache.c b/runtime/src/psx_icache.c
+index 5ba898a..f595dbc 100644
+--- a/runtime/src/psx_icache.c
++++ b/runtime/src/psx_icache.c
+@@ -5,6 +5,7 @@
+  *
+  * HIT path is inlined in psx_icache.h; this file owns reset + MISS refill.
+  */
++#define PSX_ICACHE_IMPL 1   /* C202: no inline redirect of psx_icache_fetch here */
+ #include "psx_icache.h"
+ #include "cpu_state.h"
+ #include "psx_cycles.h"
+diff --git a/runtime/src/debug_server.c b/runtime/src/debug_server.c
+index de5d22b..220339e 100644
+--- a/runtime/src/debug_server.c
++++ b/runtime/src/debug_server.c
+@@ -14,6 +14,7 @@
+ #elif !defined(_POSIX_C_SOURCE)
+ #  define _POSIX_C_SOURCE 200809L
+ #endif
++#define PSX_C202_DEBUG_IMPL 1   /* C202: no inline gate of debug_server_cyc_observe here */
+ #include <time.h>
+ #include "debug_server.h"
+ #include "psx_bss.h"
+diff --git a/runtime/src/memory.c b/runtime/src/memory.c
+index 871c4a8..d64ee9f 100644
+--- a/runtime/src/memory.c
++++ b/runtime/src/memory.c
+@@ -125,6 +125,7 @@ uint32_t psx_mod_gpu_dma_resolve_address(uint32_t address) {
+ 
+ /* Exposed for inlined main-RAM load helpers in psx_cyc.h (VLC/decode hot path). */
+ uint8_t *g_psx_ram = ram;
++uint8_t *g_psx_scratchpad = scratchpad;   /* C202: inline scratchpad loads in psx_cyc.h */
+ /* PSX_LOAD_DELAY gate (default on). −1 = unread; 0/1 after first resolve. */
+ int g_psx_load_delay = -1;
+ 
+@@ -1049,6 +1050,7 @@ extern uint32_t g_debug_last_store_pc;
+  * the watch-word last-writer table tracks the exact producing store. No-op
+  * unless the parity ring is armed. */
+ extern void parity_trace_note_write(uint32_t addr, uint32_t width, uint32_t writer_pc);
++extern int g_psx_dev_tools;   /* C202 */
+ 
+ /* Effective writer PC for provenance: during a DMA transfer the last CPU-store
+  * PC is stale/unrelated, so attribute DMA-sourced RAM writes to the PC that
+@@ -1779,8 +1781,10 @@ static void psx_write_word_raw(uint32_t addr, uint32_t val) {
+             }
+         }
+         if (phys == D44_PHYS) d44_note(phys, read_ram_word(phys), val);
+-        debug_server_trace_write_check(phys, read_ram_word(phys), val, 4);
+-        parity_trace_note_write(phys, 4, effective_store_pc());
++        if (g_psx_dev_tools) {   /* C202: both return at once without dev tools; skip the calls */
++            debug_server_trace_write_check(phys, read_ram_word(phys), val, 4);
++            parity_trace_note_write(phys, 4, effective_store_pc());
++        }
+         card_data_writes_check(phys, val, 4);
+         dirty_ram_mark_kernel_write(phys);
+         text_guard_note_write(phys, val, 4);
+@@ -1907,8 +1911,10 @@ static void psx_write_half_raw(uint32_t addr, uint16_t val) {
+     uint32_t phys = psx_phys_addr(addr);
+ 
+     if (phys < RAM_SIZE) {
+-        debug_server_trace_write_check(phys, (uint32_t)read_ram_half(phys), (uint32_t)val, 2);
+-        parity_trace_note_write(phys, 2, effective_store_pc());
++        if (g_psx_dev_tools) {   /* C202: both return at once without dev tools; skip the calls */
++            debug_server_trace_write_check(phys, (uint32_t)read_ram_half(phys), (uint32_t)val, 2);
++            parity_trace_note_write(phys, 2, effective_store_pc());
++        }
+         card_data_writes_check(phys, (uint32_t)val, 2);
+         dirty_ram_mark_kernel_write(phys);
+         text_guard_note_write(phys, (uint32_t)val, 2);
+@@ -2244,8 +2250,10 @@ static void psx_write_byte_raw(uint32_t addr, uint8_t val) {
+     uint32_t phys = psx_phys_addr(addr);
+ 
+     if (phys < RAM_SIZE) {
+-        debug_server_trace_write_check(phys, (uint32_t)ram[phys], (uint32_t)val, 1);
+-        parity_trace_note_write(phys, 1, effective_store_pc());
++        if (g_psx_dev_tools) {   /* C202: both return at once without dev tools; skip the calls */
++            debug_server_trace_write_check(phys, (uint32_t)ram[phys], (uint32_t)val, 1);
++            parity_trace_note_write(phys, 1, effective_store_pc());
++        }
+         card_data_writes_check(phys, (uint32_t)val, 1);
+         dirty_ram_mark_kernel_write(phys);
+         text_guard_note_write(phys, (uint32_t)val, 1);
+diff --git a/runtime/include/psx_cyc.h b/runtime/include/psx_cyc.h
+index 4239c12..2bbcaa0 100644
+--- a/runtime/include/psx_cyc.h
++++ b/runtime/include/psx_cyc.h
+@@ -45,6 +45,19 @@ extern "C" {
+  * state still updates per instruction, and guest totals at barriers match. */
+ enum { PSX_CYC_BATCH_SOFT = 64u };
+ 
++/* C202 (driver_personal, Infrastructure #23): the per-instruction helpers below were emitted as out-of-line calls
++ * (psx_cyc_step alone ~16 % of the emulation thread; LTO did not inline them into the big generated functions).
++ * Force-inline them so the constant register masks fold; the charge keeps an inline fast path (the batched add inside
++ * a compiled block) and calls the unchanged full psx_cyc_charge otherwise. Same state changes in the same order.
++ * Measured (headless unpaced Miami, 4 runs): no gain (EMU 404 -> 398 %) and a 3x larger exe, so it is OFF;
++ * PSX_C202_FORCE_INLINE=1 at compile time turns it on. */
++#if (defined(__GNUC__) || defined(__clang__)) && defined(PSX_C202_FORCE_INLINE)
++#define PSX_CYC_INLINE static inline __attribute__((always_inline))
++#define PSX_C202_FASTCHARGE 1
++#else
++#define PSX_CYC_INLINE static inline
++#endif
++
+ #if defined(PSX_OVERLAY_DLL_BUILD)
+ /* The overlay shim already batches cycle charges until a host callback edge. */
+ static inline void psx_cyc_bb_defer_begin(void) { }
+@@ -151,17 +164,34 @@ static inline void psx_cyc_charge(uint32_t cycles) {
+ #endif
+ }
+ 
++#if defined(PSX_C202_FASTCHARGE) && !defined(PSX_OVERLAY_DLL_BUILD) && !defined(PSX_COSIM)
++/* C202: psx_cyc_charge's own first exits, tested inline: inside a compiled block (bb_defer > 0) with no replay /
++ * conservative stepping / device service / local accumulator the charge only adds to the batch. Anything else runs
++ * the full function (out of line), which re-tests everything from the start. */
++static __attribute__((noinline, unused)) void psx_cyc_charge_full(uint32_t cycles) { psx_cyc_charge(cycles); }
++PSX_CYC_INLINE void psx_cyc_charge_c202(uint32_t cycles) {
++    if (__builtin_expect(!(g_ls_replay_active | g_event_step_conservative) && !psx_in_device_service &&
++                         !g_psx_cyc_local_acc && g_psx_cyc_bb_defer > 0, 1)) {
++        uint32_t prior = g_psx_cyc_batch, sum = prior + cycles;
++        if (__builtin_expect(sum >= prior, 1)) { g_psx_cyc_batch = sum; return; }
++    }
++    psx_cyc_charge_full(cycles);
++}
++#else
++#define psx_cyc_charge_c202 psx_cyc_charge
++#endif
++
+ /* §1 base (Beetle cpu.cpp:795-798). */
+-static inline void psx_cyc_base(CPUState* cpu) {
++PSX_CYC_INLINE void psx_cyc_base(CPUState* cpu) {
+     uint8_t w = cpu->read_absorb_which;
+     if (cpu->read_absorb[w]) cpu->read_absorb[w]--;
+-    else                     psx_cyc_charge(1u);
++    else                     psx_cyc_charge_c202(1u);
+ }
+ 
+ /* GPR_DEPRES (Beetle cpu.cpp:702-705): zero ReadAbsorb[n] for every source/dest
+  * GPR of this instruction, preserving ReadAbsorb[0] (skipping bit 0 == Beetle's
+  * save/restore of ReadAbsorb[0]). */
+-static inline void psx_cyc_deps(CPUState* cpu, uint32_t reg_mask) {
++PSX_CYC_INLINE void psx_cyc_deps(CPUState* cpu, uint32_t reg_mask) {
+     reg_mask &= 0xFFFFFFFEu;   /* never touch ReadAbsorb[0] */
+     if (reg_mask && (reg_mask & (reg_mask - 1u)) == 0u) {
+ #if defined(_MSC_VER)
+@@ -188,7 +218,7 @@ static inline void psx_cyc_deps(CPUState* cpu, uint32_t reg_mask) {
+ 
+ /* DO_LDS timing-commit (Beetle cpu.cpp:800). LDWhich==0x20 (no pending) writes the
+  * dummy slot read_absorb[32] and sets read_fudge=0x20 (=> next load gets +2 fudge). */
+-static inline void psx_cyc_lds(CPUState* cpu) {
++PSX_CYC_INLINE void psx_cyc_lds(CPUState* cpu) {
+     uint8_t lw = cpu->ld_which_t;
+     cpu->read_absorb[lw]    = (uint8_t)cpu->ld_absorb;
+     cpu->read_fudge         = lw;
+@@ -200,7 +230,7 @@ static inline void psx_cyc_lds(CPUState* cpu) {
+  * branch, jump, store, COP control, LWC2/SWC2 pre-step, mult/div, mfhi/mflo, ...).
+  * reg_mask from psx_cyc_dep_res_mask(). MUST be emitted BEFORE the instruction
+  * body so §1 precedes any muldiv/GTE deadline stall in the body (Beetle order). */
+-static inline void psx_cyc_step(CPUState* cpu, uint32_t reg_mask) {
++PSX_CYC_INLINE void psx_cyc_step(CPUState* cpu, uint32_t reg_mask) {
+     psx_cyc_base(cpu);
+     psx_cyc_deps(cpu, reg_mask);
+     psx_cyc_lds(cpu);
+@@ -213,6 +243,7 @@ static inline void psx_cyc_step(CPUState* cpu, uint32_t reg_mask) {
+ /* Main-RAM base + load-delay gate (memory.c). Inlined load helpers use these
+  * so MotK VLC / decode hot paths avoid an out-of-line call per LW/LH. */
+ extern uint8_t *g_psx_ram;
++extern uint8_t *g_psx_scratchpad;   /* C202: inline scratchpad loads (memory.c) */
+ extern int      g_psx_load_delay;
+ extern int      g_ls_mode;
+ extern volatile int g_ds_recording;
+@@ -231,7 +262,7 @@ uint16_t psx_cyc_load_half(CPUState* cpu, uint32_t addr,
+ #else
+ /* CPU data load value+timing. Full Beetle sequence for main RAM is inlined;
+  * MMIO / lockstep / data-shard fall through to *_slow in memory.c. */
+-static inline uint32_t psx_cyc_load_word(CPUState* cpu, uint32_t addr,
++PSX_CYC_INLINE uint32_t psx_cyc_load_word(CPUState* cpu, uint32_t addr,
+                                           uint32_t rt, uint32_t reg_mask) {
+ #ifdef PSX_ENABLE_BLOCK_CYCLES
+     uint32_t phys = addr & 0x1FFFFFFFu;
+@@ -246,13 +277,31 @@ static inline uint32_t psx_cyc_load_word(CPUState* cpu, uint32_t addr,
+             cpu->read_absorb_which = 0u;
+             uint32_t fudge = (uint32_t)((cpu->read_fudge >> 4) & 2u);
+             cpu->ld_absorb = 5u; /* main-RAM wait 3 + completion 2 */
+-            psx_cyc_charge(fudge + 5u);
++            psx_cyc_charge_c202(fudge + 5u);
+             cpu->ld_which_t = (uint8_t)rt;
+         }
+         uint32_t value;
+         memcpy(&value, g_psx_ram + (phys & 0x1FFFFFu), sizeof(value));
+         return value;
+     }
++    /* C202: scratchpad (Driver's matrices / vertex scratch) inline, as the slow path does it: §1 / deps / cancel /
++     * DO_LDS, ReadMemory's scratchpad case (no wait, no give-back), then the plain scratchpad read. */
++    if (g_ls_mode == 0 && !g_ds_recording && phys - 0x1F800000u <= 0x400u - sizeof(uint32_t) && addr < 0xC0000000u) {
++        if (g_psx_load_delay < 0) (void)psx_load_delay_enabled();
++        if (g_psx_load_delay) {
++            psx_cyc_base(cpu);
++            psx_cyc_deps(cpu, reg_mask);
++            if (cpu->ld_which_t == rt) cpu->ld_which_t = 0u;
++            psx_cyc_lds(cpu);
++            cpu->read_absorb[cpu->read_absorb_which] = 0u;
++            cpu->read_absorb_which = 0u;
++            cpu->ld_absorb = 0u;
++            cpu->ld_which_t = (uint8_t)rt;
++        }
++        uint32_t value;
++        memcpy(&value, g_psx_scratchpad + (phys - 0x1F800000u), sizeof(value));
++        return value;
++    }
+     return psx_cyc_load_word_slow(cpu, addr, rt, reg_mask);
+ #else
+     (void)cpu; (void)rt; (void)reg_mask;
+@@ -261,7 +310,7 @@ static inline uint32_t psx_cyc_load_word(CPUState* cpu, uint32_t addr,
+ #endif
+ }
+ 
+-static inline uint16_t psx_cyc_load_half(CPUState* cpu, uint32_t addr,
++PSX_CYC_INLINE uint16_t psx_cyc_load_half(CPUState* cpu, uint32_t addr,
+                                           uint32_t rt, uint32_t reg_mask) {
+ #ifdef PSX_ENABLE_BLOCK_CYCLES
+     uint32_t phys = addr & 0x1FFFFFFFu;
+@@ -276,13 +325,31 @@ static inline uint16_t psx_cyc_load_half(CPUState* cpu, uint32_t addr,
+             cpu->read_absorb_which = 0u;
+             uint32_t fudge = (uint32_t)((cpu->read_fudge >> 4) & 2u);
+             cpu->ld_absorb = 5u;
+-            psx_cyc_charge(fudge + 5u);
++            psx_cyc_charge_c202(fudge + 5u);
+             cpu->ld_which_t = (uint8_t)rt;
+         }
+         uint16_t value;
+         memcpy(&value, g_psx_ram + (phys & 0x1FFFFFu), sizeof(value));
+         return value;
+     }
++    /* C202: scratchpad (Driver's matrices / vertex scratch) inline, as the slow path does it: §1 / deps / cancel /
++     * DO_LDS, ReadMemory's scratchpad case (no wait, no give-back), then the plain scratchpad read. */
++    if (g_ls_mode == 0 && !g_ds_recording && phys - 0x1F800000u <= 0x400u - sizeof(uint16_t) && addr < 0xC0000000u) {
++        if (g_psx_load_delay < 0) (void)psx_load_delay_enabled();
++        if (g_psx_load_delay) {
++            psx_cyc_base(cpu);
++            psx_cyc_deps(cpu, reg_mask);
++            if (cpu->ld_which_t == rt) cpu->ld_which_t = 0u;
++            psx_cyc_lds(cpu);
++            cpu->read_absorb[cpu->read_absorb_which] = 0u;
++            cpu->read_absorb_which = 0u;
++            cpu->ld_absorb = 0u;
++            cpu->ld_which_t = (uint8_t)rt;
++        }
++        uint16_t value;
++        memcpy(&value, g_psx_scratchpad + (phys - 0x1F800000u), sizeof(value));
++        return value;
++    }
+     return psx_cyc_load_half_slow(cpu, addr, rt, reg_mask);
+ #else
+     (void)cpu; (void)rt; (void)reg_mask;

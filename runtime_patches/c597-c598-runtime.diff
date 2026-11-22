@@ -1,0 +1,310 @@
+--- devtest/infra200/rt_orig/gpu_vk_renderer.c
++++ psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -58,6 +58,8 @@
+ const GpuRenderBackend *vk_backend_get(void) { return 0; }
+ int  vk_renderer_async_present_on(void) { return 0; }   /* C225 */
+ int  c225_vk_worker_wanted(void) { return 0; }
++void vk_renderer_c598_request(int m) { (void)m; }   /* driver_personal C598 (#200) */
++int  vk_renderer_c598_mode(void) { return 0; }
+ 
+ #else  /* PSX_HAVE_VULKAN */
+ 
+@@ -80,6 +82,7 @@
+ #define BEETLE_ON s_beetle_on
+ #endif
+ #include "gpu_hires.h"       /* C334 (driver_personal #106): full-size texture index image */
++static void aa_free_all(void);   /* driver_personal C598 (#200): edge smoothing, see aa_ready */
+ #include "vk_shaders_spv.h"   /* generated: spv_geo_vert/frag, spv_geo_tex_vert/frag,
+                                *            spv_pack_comp, spv_blit_vert/frag */
+ 
+@@ -1850,6 +1853,7 @@
+     for (int i = 0; i < PIPE_CACHE_N; i++)
+         if (s_pipe_cache[i]) p_vkDestroyPipeline(s_dev, s_pipe_cache[i], NULL);
+     if (s_pipe_pack)   p_vkDestroyPipeline(s_dev, s_pipe_pack, NULL);
++    aa_free_all();     /* driver_personal C598 (#200) */
+     if (s_mod_geo_v)   p_vkDestroyShaderModule(s_dev, s_mod_geo_v, NULL);
+     if (s_mod_geo_f)   p_vkDestroyShaderModule(s_dev, s_mod_geo_f, NULL);
+     if (s_mod_tex_v)   p_vkDestroyShaderModule(s_dev, s_mod_tex_v, NULL);
+@@ -2247,6 +2251,118 @@
+     off[1].x = x + tw;  off[1].y = y + th;  off[1].z = 1;
+ }
+ 
++/* driver_personal C598 (Infrastructure #200, user probe 56 F7: 'our renderer: diagonal edges show blocks'): two separate
++ * edge-smoothing options for OUR Vulkan renderer (host-only, M8 list; Beetle and the PS1 path untouched), each its own
++ * Mods option (default off) or runtime switch PSX_C598_AA (1 = anti-aliasing, 2 = supersampling, 3 = both: the
++ * supersampling resolve wins):
++ *   1 'Smooth edges (anti-aliasing)': an FXAA pass (shaders/aa.comp mode 1) on the displayed picture at present time.
++ *   2 'Extra-smooth edges (supersampling)': the internal scale becomes max(2 x the chosen one, 8) (main.cpp, before
++ *     gpu_init) and the present averages each window pixel's block of rendered pixels (aa.comp mode 2, box filter).
++ * Both: one compute dispatch into a window-sized image, then the usual 1:1 blit + OSD + present_shot. Off = the old blit
++ * path exactly (no resources made). */
++static int s_c598_req = -1;                      /* -1 = not asked yet: env; else Mods request */
++void vk_renderer_c598_request(int mode) { if (mode >= 0 && mode <= 3) s_c598_req = mode; }
++int vk_renderer_c598_mode(void) {
++    if (s_c598_req < 0) {
++        const char *e = getenv("PSX_C598_AA");
++        int v = (e && *e) ? atoi(e) : 0;
++        s_c598_req = (v >= 0 && v <= 3) ? v : 0;
++    }
++    return s_c598_req;
++}
++typedef struct { float src_org[2], src_size[2], inv_img[2]; int dst_size[2]; int mode, linear; } AaPush;   /* 40 bytes */
++static VkImage s_aa_img; static VkDeviceMemory s_aa_mem; static VkImageView s_aa_view;
++static int s_aa_w, s_aa_h, s_aa_bad;
++static VkSampler s_aa_samp; static VkDescriptorSetLayout s_aa_dsl; static VkDescriptorPool s_aa_pool;
++static VkDescriptorSet s_aa_ds; static VkPipelineLayout s_aa_pl; static VkPipeline s_aa_pipe;
++static void aa_free(void) {
++    if (s_aa_view) { p_vkDestroyImageView(s_dev, s_aa_view, NULL); s_aa_view = VK_NULL_HANDLE; }
++    if (s_aa_img)  { p_vkDestroyImage(s_dev, s_aa_img, NULL); s_aa_img = VK_NULL_HANDLE; }
++    if (s_aa_mem)  { p_vkFreeMemory(s_dev, s_aa_mem, NULL); s_aa_mem = VK_NULL_HANDLE; }
++    s_aa_w = s_aa_h = 0;
++}
++static void aa_free_all(void) {
++    aa_free();
++    if (s_aa_pipe) { p_vkDestroyPipeline(s_dev, s_aa_pipe, NULL); s_aa_pipe = VK_NULL_HANDLE; }
++    if (s_aa_pl)   { p_vkDestroyPipelineLayout(s_dev, s_aa_pl, NULL); s_aa_pl = VK_NULL_HANDLE; }
++    if (s_aa_pool) { p_vkDestroyDescriptorPool(s_dev, s_aa_pool, NULL); s_aa_pool = VK_NULL_HANDLE; }
++    if (s_aa_dsl)  { p_vkDestroyDescriptorSetLayout(s_dev, s_aa_dsl, NULL); s_aa_dsl = VK_NULL_HANDLE; }
++    if (s_aa_samp) { p_vkDestroySampler(s_dev, s_aa_samp, NULL); s_aa_samp = VK_NULL_HANDLE; }
++}
++/* pipeline + window-sized output image (made on first use / resize); 0 = unavailable (plain blit) */
++static int aa_ready(int w, int h) {
++    if (s_aa_bad) return 0;
++    if (!s_aa_pipe) {
++        VkSamplerCreateInfo sci = { VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO };
++        sci.magFilter = sci.minFilter = VK_FILTER_LINEAR;
++        sci.addressModeU = sci.addressModeV = sci.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++        sci.mipmapMode = VK_SAMPLER_MIPMAP_MODE_NEAREST;
++        VkDescriptorSetLayoutBinding b[2] = {
++            { 0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL },
++            { 1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,          1, VK_SHADER_STAGE_COMPUTE_BIT, NULL } };
++        VkDescriptorSetLayoutCreateInfo lci = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO };
++        lci.bindingCount = 2; lci.pBindings = b;
++        VkDescriptorPoolSize ps[2] = { { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1 }, { VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1 } };
++        VkDescriptorPoolCreateInfo pci = { VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO };
++        pci.maxSets = 1; pci.poolSizeCount = 2; pci.pPoolSizes = ps;
++        VkPushConstantRange pr = { VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(AaPush) };
++        VkPipelineLayoutCreateInfo pli = { VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO };
++        pli.pushConstantRangeCount = 1; pli.pPushConstantRanges = &pr; pli.setLayoutCount = 1; pli.pSetLayouts = &s_aa_dsl;
++        VkShaderModule cm = VK_NULL_HANDLE;
++        int ok = p_vkCreateSampler(s_dev, &sci, NULL, &s_aa_samp) == VK_SUCCESS
++              && p_vkCreateDescriptorSetLayout(s_dev, &lci, NULL, &s_aa_dsl) == VK_SUCCESS
++              && p_vkCreateDescriptorPool(s_dev, &pci, NULL, &s_aa_pool) == VK_SUCCESS
++              && p_vkCreatePipelineLayout(s_dev, &pli, NULL, &s_aa_pl) == VK_SUCCESS
++              && (cm = make_module(spv_aa_comp, spv_aa_comp_size)) != VK_NULL_HANDLE;
++        if (ok) {
++            VkDescriptorSetAllocateInfo ai = { VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO };
++            ai.descriptorPool = s_aa_pool; ai.descriptorSetCount = 1; ai.pSetLayouts = &s_aa_dsl;
++            VkComputePipelineCreateInfo ci = { VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO };
++            ci.stage.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
++            ci.stage.stage = VK_SHADER_STAGE_COMPUTE_BIT; ci.stage.module = cm; ci.stage.pName = "main";
++            ci.layout = s_aa_pl;
++            ok = p_vkAllocateDescriptorSets(s_dev, &ai, &s_aa_ds) == VK_SUCCESS
++              && p_vkCreateComputePipelines(s_dev, VK_NULL_HANDLE, 1, &ci, NULL, &s_aa_pipe) == VK_SUCCESS;
++        }
++        if (cm) p_vkDestroyShaderModule(s_dev, cm, NULL);
++        if (!ok) { aa_free_all(); s_aa_bad = 1; fprintf(stdout, "psxrecomp: C598 edge smoothing unavailable (pipeline)\n"); return 0; }
++        fprintf(stdout, "psxrecomp: C598 edge smoothing on (mode %d, internal scale %d)\n", vk_renderer_c598_mode(), s_scale);
++    }
++    if (s_aa_img && (s_aa_w != w || s_aa_h != h)) { p_vkDeviceWaitIdle(s_dev); aa_free(); }
++    if (!s_aa_img) {
++        if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
++                        VK_IMAGE_ASPECT_COLOR_BIT, &s_aa_img, &s_aa_mem, &s_aa_view)) { s_aa_bad = 1; return 0; }
++        s_aa_w = w; s_aa_h = h;
++        VkDescriptorImageInfo si = { s_aa_samp, s_vram_view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL };
++        VkDescriptorImageInfo di = { VK_NULL_HANDLE, s_aa_view, VK_IMAGE_LAYOUT_GENERAL };
++        VkWriteDescriptorSet wd[2] = {0};
++        wd[0].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wd[0].dstSet = s_aa_ds; wd[0].dstBinding = 0;
++        wd[0].descriptorCount = 1; wd[0].descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER; wd[0].pImageInfo = &si;
++        wd[1].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET; wd[1].dstSet = s_aa_ds; wd[1].dstBinding = 1;
++        wd[1].descriptorCount = 1; wd[1].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE; wd[1].pImageInfo = &di;
++        p_vkUpdateDescriptorSets(s_dev, 2, wd, 0, NULL);
++    }
++    return 1;
++}
++/* record: VRAM rect -> s_aa_img (window size), ready as TRANSFER_SRC for the 1:1 blit; VRAM back in TRANSFER_SRC */
++static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw, int dh, int linear) {
++    int mode = vk_renderer_c598_mode() >= 2 ? 2 : 1;
++    vram_to(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++    img_barrier(cb, s_aa_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
++                VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
++                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
++    p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_aa_pipe);
++    p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_aa_pl, 0, 1, &s_aa_ds, 0, NULL);
++    AaPush pp = { { (float)sx, (float)sy }, { (float)sw, (float)sh },
++                  { 1.0f / (float)(VRAM_W * s_scale), 1.0f / (float)(VRAM_H * s_scale) }, { dw, dh }, mode, linear ? 1 : 0 };
++    p_vkCmdPushConstants(cb, s_aa_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pp, &pp);
++    p_vkCmdDispatch(cb, (uint32_t)((dw + 7) / 8), (uint32_t)((dh + 7) / 8), 1);
++    img_barrier(cb, s_aa_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
++                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT);
++    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++}
++
+ #if defined(PSX_HAVE_VK_BEETLE)
+ /* driver_personal C198: end the Beetle frame and present its scanout (display rect * scale),
+  * letterboxed like ours; OSD + present_shot via finish_present. */
+@@ -2362,6 +2478,14 @@
+     blit.dstSubresource.layerCount = 1;
+     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+ 
++    int aw = dst[1].x - dst[0].x, ah = dst[1].y - dst[0].y;
++    if (vk_renderer_c598_mode() && w > 0 && h > 0 && aw > 0 && ah > 0 && aa_ready(aw, ah)) {   /* C598 (#200) */
++        aa_record(cb, disp_x * S, disp_y * S, w * S, h * S, aw, ah, linear);
++        blit.srcOffsets[0].x = 0; blit.srcOffsets[0].y = 0;
++        blit.srcOffsets[1].x = aw; blit.srcOffsets[1].y = ah;
++        p_vkCmdBlitImage(cb, s_aa_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
++                         sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &blit, VK_FILTER_NEAREST);
++    } else
+     /* VRAM image is parked in TRANSFER_SRC_OPTIMAL. */
+     p_vkCmdBlitImage(cb, s_vram_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                      sc, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+@@ -3560,6 +3684,31 @@
+     return (s_c547_px > 0.0f && s_scale > 1) ? s_c547_px / (float)s_scale : 0.0f;
+ }
+ /* corner offsets (native px) moving every edge of triangle (x, y) outward by about e; 0 = degenerate (unchanged) */
++/* driver_personal C597 (Infrastructure #200 r2, user probe 56 F6: 'the map screen on a Driver 1 map shows lines'): Driver 1's
++ * full map draws per 32-px tile an OPAQUE gouraud 'paper' quad, then the tile itself as a SEMI-transparent quad on top. C547
++ * grew the opaque paper quad of tile k+1 by its seam margin into the last hi-res column of tile k, which was already
++ * blended: that column lost its tile and showed only the dark paper = a black line per tile column (San Francisco) / row
++ * (Rio). Proof (#200 r2 isolation runs): paper alone / tile alone = no line, both = line, tile drawn opaque = no line,
++ * OpenGL (no C547) = no line. PSX_C597=1 (default OFF): no seam growth for a triangle that is half of a screen-aligned
++ * rectangle (one exactly horizontal + one exactly vertical edge, integer corners) = 2D screens / sprites built from
++ * quads; projected 3D geometry (PGXP sub-pixel corners, slanted edges) keeps C547. Host-only. */
++static int c597_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C597"); on = (e && e[0] == '1'); }
++    return on;
++}
++static int c597_rect_half(const float *x, const float *y) {
++    if (!c597_on()) return 0;
++    for (int k = 0; k < 3; k++)
++        if (fabsf(x[k] - floorf(x[k] + 0.5f)) > 1e-3f || fabsf(y[k] - floorf(y[k] + 0.5f)) > 1e-3f) return 0;
++    int hz = 0, vt = 0;
++    for (int k = 0; k < 3; k++) {
++        int j = (k + 1) % 3;
++        if (y[j] == y[k] && x[j] != x[k]) hz = 1;
++        if (x[j] == x[k] && y[j] != y[k]) vt = 1;
++    }
++    return hz && vt;
++}
+ static int c547_offsets(const float *x, const float *y, float e, float o[3][2]) {
+     float area2 = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+     if (fabsf(area2) < 0.01f) return 0;
+@@ -3592,7 +3741,7 @@
+     float e = s_semi_en ? 0.0f : c547_native();
+     if (e > 0.0f) {
+         float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy }, o[3][2];
+-        if (c547_offsets(x, y, e, o)) {
++        if (!c597_rect_half(x, y) && c547_offsets(x, y, e, o)) {
+             ax += o[0][0]; ay += o[0][1]; bx += o[1][0]; by += o[1][1]; cx += o[2][0]; cy += o[2][1];
+         }
+     }
+@@ -3975,7 +4124,7 @@
+     if (e547 > 0.0f) {
+         float *v0 = s_tmap[s_tbase + s_tcount].v, *v1 = s_tmap[s_tbase + s_tcount + 1].v, *v2 = s_tmap[s_tbase + s_tcount + 2].v;
+         float x[3] = { v0[0], v1[0], v2[0] }, y[3] = { v0[1], v1[1], v2[1] }, o[3][2];
+-        if (c547_offsets(x, y, e547, o)) {
++        if (!c597_rect_half(x, y) && c547_offsets(x, y, e547, o)) {
+             float dx1 = x[1] - x[0], dy1 = y[1] - y[0], dx2 = x[2] - x[0], dy2 = y[2] - y[0];
+             float det = dx1 * dy2 - dx2 * dy1;           /* affine UV gradients of the triangle */
+             float du1 = v1[2] - v0[2], du2 = v2[2] - v0[2], dv1 = v1[3] - v0[3], dv2 = v2[3] - v0[3];
+--- devtest/infra200/rt_orig/main.cpp
++++ psxrecomp/runtime/src/main.cpp
+@@ -1222,6 +1222,7 @@
+ extern "C" int g_mod_pgxp_active;     /* driver_personal C199: mod_builtin_pgxp.c */
+ extern "C" int g_mod_gpu_active;      /* driver_personal C198: mod_builtin_gpu.c ('GPU renderer (enhanced)') */
+ extern "C" int g_mod_gpu_scale;
++extern "C" int vk_renderer_c598_mode(void);   /* driver_personal C598 (#200): 2 / 3 = supersampling */
+ extern "C" int g_mod_gpu_pgxp;
+ extern "C" int g_mod_gpu_variant;    /* 0 = Vulkan (ours), 1 = Vulkan (Beetle) */
+ /* driver_personal C198: while the option drives the video settings, the launcher's own values are
+@@ -14117,6 +14118,14 @@
+                                                                           : SW_MAX_INTERNAL_SCALE;
+         if (g_video_scale > max_scale) g_video_scale = max_scale;
+     }
++    /* driver_personal C598 (Infrastructure #200): 'Extra-smooth edges (supersampling)' (Mods option / PSX_C598_AA=2|3):
++     * our Vulkan renderer draws at max(2 x the chosen scale, 8) (<= 16) and the present averages it down to the window
++     * (gpu_vk_renderer.c aa_record). Beetle / OpenGL / software / netplay: unchanged. */
++    if (g_video_renderer == 2 && !vkbeetle_requested() && !net_cfg.enabled && vk_renderer_c598_mode() >= 2) {
++        const int ss = g_video_scale * 2 > 8 ? g_video_scale * 2 : 8;
++        std::fprintf(stdout, "psxrecomp: C598 supersampling: internal scale %d -> %d\n", g_video_scale, ss > 16 ? 16 : ss);
++        g_video_scale = ss > 16 ? 16 : ss;
++    }
+     if (net_cfg.enabled && s_netplay_gl_present && gl_renderer_cpu_auth_dual()) {
+         gr_set_scale(g_video_scale);
+         if (g_video_scale > 1) {
+--- /dev/null
++++ psxrecomp/runtime/shaders/aa.comp
+@@ -0,0 +1,71 @@
++#version 450
++/* driver_personal C598 (Infrastructure #200, user probe 56 F7: 'jaggies on diagonal edges'): edge smoothing at present
++ * time for our Vulkan renderer (host-only, Mods options, default off). One output texel per invocation, written at the
++ * window's letterboxed size; the present then copies it 1:1 to the swapchain.
++ *   mode 1 = FXAA (anti-aliasing): Timothy Lottes' FXAA 3.x 'console' form on the rendered picture (luma edge direction,
++ *            two / four taps along the edge). The picture itself stays as rendered (pixel art kept, no extra render cost).
++ *   mode 2 = supersampling resolve: the renderer drew at twice the chosen internal scale; every window pixel averages
++ *            the n x n block of rendered pixels it covers (box filter, n = the size ratio rounded up, <= 4).
++ * src_org / src_size = the displayed VRAM rect in the scaled VRAM image (image pixels); inv_img = 1 / image size. */
++layout(local_size_x = 8, local_size_y = 8) in;
++layout(set = 0, binding = 0) uniform sampler2D u_src;             /* RGBA8 VRAM image, linear sampler */
++layout(set = 0, binding = 1, rgba8) uniform writeonly image2D u_dst;
++layout(push_constant) uniform PC {
++    vec2  src_org;
++    vec2  src_size;
++    vec2  inv_img;
++    ivec2 dst_size;
++    int   mode;
++    int   linear;      /* the present's filter: 0 = nearest (keep the rendered pixel grid), 1 = linear */
++} pc;
++
++vec3 tap(vec2 p) {                                                 /* p in image pixels, kept inside the shown rect */
++    p = clamp(p, pc.src_org + vec2(0.5), pc.src_org + pc.src_size - vec2(0.5));
++    return textureLod(u_src, p * pc.inv_img, 0.0).rgb;
++}
++float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
++
++vec3 fxaa(vec2 p) {
++    const float REDUCE_MIN = 1.0 / 128.0, REDUCE_MUL = 1.0 / 8.0, SPAN_MAX = 8.0;
++    vec3 cNW = tap(p + vec2(-1.0, -1.0)), cNE = tap(p + vec2(1.0, -1.0));
++    vec3 cSW = tap(p + vec2(-1.0, 1.0)),  cSE = tap(p + vec2(1.0, 1.0)), cM = tap(p);
++    float lNW = luma(cNW), lNE = luma(cNE), lSW = luma(cSW), lSE = luma(cSE), lM = luma(cM);
++    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
++    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
++    if (lMax - lMin < max(0.0312, lMax * 0.125)) return cM;          /* no edge here: the picture as rendered */
++    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
++    float red = max((lNW + lNE + lSW + lSE) * (0.25 * REDUCE_MUL), REDUCE_MIN);
++    float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
++    dir = clamp(dir * rcpMin, vec2(-SPAN_MAX), vec2(SPAN_MAX));
++    vec3 a = 0.5 * (tap(p + dir * (1.0 / 3.0 - 0.5)) + tap(p + dir * (2.0 / 3.0 - 0.5)));
++    vec3 b = a * 0.5 + 0.25 * (tap(p + dir * -0.5) + tap(p + dir * 0.5));
++    float lB = luma(b);
++    vec3 r = (lB < lMin || lB > lMax) ? a : b;
++    vec3 mn = min(cM, min(min(cNW, cNE), min(cSW, cSE))), mx = max(cM, max(max(cNW, cNE), max(cSW, cSE)));
++    return clamp(r, mn, mx);                                         /* no darker / brighter dots at thin tips */
++}
++
++vec3 box(vec2 o) {                                                 /* o = output texel (integer corner) */
++    vec2 r = pc.src_size / vec2(pc.dst_size);
++    vec2 n = clamp(ceil(r), vec2(1.0), vec2(4.0));
++    vec2 st = r / n;
++    vec3 acc = vec3(0.0);
++    for (int j = 0; j < int(n.y); j++)
++        for (int i = 0; i < int(n.x); i++)
++            acc += tap(pc.src_org + o * r + (vec2(float(i), float(j)) + 0.5) * st);
++    return acc / (n.x * n.y);
++}
++
++void main() {
++    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
++    if (o.x >= pc.dst_size.x || o.y >= pc.dst_size.y) return;
++    vec3 c;
++    if (pc.mode == 2) {
++        c = box(vec2(o));
++    } else {
++        vec2 p = pc.src_org + (vec2(o) + 0.5) * pc.src_size / vec2(pc.dst_size);
++        if (pc.linear == 0) p = floor(p) + 0.5;                    /* nearest look: one result per rendered pixel */
++        c = fxaa(p);
++    }
++    imageStore(u_dst, o, vec4(c, 1.0));
++}

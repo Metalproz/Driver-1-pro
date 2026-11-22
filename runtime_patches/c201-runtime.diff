@@ -1,0 +1,604 @@
+# C201 (Infrastructure #22 04.11.): NvOptimusEnablement / AmdPowerXpressRequestHighPerformance exports, power-throttling
+# (EcoQoS) opt-out + emulation thread ABOVE_NORMAL + P-core CPU sets (PSX_C201=0 / _ECO / _PRIO / _PCORE = off), GPU /
+# power logging + PSX_HOST_SIG for the plugin's Uncap memory, host_prof profiler (debug command), PSX_VK_GPU test aid.
+diff --git a/runtime/src/main.cpp b/runtime/src/main.cpp
+index 094df98..719166a 100644
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -50,6 +50,14 @@ extern "C" void psx_event_step_conservative_env_init(void);
+ #include "gpu_vk_renderer.h"
+ #include "gpu_vk_beetle.h"   /* driver_personal C198: Beetle variant */
+ #include "frame_pacing.h"
++#include "host_c201.h"      /* driver_personal C201: host tuning + host_prof profiler */
++/* C201: the pacer wait is its own profiler bucket (frame_pacing.c stays untouched for its unit test). */
++static inline void c201_pacer_wait(FramePacer *p, double period_ms) {
++    HPROF_BEGIN(t, HPROF_PACE);
++    frame_pacer_wait(p, period_ms);
++    HPROF_END(t);
++}
++#define frame_pacer_wait c201_pacer_wait
+ #include "latency_ring.h"
+ #include "sio.h"
+ #ifndef PSX_MAX_PLAYERS
+@@ -3416,7 +3424,7 @@ static void sdl_audio_pump(bool discard_output = false) {
+     int host_frames = 0;
+     while (remaining > 0) {
+         const int chunk = remaining > 2048 ? 2048 : remaining;
+-        spu_render(sdl_audio_buf, chunk);
++        { HPROF_BEGIN(c201_sp, HPROF_SPU); spu_render(sdl_audio_buf, chunk); HPROF_END(c201_sp); }   /* C201 */
+         remaining -= chunk;
+         host_frames = chunk;
+         if (discard_output) {
+@@ -3878,7 +3886,7 @@ static void sdl_audio_update(int hard_mute_active, int turbo_sink_active) {
+             const float g0 = (1.0f - (float)sdl_audio_fadein_left
+                                      / (float)sdl_audio_fade_samples) * vol;
+             sdl_audio_fadein_left = 0;
+-            spu_render(sdl_audio_buf, tail);
++            { HPROF_BEGIN(c201_sp, HPROF_SPU); spu_render(sdl_audio_buf, tail); HPROF_END(c201_sp); }   /* C201 */
+             sdl_audio_gain_ramp(sdl_audio_buf, tail, g0, 0.0f);
+             audio_trace_event(AUDIO_EV_MUTE, (uint32_t)tail, 0);
+             if (sdl_audio_device && audio_legacy_mode()) {
+@@ -7086,10 +7094,12 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+ #ifndef PSX_NO_DEBUG_TOOLS
+     debug_server_set_fmv_quiet(mdec_recently_active(2));
+     /* Debug server: pause gate, poll commands, record frame, check watchpoints. */
++    { HPROF_BEGIN(c201_db, HPROF_DEBUG);   /* C201 */
+     debug_server_wait_if_paused();
+     debug_server_poll();
+     debug_server_record_frame();
+     debug_server_check_watchpoints();
++      HPROF_END(c201_db); }
+ 
+     /* Check debug server input override. */
+     int override = debug_server_get_input_override();
+@@ -7246,6 +7256,7 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+     if (!g_headless) {
+         /* Pump SDL events to prevent window freeze. */
+         SDL_Event ev;
++        HPROF_BEGIN(c201_ev, HPROF_EVENTS);   /* C201 */
+         while (SDL_PollEvent(&ev)) {
+             if (ev.type == SDL_QUIT) {
+                 if (psx_netplay_active()) {
+@@ -7358,9 +7369,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+                 }
+             }
+         }
++        HPROF_END(c201_ev);
+         savestate_menu_poll_toggle_buttons();
+         rewind_poll_toggle_buttons();
+-        psx_rewind_note_frame();
++        { HPROF_BEGIN(c201_rw, HPROF_REWIND); psx_rewind_note_frame(); HPROF_END(c201_rw); }   /* C201 */
+         psx_rewind_present_tick((uint32_t)SDL_GetTicks());
+         if (savestate_menu_open)
+             savestate_menu_host_pause_loop();
+@@ -7689,7 +7701,8 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+     }
+ 
+     /* Mod hooks. Run after all normal input sampling. */
+-    mod_call_frame_hooks();
++    { HPROF_BEGIN(c201_mh, HPROF_MODS); mod_call_frame_hooks(); HPROF_END(c201_mh); }   /* C201 */
++    C201Scope c201_present_scope(HPROF_PRESENT);   /* C201: from here to every return = scanout + present */
+ 
+     /* Resize-driven mode updates the pending aspect during BIOS boot too, but
+      * the actual wide compositor remains disengaged until game entry. */
+@@ -8240,7 +8253,10 @@ static NetplayVblankEpilogue sdl_vblank_present_body(void) {
+ }
+ 
+ static void sdl_vblank_present(void) {
++    hprof_vblank_sample();                       /* driver_personal C201: foreground / core class / clock samples */
++    HPROF_BEGIN(c201_hp, HPROF_HOST);   /* the body: HOST, with MODS / REWIND / PRESENT / PACE inside */
+     NetplayVblankEpilogue ep = sdl_vblank_present_body();
++    HPROF_END(c201_hp);
+     /* Selfcheck span-end rewind: after present-body C++ RAII, before any
+      * further guest progress. Longjmps on success — keeps every resim load
+      * on the same VBlank boundary (BB fast-poll tails forked #2 vs #3). */
+@@ -11685,6 +11701,9 @@ int main(int argc, char** argv) {
+     launcher_boot_timing_mark("host:crash_handlers");
+ #endif
+ 
++    /* driver_personal C201: power-throttling opt-out, emulation thread priority / P-cores (PSX_C201=0: off) */
++    host_c201_startup();
++
+     const char* bios_path = PSX_DEFAULT_BIOS_PATH;
+     const char* game_config_path = nullptr;
+     const char* disc_override_path = nullptr;
+@@ -14574,6 +14593,8 @@ session_reboot:
+             g_video_scale = gr_scale();
+     }
+     latency_ring_set_backend(g_vk_active ? "vulkan" : g_gl_active ? "opengl" : "software");
++    host_c201_after_renderer(g_vk_active ? (vkbeetle_active() ? "vulkan-beetle" : "vulkan")
++                                         : g_gl_active ? "opengl" : "software");   /* driver_personal C201 */
+     latency_ring_set_present_mode(present_effective_swap_interval());
+     /* Title bar shows the clean game title (set at window creation); the active
+      * renderer is reported via the debug server / config, not appended here. */
+diff --git a/runtime/src/gpu.c b/runtime/src/gpu.c
+index 13cfad4..b786260 100644
+--- a/runtime/src/gpu.c
++++ b/runtime/src/gpu.c
+@@ -10,6 +10,7 @@
+  * Reference: nocash PSX specs, DuckStation src/core/gpu.cpp
+  */
+ 
++#include "host_c201.h"   /* driver_personal C201 */
+ #include "gpu.h"
+ #include "display_scanout.h"
+ #include "pgxp.h"
+@@ -5539,7 +5540,9 @@ void gpu_write_gp0(uint32_t val) {
+     extern int g_exec_phase;
+     int prev_phase = g_exec_phase;
+     g_exec_phase = 4;
++    HPROF_BEGIN(c201_hp, HPROF_GPU);   /* driver_personal C201 host_prof */
+     gpu_write_gp0_body(val);
++    HPROF_END(c201_hp);
+     g_exec_phase = prev_phase;
+ }
+ 
+diff --git a/runtime/src/gpu_gl_renderer.c b/runtime/src/gpu_gl_renderer.c
+index cfda8a2..b283f1a 100644
+--- a/runtime/src/gpu_gl_renderer.c
++++ b/runtime/src/gpu_gl_renderer.c
+@@ -2844,6 +2844,13 @@ int gl_renderer_init_context(SDL_Window *win) {
+     glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+     const char *ver = (const char *)glGetString(GL_VERSION);
+     fprintf(stdout, "psxrecomp: OpenGL context created (%s)\n", ver ? ver : "?");
++    {   /* driver_personal C201: which GPU OpenGL runs on (hybrid laptops: NvOptimusEnablement in host_c201.c) */
++        extern void host_c201_set_gpu(const char *api, const char *name);
++        const char *ren = (const char *)glGetString(GL_RENDERER), *ven = (const char *)glGetString(GL_VENDOR);
++        char g[160]; snprintf(g, sizeof g, "%s (%s)", ren ? ren : "?", ven ? ven : "?");
++        fprintf(stdout, "psxrecomp: OpenGL GPU: %s\n", g);
++        host_c201_set_gpu("opengl", g);
++    }
+ 
+     /* All-or-nothing: any missing entry point / failed shader / bad FBO means
+      * the whole GL renderer is unavailable and the runtime stays on the pure
+diff --git a/runtime/src/gpu_vk_renderer.c b/runtime/src/gpu_vk_renderer.c
+index adb90cc..94c187f 100644
+--- a/runtime/src/gpu_vk_renderer.c
++++ b/runtime/src/gpu_vk_renderer.c
+@@ -801,6 +801,11 @@ static int pick_device(void) {
+             p_vkGetPhysicalDeviceSurfaceSupportKHR(devs[i], f, s_surface, &present);
+             if ((qf[f].queueFlags & VK_QUEUE_GRAPHICS_BIT) && present) {
+                 int score = (pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU) ? 2 : 1;
++                {   /* driver_personal C201: PSX_VK_GPU=<part of the name> picks that GPU (test aid; the default
++                     * stays: discrete first). Our renderer and the Beetle variant share this device. */
++                    const char *want = getenv("PSX_VK_GPU");
++                    if (want && *want && strstr(pr.deviceName, want)) score = 3;
++                }
+                 if (score > best_score) { best_score = score; best = devs[i]; best_fam = f; }
+                 break;
+             }
+@@ -811,6 +816,14 @@ static int pick_device(void) {
+     p_vkGetPhysicalDeviceMemoryProperties(s_phys, &s_memprops);
+     VkPhysicalDeviceProperties pr; p_vkGetPhysicalDeviceProperties(s_phys, &pr);
+     fprintf(stdout, "psxrecomp: vulkan: device = %s\n", pr.deviceName);
++    {   /* driver_personal C201: reported by host_prof + the start log (shared with the Beetle variant) */
++        extern void host_c201_set_gpu(const char *api, const char *name);
++        char g[320]; snprintf(g, sizeof g, "%s (%s; %u Vulkan devices)", pr.deviceName,
++                              pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "discrete" :
++                              pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "other",
++                              (unsigned)n);
++        host_c201_set_gpu("vulkan", g);
++    }
+     return 1;
+ }
+ 
+diff --git a/runtime/src/debug_server.c b/runtime/src/debug_server.c
+index 967b173..de5d22b 100644
+--- a/runtime/src/debug_server.c
++++ b/runtime/src/debug_server.c
+@@ -13318,6 +13318,17 @@ static void handle_latency(int id, const char *json)
+     }
+ }
+ 
++/* driver_personal C201 "host_prof": main-thread time split (guest / GPU commands / SPU / present / pacer), thread +
++ * process CPU, foreground / P-core share, CPU MHz, GPU names, power state. {"reset":1} (or the first call) starts
++ * a window; later calls report it (host_c201.c). */
++static void handle_host_prof(int id, const char *json)
++{
++    extern int host_prof_json(char *out, int cap, int reset);
++    static char buf[4096];
++    host_prof_json(buf, (int)sizeof(buf), json_get_int(json, "reset", 0));
++    send_fmt("{\"id\":%d,\"ok\":true,\"host_prof\":%s}", id, buf);
++}
++
+ /* "vk_perf": last N Vulkan per-frame op counters (allocs/submits/pack/blit/...).
+  * Always-on ring in gpu_vk_renderer.c; used to find which op explodes during a
+  * transition stall. arg count=N (default 60). */
+@@ -13736,6 +13747,7 @@ static const CmdEntry s_commands[] = {
+     { "devtrace_ctl",      handle_devtrace_ctl },
+     { "latency",           handle_latency },
+     { "vk_perf",           handle_vk_perf },
++    { "host_prof",         handle_host_prof },   /* driver_personal C201 */
+     { "beetle_vram",       handle_beetle_vram },   /* driver_personal C198 */
+     { "game_options",      handle_game_options },
+     { "stack_profile",     handle_stack_profile },
+diff --git a/runtime/runtime.cmake b/runtime/runtime.cmake
+index 0741d46..6a04ee7 100644
+--- a/runtime/runtime.cmake
++++ b/runtime/runtime.cmake
+@@ -327,6 +327,7 @@ set(PSXRECOMP_RUNTIME_SOURCES
+     ${PSXRECOMP_ROOT}/runtime/src/frame_pacing.c
+     ${PSXRECOMP_ROOT}/runtime/src/frame_interpolation.c
+     ${PSXRECOMP_ROOT}/runtime/src/host_time.c
++    ${PSXRECOMP_ROOT}/runtime/src/host_c201.c   # driver_personal C201
+     ${PSXRECOMP_ROOT}/runtime/src/psx_fiber.c
+     ${PSXRECOMP_ROOT}/runtime/src/sio.c
+     ${PSXRECOMP_ROOT}/runtime/src/memcard.c
+diff --git a/runtime/src/host_c201.c b/runtime/src/host_c201.c
+index e69de29..b708e0f 100644
+--- a/runtime/src/host_c201.c
++++ b/runtime/src/host_c201.c
+@@ -0,0 +1,323 @@
++/* driver_personal C201 (Infrastructure #22 04.11.): host scheduling, GPU choice, per-thread time profile.
++ * See include/host_c201.h. Host-only (M8 list). */
++#include "host_c201.h"
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++volatile int g_hprof_on;
++
++#ifdef _WIN32
++#ifndef WIN32_LEAN_AND_MEAN
++#define WIN32_LEAN_AND_MEAN
++#endif
++#include <windows.h>
++#include <intrin.h>
++
++/* Hybrid-graphics laptops: run OpenGL (and anything else that asks the driver) on the discrete NVIDIA / AMD GPU
++ * instead of the integrated one. The drivers read these exports from the exe at load time. Vulkan picks its device
++ * itself (gpu_vk_renderer.c pick_device: discrete first; PSX_VK_GPU=<name part> overrides). */
++__declspec(dllexport) unsigned long NvOptimusEnablement = 1;
++__declspec(dllexport) int AmdPowerXpressRequestHighPerformance = 1;
++
++static DWORD s_tid;                      /* emulation (main) thread */
++static HANDLE s_thread;                  /* real handle of it */
++static char s_gpu_gl[128], s_gpu_vk[128], s_renderer[32];
++static char s_eco[48] = "not tried", s_prio[32] = "not tried", s_pcore[64] = "not tried";
++static int s_classes, s_top_class;       /* CPU efficiency classes on this machine, the most performant one */
++static unsigned char s_class_of[256];    /* group * 64 + logical index -> efficiency class */
++
++static int env_off(const char *name) {
++    const char *e = getenv(name);
++    return e && e[0] == '0';
++}
++
++/* ---- CPU sets (hybrid CPUs) ------------------------------------------------------------------------------ */
++typedef BOOL (WINAPI *PFN_GetSystemCpuSetInformation)(void *, ULONG, PULONG, HANDLE, ULONG);
++typedef BOOL (WINAPI *PFN_SetThreadSelectedCpuSets)(HANDLE, const ULONG *, ULONG);
++static void cpu_sets_init(ULONG *ids, ULONG *nids, ULONG cap) {
++    *nids = 0;
++    HMODULE k = GetModuleHandleA("kernel32.dll");
++    PFN_GetSystemCpuSetInformation gi = k ? (PFN_GetSystemCpuSetInformation)(void *)GetProcAddress(k, "GetSystemCpuSetInformation") : NULL;
++    if (!gi) return;
++    ULONG len = 0;
++    gi(NULL, 0, &len, GetCurrentProcess(), 0);
++    if (!len || len > (1u << 20)) return;
++    unsigned char *buf = (unsigned char *)malloc(len);
++    if (!buf) return;
++    if (!gi(buf, len, &len, GetCurrentProcess(), 0)) { free(buf); return; }
++    unsigned seen = 0; int top = -1;
++    /* SYSTEM_CPU_SET_INFORMATION: Size @0, Type @4 (0 = CpuSetInformation), Id @8, Group @12 (WORD),
++     * LogicalProcessorIndex @14, CoreIndex @15, LastLevelCacheIndex @16, NumaNodeIndex @17, EfficiencyClass @18 */
++    for (ULONG off = 0; off + 20 <= len;) {
++        DWORD size = *(DWORD *)(buf + off);
++        if (size < 20) break;
++        if (*(DWORD *)(buf + off + 4) == 0) {
++            int cls = buf[off + 18];
++            unsigned slot = (unsigned)(*(WORD *)(buf + off + 12)) * 64u + buf[off + 14];
++            if (slot < 256u) s_class_of[slot] = (unsigned char)cls;
++            if (cls < 32) seen |= 1u << cls;
++            if (cls > top) top = cls;
++        }
++        off += size;
++    }
++    s_top_class = top < 0 ? 0 : top;
++    for (int c = 0; c < 32; c++) if (seen & (1u << c)) s_classes++;
++    for (ULONG off = 0; off + 20 <= len;) {
++        DWORD size = *(DWORD *)(buf + off);
++        if (size < 20) break;
++        if (*(DWORD *)(buf + off + 4) == 0 && buf[off + 18] == (unsigned char)s_top_class && *nids < cap)
++            ids[(*nids)++] = *(DWORD *)(buf + off + 8);
++        off += size;
++    }
++    free(buf);
++}
++
++/* ---- power ----------------------------------------------------------------------------------------------- */
++typedef struct { ULONG Version, ControlMask, StateMask; } C201_POWER_THROTTLING_STATE;
++typedef BOOL (WINAPI *PFN_SetProcessInformation)(HANDLE, int, LPVOID, DWORD);
++typedef BOOL (WINAPI *PFN_SetThreadInformation)(HANDLE, int, LPVOID, DWORD);
++typedef DWORD (WINAPI *PFN_PowerGetEffectiveOverlayScheme)(GUID *);
++typedef DWORD (WINAPI *PFN_PowerGetActiveScheme)(HKEY, GUID **);
++typedef LONG (WINAPI *PFN_CallNtPowerInformation)(int, PVOID, ULONG, PVOID, ULONG);
++static HMODULE s_powrprof;
++static PFN_CallNtPowerInformation s_cnpi;
++
++static void guid_str(const GUID *g, char *out, size_t cap) {
++    snprintf(out, cap, "%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x", (unsigned long)g->Data1, g->Data2, g->Data3,
++             g->Data4[0], g->Data4[1], g->Data4[2], g->Data4[3], g->Data4[4], g->Data4[5], g->Data4[6], g->Data4[7]);
++}
++static const char *power_mode_name(const char *guid) {
++    if (!strcmp(guid, "961cc777-2547-4f9d-8174-7d86181b8a7a")) return "best power efficiency";
++    if (!strcmp(guid, "00000000-0000-0000-0000-000000000000")) return "balanced";
++    if (!strcmp(guid, "3af9b8d9-7c97-431d-ad78-34a8bfea439f")) return "better performance";
++    if (!strcmp(guid, "ded574b5-45a0-4f42-8737-46345c09c238")) return "best performance";
++    if (!strcmp(guid, "381b4222-f694-41f0-9685-ff5bb260df2e")) return "plan balanced";
++    if (!strcmp(guid, "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c")) return "plan high performance";
++    if (!strcmp(guid, "a1841308-3541-4fab-bc81-f71556f20b4a")) return "plan power saver";
++    if (!strcmp(guid, "e9a42b02-d5df-448d-aa00-03f14749eb61")) return "plan ultimate performance";
++    return "other";
++}
++typedef struct { int ac, battery, saver; char mode[48], plan[48]; } C201Power;
++static void power_read(C201Power *p) {
++    memset(p, 0, sizeof *p);
++    SYSTEM_POWER_STATUS st;
++    p->ac = -1; p->battery = -1;
++    if (GetSystemPowerStatus(&st)) {
++        p->ac = st.ACLineStatus == 1 ? 1 : st.ACLineStatus == 0 ? 0 : -1;
++        p->battery = st.BatteryLifePercent <= 100 ? st.BatteryLifePercent : -1;
++        p->saver = st.SystemStatusFlag ? 1 : 0;
++    }
++    snprintf(p->mode, sizeof p->mode, "unknown");
++    snprintf(p->plan, sizeof p->plan, "unknown");
++    if (!s_powrprof) s_powrprof = LoadLibraryA("powrprof.dll");
++    if (!s_powrprof) return;
++    PFN_PowerGetEffectiveOverlayScheme ov = (PFN_PowerGetEffectiveOverlayScheme)(void *)GetProcAddress(s_powrprof, "PowerGetEffectiveOverlayScheme");
++    PFN_PowerGetActiveScheme as = (PFN_PowerGetActiveScheme)(void *)GetProcAddress(s_powrprof, "PowerGetActiveScheme");
++    char g[48];
++    GUID gu;
++    if (ov && ov(&gu) == 0) { guid_str(&gu, g, sizeof g); snprintf(p->mode, sizeof p->mode, "%s", power_mode_name(g)); }
++    GUID *pg = NULL;
++    if (as && as(NULL, &pg) == 0 && pg) { guid_str(pg, g, sizeof g); snprintf(p->plan, sizeof p->plan, "%s", power_mode_name(g)); LocalFree(pg); }
++}
++/* PROCESSOR_POWER_INFORMATION of one logical processor: MaxMhz, CurrentMhz, MhzLimit */
++static int cpu_mhz(unsigned cpu, unsigned *cur, unsigned *max, unsigned *lim) {
++    static ULONG n;
++    static ULONG *buf;
++    if (!s_powrprof) s_powrprof = LoadLibraryA("powrprof.dll");
++    if (!s_cnpi && s_powrprof) s_cnpi = (PFN_CallNtPowerInformation)(void *)GetProcAddress(s_powrprof, "CallNtPowerInformation");
++    if (!s_cnpi) return 0;
++    if (!buf) {
++        n = GetActiveProcessorCount(0xFFFF);
++        if (!n || n > 1024) return 0;
++        buf = (ULONG *)calloc(n, 6 * sizeof(ULONG));
++        if (!buf) return 0;
++    }
++    if (s_cnpi(11 /* ProcessorInformation */, NULL, 0, buf, n * 6 * sizeof(ULONG)) != 0) return 0;
++    if (cpu >= n) cpu = 0;
++    *max = buf[cpu * 6 + 1]; *cur = buf[cpu * 6 + 2]; *lim = buf[cpu * 6 + 3];
++    return 1;
++}
++
++void host_c201_startup(void) {
++    s_tid = GetCurrentThreadId();
++    DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &s_thread, 0, FALSE, DUPLICATE_SAME_ACCESS);
++    if (env_off("PSX_C201")) {
++        snprintf(s_eco, sizeof s_eco, "off (PSX_C201=0)");
++        snprintf(s_prio, sizeof s_prio, "off (PSX_C201=0)");
++        snprintf(s_pcore, sizeof s_pcore, "off (PSX_C201=0)");
++        ULONG ids[1], nid; cpu_sets_init(ids, &nid, 0);
++        fprintf(stdout, "psxrecomp: C201 host tuning off (PSX_C201=0)\n");
++        return;
++    }
++    HMODULE k = GetModuleHandleA("kernel32.dll");
++    /* (1) power throttling / EcoQoS: never for this process (execution speed + timer resolution), nor the thread */
++    if (env_off("PSX_C201_ECO")) snprintf(s_eco, sizeof s_eco, "off (PSX_C201_ECO=0)");
++    else {
++        PFN_SetProcessInformation spi = k ? (PFN_SetProcessInformation)(void *)GetProcAddress(k, "SetProcessInformation") : NULL;
++        PFN_SetThreadInformation sti = k ? (PFN_SetThreadInformation)(void *)GetProcAddress(k, "SetThreadInformation") : NULL;
++        int okp = 0, okt = 0;
++        if (spi) {
++            C201_POWER_THROTTLING_STATE s = { 1, 0x1 | 0x4, 0 };     /* EXECUTION_SPEED | IGNORE_TIMER_RESOLUTION, state off */
++            okp = spi(GetCurrentProcess(), 4 /* ProcessPowerThrottling */, &s, sizeof s) ? 1 : 0;
++            if (!okp) { s.ControlMask = 0x1; okp = spi(GetCurrentProcess(), 4, &s, sizeof s) ? 1 : 0; }   /* older Windows */
++        }
++        if (sti) {
++            C201_POWER_THROTTLING_STATE s = { 1, 0x1, 0 };
++            okt = sti(GetCurrentThread(), 3 /* ThreadPowerThrottling */, &s, sizeof s) ? 1 : 0;
++        }
++        snprintf(s_eco, sizeof s_eco, "process %s, thread %s", okp ? "opted out" : "failed", okt ? "opted out" : "failed");
++    }
++    /* (2) emulation thread priority: ABOVE_NORMAL (never TIME_CRITICAL / realtime) */
++    if (env_off("PSX_C201_PRIO")) snprintf(s_prio, sizeof s_prio, "off (PSX_C201_PRIO=0)");
++    else snprintf(s_prio, sizeof s_prio, "%s", SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL) ? "above normal" : "failed");
++    /* (3) hybrid CPU: keep the emulation thread on the most performant core class (soft: selected CPU sets) */
++    ULONG ids[256], nid = 0;
++    cpu_sets_init(ids, &nid, 256);
++    if (s_classes < 2) snprintf(s_pcore, sizeof s_pcore, "no hybrid CPU (%d class)", s_classes);
++    else if (env_off("PSX_C201_PCORE")) snprintf(s_pcore, sizeof s_pcore, "off (PSX_C201_PCORE=0)");
++    else {
++        PFN_SetThreadSelectedCpuSets ss = k ? (PFN_SetThreadSelectedCpuSets)(void *)GetProcAddress(k, "SetThreadSelectedCpuSets") : NULL;
++        int ok = ss && nid >= 2 && ss(GetCurrentThread(), ids, nid);
++        snprintf(s_pcore, sizeof s_pcore, ok ? "%lu logical CPUs of class %d" : "failed (%lu of class %d)", (unsigned long)nid, s_top_class);
++    }
++    fprintf(stdout, "psxrecomp: C201 host tuning: power throttling %s; emulation thread %s; P-cores %s\n", s_eco, s_prio, s_pcore);
++    fflush(stdout);
++}
++
++void host_c201_set_gpu(const char *api, const char *name) {
++    if (!api || !name) return;
++    if (!strcmp(api, "opengl")) snprintf(s_gpu_gl, sizeof s_gpu_gl, "%s", name);
++    else snprintf(s_gpu_vk, sizeof s_gpu_vk, "%s", name);
++}
++
++static void json_clean(char *s) { for (; *s; s++) if (*s == '"' || *s == '\\' || (unsigned char)*s < 32) *s = ' '; }
++
++void host_c201_after_renderer(const char *renderer) {
++    snprintf(s_renderer, sizeof s_renderer, "%s", renderer ? renderer : "?");
++    json_clean(s_gpu_gl); json_clean(s_gpu_vk);
++    C201Power p; power_read(&p);
++    const char *gpu = !strncmp(s_renderer, "vulkan", 6) ? s_gpu_vk : !strcmp(s_renderer, "opengl") ? s_gpu_gl : "cpu";
++    fprintf(stdout, "psxrecomp: C201 renderer %s on GPU '%s'; power: %s, battery %d %%%s, power mode '%s' (plan '%s')\n",
++            s_renderer, gpu[0] ? gpu : "?", p.ac == 1 ? "AC" : p.ac == 0 ? "battery" : "unknown", p.battery,
++            p.saver ? ", battery saver ON" : "", p.mode, p.plan);
++    /* signature for the plugin's per-machine speed memory (driver_gameplay.c C201): a changed GPU, renderer, power
++     * source / mode or exe re-explores the Uncap CPU ceiling */
++    char exe[MAX_PATH]; unsigned long long size = 0, mt = 0;
++    if (GetModuleFileNameA(NULL, exe, sizeof exe)) {
++        WIN32_FILE_ATTRIBUTE_DATA fa;
++        if (GetFileAttributesExA(exe, GetFileExInfoStandard, &fa)) {
++            size = ((unsigned long long)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
++            mt = ((unsigned long long)fa.ftLastWriteTime.dwHighDateTime << 32) | fa.ftLastWriteTime.dwLowDateTime;
++        }
++    }
++    static char env[400];
++    snprintf(env, sizeof env, "PSX_HOST_SIG=r=%s;gpu=%s;ac=%d;pm=%s;exe=%llu:%llu", s_renderer, gpu, p.ac, p.mode, size, mt);
++    _putenv(env);
++    fflush(stdout);
++}
++
++/* ---- profiler -------------------------------------------------------------------------------------------- */
++static int s_stack[16], s_depth, s_unbalanced;
++static uint64_t s_last, s_acc[HPROF_N];
++static uint64_t s_tsc0, s_qpc0;
++static ULONGLONG s_thr0, s_proc0;
++static uint32_t s_vb, s_vb_fg, s_vb_top, s_mhz_n;
++static uint64_t s_mhz_cur, s_mhz_lim, s_mhz_max;
++
++static ULONGLONG ft64(FILETIME a, FILETIME b) {
++    return (((ULONGLONG)a.dwHighDateTime << 32) | a.dwLowDateTime) + (((ULONGLONG)b.dwHighDateTime << 32) | b.dwLowDateTime);
++}
++static ULONGLONG thread_cpu100ns(void) {
++    FILETIME c, e, kt, ut;
++    return s_thread && GetThreadTimes(s_thread, &c, &e, &kt, &ut) ? ft64(kt, ut) : 0;
++}
++static ULONGLONG process_cpu100ns(void) {
++    FILETIME c, e, kt, ut;
++    return GetProcessTimes(GetCurrentProcess(), &c, &e, &kt, &ut) ? ft64(kt, ut) : 0;
++}
++static inline void charge(uint64_t now) { s_acc[s_stack[s_depth]] += now - s_last; s_last = now; }
++
++int hprof_enter_slow(int b) {
++    if (!g_hprof_on || GetCurrentThreadId() != s_tid) return -1;
++    uint64_t t = __rdtsc();
++    charge(t);
++    if (b == HPROF_HOST && s_depth != 0) { s_unbalanced++; s_depth = 0; }   /* a longjmp left a scope open */
++    if (s_depth >= 15) return -1;
++    s_stack[++s_depth] = b;
++    return s_depth;
++}
++void hprof_leave_slow(int token) {
++    if (!g_hprof_on || GetCurrentThreadId() != s_tid) return;
++    uint64_t t = __rdtsc();
++    charge(t);
++    if (token == s_depth && s_depth > 0) s_depth--;
++    else s_unbalanced++;
++}
++void hprof_vblank_sample(void) {
++    if (!g_hprof_on || GetCurrentThreadId() != s_tid) return;
++    s_vb++;
++    DWORD pid = 0;
++    HWND fg = GetForegroundWindow();
++    if (fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId()) s_vb_fg++;
++    PROCESSOR_NUMBER pn;
++    GetCurrentProcessorNumberEx(&pn);
++    unsigned slot = (unsigned)pn.Group * 64u + pn.Number;
++    if (s_classes < 2 || (slot < 256u && s_class_of[slot] == (unsigned char)s_top_class)) s_vb_top++;
++    if ((s_vb & 31u) == 1u) {                              /* about twice a second: the current CPU's clock */
++        unsigned cur, max, lim;
++        if (cpu_mhz((unsigned)pn.Group * 64u + pn.Number, &cur, &max, &lim)) {
++            s_mhz_cur += cur; s_mhz_lim += lim; s_mhz_max += max; s_mhz_n++;
++        }
++    }
++}
++
++int host_prof_json(char *out, int cap, int reset) {
++    if (cap <= 0) return 0;
++    LARGE_INTEGER q, f;
++    QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f);
++    if (reset || !g_hprof_on) {
++        int was_on = g_hprof_on;
++        g_hprof_on = 0;
++        memset(s_acc, 0, sizeof s_acc);
++        if (!was_on) { s_depth = 0; s_stack[0] = HPROF_GUEST; }   /* running: keep the open scopes (their leaves come) */
++        s_unbalanced = 0;
++        s_vb = s_vb_fg = s_vb_top = s_mhz_n = 0; s_mhz_cur = s_mhz_lim = s_mhz_max = 0;
++        s_tsc0 = s_last = __rdtsc(); s_qpc0 = (uint64_t)q.QuadPart;
++        s_thr0 = thread_cpu100ns(); s_proc0 = process_cpu100ns();
++        g_hprof_on = 1;
++        return snprintf(out, cap, "{\"started\":1}");
++    }
++    if (GetCurrentThreadId() == s_tid) charge(__rdtsc());
++    uint64_t tsc = __rdtsc() - s_tsc0;
++    double wall = (double)((uint64_t)q.QuadPart - s_qpc0) * 1000.0 / (double)f.QuadPart;
++    double sum = 0; for (int i = 0; i < HPROF_N; i++) sum += (double)s_acc[i];
++    double scale = sum > 0 ? wall / (double)tsc : 0;       /* TSC ticks -> ms over this window */
++    C201Power p; power_read(&p);
++    const char *gpu = !strncmp(s_renderer, "vulkan", 6) ? s_gpu_vk : !strcmp(s_renderer, "opengl") ? s_gpu_gl : "cpu";
++    int n = snprintf(out, cap,
++        "{\"wall_ms\":%.1f,\"vblanks\":%u,\"guest_ms\":%.1f,\"gpu_cmd_ms\":%.1f,\"spu_ms\":%.1f,\"present_ms\":%.1f,"
++        "\"pace_ms\":%.1f,\"host_ms\":%.1f,\"mods_ms\":%.1f,\"rewind_ms\":%.1f,\"debug_ms\":%.1f,\"events_ms\":%.1f,\"thread_cpu_ms\":%.1f,\"process_cpu_ms\":%.1f,\"fg_pct\":%.1f,\"top_core_pct\":%.1f,"
++        "\"core_classes\":%d,\"mhz_cur\":%u,\"mhz_max\":%u,\"mhz_limit\":%u,\"unbalanced\":%d,"
++        "\"renderer\":\"%s\",\"gpu\":\"%s\",\"gpu_gl\":\"%s\",\"gpu_vk\":\"%s\",\"ac\":%d,\"battery\":%d,\"saver\":%d,"
++        "\"power_mode\":\"%s\",\"power_plan\":\"%s\",\"eco\":\"%s\",\"prio\":\"%s\",\"pcore\":\"%s\"}",
++        wall, s_vb, s_acc[HPROF_GUEST] * scale, s_acc[HPROF_GPU] * scale, s_acc[HPROF_SPU] * scale,
++        s_acc[HPROF_PRESENT] * scale, s_acc[HPROF_PACE] * scale, s_acc[HPROF_HOST] * scale, s_acc[HPROF_MODS] * scale,
++        s_acc[HPROF_REWIND] * scale, s_acc[HPROF_DEBUG] * scale, s_acc[HPROF_EVENTS] * scale,
++        (double)(thread_cpu100ns() - s_thr0) / 10000.0, (double)(process_cpu100ns() - s_proc0) / 10000.0,
++        s_vb ? 100.0 * s_vb_fg / s_vb : 0.0, s_vb ? 100.0 * s_vb_top / s_vb : 0.0, s_classes,
++        s_mhz_n ? (unsigned)(s_mhz_cur / s_mhz_n) : 0u, s_mhz_n ? (unsigned)(s_mhz_max / s_mhz_n) : 0u,
++        s_mhz_n ? (unsigned)(s_mhz_lim / s_mhz_n) : 0u, s_unbalanced,
++        s_renderer, gpu, s_gpu_gl, s_gpu_vk, p.ac, p.battery, p.saver, p.mode, p.plan, s_eco, s_prio, s_pcore);
++    return n < cap ? n : cap - 1;
++}
++
++#else  /* !_WIN32 */
++int  hprof_enter_slow(int b) { (void)b; return -1; }
++void hprof_leave_slow(int t) { (void)t; }
++void host_c201_startup(void) {}
++void host_c201_set_gpu(const char *a, const char *n) { (void)a; (void)n; }
++void host_c201_after_renderer(const char *r) { (void)r; }
++void hprof_vblank_sample(void) {}
++int  host_prof_json(char *out, int cap, int reset) { (void)reset; return cap > 2 ? snprintf(out, cap, "{}") : 0; }
++#endif
+diff --git a/runtime/include/host_c201.h b/runtime/include/host_c201.h
+index e69de29..e8fdba5 100644
+--- a/runtime/include/host_c201.h
++++ b/runtime/include/host_c201.h
+@@ -0,0 +1,45 @@
++#ifndef PSX_HOST_C201_H
++#define PSX_HOST_C201_H
++/* driver_personal C201 (Infrastructure #22): host scheduling + GPU choice + a per-thread time profile.
++ * - host_c201_startup(): Windows power-throttling / EcoQoS opt-out for the process and the emulation thread,
++ *   emulation thread ABOVE_NORMAL (never realtime), on hybrid CPUs the emulation thread's selected CPU sets =
++ *   the most performant core class. Switches: PSX_C201=0 (all off), PSX_C201_ECO=0, PSX_C201_PRIO=0, PSX_C201_PCORE=0.
++ * - host_c201_after_renderer(): logs the GPU each backend picked, AC / battery, Windows power mode; publishes
++ *   PSX_HOST_SIG (renderer, GPU, AC, power mode, exe) for the plugin's Uncap ceiling memory (C189 / C201).
++ * - host profiler (debug command host_prof): exclusive main-thread time per bucket (guest emulation, GPU command
++ *   handling incl. the backend's draw / batch work, SPU mixing, present incl. GPU sync / swap / events, pacer
++ *   wait), thread / process CPU time, foreground share, P-core share, CPU MHz. Off until host_prof starts it.
++ * Host-only (M8 list: nothing of this exists on a PS1). */
++#include <stdint.h>
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/* GUEST = guest code + everything not below; GPU = GP0 command handling (incl. the backend's draw / batch work and the
++ * software rasterizer); SPU = SPU mixing; HOST = vblank-body host work (debug server, SDL events, input, menus);
++ * MODS = per-vblank mod / plugin hooks; REWIND = rewind capture; PRESENT = scanout + backend present (GPU sync, swap);
++ * PACE = the wall-clock pacer wait (idle); DEBUG = debug server per-vblank work; EVENTS = SDL event pump. */
++enum { HPROF_GUEST = 0, HPROF_GPU = 1, HPROF_SPU = 2, HPROF_PRESENT = 3, HPROF_PACE = 4, HPROF_HOST = 5, HPROF_MODS = 6,
++       HPROF_REWIND = 7, HPROF_DEBUG = 8, HPROF_EVENTS = 9, HPROF_N = 10 };
++extern volatile int g_hprof_on;
++int  hprof_enter_slow(int bucket);     /* returns a token (>= 0) or -1 when not counted */
++void hprof_leave_slow(int token);
++#define HPROF_BEGIN(var, b) int var = g_hprof_on ? hprof_enter_slow(b) : -1
++#define HPROF_END(var) do { if ((var) >= 0) hprof_leave_slow(var); } while (0)
++
++void host_c201_startup(void);
++void host_c201_set_gpu(const char *api, const char *name);
++void host_c201_after_renderer(const char *renderer);
++void hprof_vblank_sample(void);
++int  host_prof_json(char *out, int cap, int reset);
++
++#ifdef __cplusplus
++}
++/* scope guard for C++ functions with several returns */
++struct C201Scope {
++    int t;
++    explicit C201Scope(int b) : t(g_hprof_on ? hprof_enter_slow(b) : -1) {}
++    ~C201Scope() { if (t >= 0) hprof_leave_slow(t); }
++};
++#endif
++#endif

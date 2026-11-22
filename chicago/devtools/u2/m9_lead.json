@@ -1,0 +1,19 @@
+{
+ "what": "#77: M9 'Leaving Chicago' - car start (night, rain); legs start -> T1 (the train, radius 10000; T0 = its 75000 zone). Driver 2 units. #78: the start is 4k from the nearest D2 straight: the off-road planner leads to the best road entry (open ground: v 4500).",
+ "mission": 9,
+ "route_from": [
+  -424885,
+  341296
+ ],
+ "legs": [
+  {
+   "to": [
+    7398,
+    -137768
+   ],
+   "road": 1,
+   "offroad": 1,
+   "v": 4500
+  }
+ ]
+}

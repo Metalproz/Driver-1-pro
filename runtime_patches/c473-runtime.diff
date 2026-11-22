@@ -1,0 +1,59 @@
+--- devtest/infra163/rt_orig/freeze_heartbeat.c
++++ psxrecomp/runtime/src/freeze_heartbeat.c
+@@ -8,6 +8,7 @@
+ 
+ #include <stdint.h>
+ #include <stdio.h>
++#include <stdlib.h>   /* getenv (C473) */
+ #include <string.h>
+ #include <time.h>
+ 
+@@ -124,6 +125,7 @@
+ #define WEDGE_WINDOW_TICKS 20u
+ #define WEDGE_EXC_REENTRY_PER_FRAME_THRESHOLD 20000u /* ~10x chronic 2K/frame */
+ #define WEDGE_SLOW_FRAMES_MAX_DELTA 10u   /* <5 fps avg over the 2s window */
++#define C473_HOLD_TICKS 600u              /* C473 (#163): a host stall longer than 60 s is dumped (host-side deadlock) */
+ 
+ /* Per-ring caps for auto-dump. Newest-first window. The old 4-16K caps
+  * spanned well under a second of activity — too short to cross a
+@@ -837,6 +839,40 @@
+             wedge_kind = 5;  /* spin freeze: game wedged while frames advance */
+     }
+ 
++    /* Local (driver.personal #163, C473; runtime switch PSX_C473_HOSTSTALL, default OFF = old behaviour): a HOST stall is
++     * not a game freeze. When the emulation (main) thread is away from the guest (window held / dragged, suspended,
++     * laptop or machine load: C412), frames AND guest cycles stand still; a real guest wedge (spin loop, wait that never
++     * completes) keeps the guest cycle count moving. Every automatic dump of the 6 seen 14.-17.11. (user probes 50 / 52,
++     * #163 soaks) was such a host stall: 'hard_freeze' / 'slow_frames', 117-135 MB JSON each, two per session, written
++     * into the game folder (OneDrive Desktop: 637 MB in the probe folders). With the switch on: while the newest tick
++     * shows no guest-cycle progress, kinds 1 (hard) and 3 (slow frames) are held; a stall that ends within
++     * C473_HOLD_TICKS (60 s) writes no dump (one log line), and the 2-s window after it ends is held too (it still holds
++     * the frozen ticks); a stall that lasts C473_HOLD_TICKS is dumped as before (host-side deadlock). Kinds 2 / 5 / fatal
++     * unchanged. Host-only (M8: runtime diagnostics, no guest effect). */
++    {
++        static int s_c473 = -1;
++        static uint32_t s_c473_still, s_c473_after;
++        if (s_c473 < 0) { const char *e = getenv("PSX_C473_HOSTSTALL"); s_c473 = (e && *e == '1') ? 1 : 0; }
++        if (s_c473 && s_ring_count >= 2u) {
++            uint32_t ni = (s_ring_head + RING_CAP - 1u) % RING_CAP, pi = (s_ring_head + RING_CAP - 2u) % RING_CAP;
++            int still = s_ring[ni].psx_cycle_count == s_ring[pi].psx_cycle_count;
++            if (still) {
++                s_c473_still++;
++            } else if (s_c473_still) {
++                if (s_c473_still < C473_HOLD_TICKS)
++                    fprintf(stderr, "freeze_heartbeat: C473 host stall (no guest cycles for %u ms) ended: no freeze dump\n",
++                            (unsigned)(s_c473_still * HB_INTERVAL_MS));
++                s_c473_still = 0;
++                s_c473_after = WEDGE_WINDOW_TICKS;
++            } else if (s_c473_after) {
++                s_c473_after--;
++            }
++            if ((wedge_kind == 1u || wedge_kind == 3u)
++                && ((s_c473_still && s_c473_still < C473_HOLD_TICKS) || (!s_c473_still && s_c473_after)))
++                wedge_kind = 0;
++        }
++    }
++
+     if (freeze_dump_policy_observe(&s_dump_policy, wedge_kind,
+                                    g_psx_fatal_reason != NULL)) {
+         s_last_wedge_kind = wedge_kind;

@@ -8,8 +8,9 @@ LOWG, INFM, NGHT, SPD2, HDR = 0x8009D8E8, 0x800933C4, 0x800933C8, 0x800933CC, 0x
 def run(s):
     s.poke32(LOWG, 1); s.poke32(SPD2, 1); s.poke32(INFM, 0x100)    # + FEATHER (INFM word bit 0x100 -> bit 8)
     s.poke32(0x8009342C, 1)                                       # + HELL (C106: bit 9)
+    s.poke32(0x800937D8, 1)                                       # + NOCLIP (C171: bit 10)
     s.menu("take_a_ride/chicago"); s.wait_world(what="start"); time.sleep(1)
     h = s.word(HDR)
-    s.check("header bits at game start", h & 0x3F0 == 0x390, "0x80097644 = %08x (want bits 4-9 = 0x390: LOWG + SPD2 + FEATHER + HELL)" % h)
+    s.check("header bits at game start", h & 0x7F0 == 0x790, "0x80097644 = %08x (want bits 4-10 = 0x790: LOWG + SPD2 + FEATHER + HELL + NOCLIP)" % h)
     s.check("alive", s.alive(2.0))
     s.screenshot("game")

@@ -1,0 +1,149 @@
+--- a/psxrecomp/runtime/src/main.cpp
++++ b/psxrecomp/runtime/src/main.cpp
+@@ -56,6 +56,8 @@
+ static inline void c201_pacer_wait(FramePacer *p, double period_ms) {
+     HPROF_BEGIN(t, HPROF_PACE);
+     uint64_t c202_t0 = host_c202_ticks();   /* C202: pacer idle always counted (plugin's Uncap ceiling) */
++    if (host_c310_active()) host_c310_wait(p, period_ms);   /* C310: pace log / smooth catch-up (host_c201.c) */
++    else
+     frame_pacer_wait(p, period_ms);
+     host_c202_add_pace(host_c202_ticks() - c202_t0);
+     HPROF_END(t);
+@@ -7561,6 +7563,9 @@
+ #endif
+ 
+     if (g_headless) {
++        /* C310 test aid (PSX_C310_HEADLESS_PACE=1): pace a headless copy like a window (invisible pacing tests) */
++        if (host_c310_headless_pace())
++            frame_pacer_wait(&s_frame_pacer, g_frame_period_ms > 0.0 ? present_effective_frame_period_ms() : 1000.0 / 59.94);
+         ep.skip_pace = 1;
+         return ep;
+     }
+--- a/psxrecomp/runtime/src/host_c201.c
++++ b/psxrecomp/runtime/src/host_c201.c
+@@ -505,3 +505,110 @@
+ uint64_t host_c202_busy(void) { return 0; }
+ int  host_prof_json(char *out, int cap, int reset) { (void)reset; return cap > 2 ? snprintf(out, cap, "{}") : 0; }
+ #endif
++
++/* ---- C310 (Infrastructure #104, 10.11.): frame-pacing log + smooth catch-up --------------------------------------------
++ * User (probe 46, laptop): "the FPS stays consistent, but the game sometimes speeds up or slows down (the frames look like
++ * they try to catch up)". frame_pacer_wait keeps any debt up to 12 periods (200 ms) and repays it by running unpaced, i.e.
++ * at whatever speed the host reaches on the next (light) vblanks: after each stall the game races (laptop uncap_log 'best
++ * second' 102..108 %) and the 1-s FPS counter averages it away.
++ * - PSX_C310_LOG=<file> (test aid, default off): one CSV row per pacer call (see host_c310_wait).
++ * - PSX_C310_PACE=<min %> (101..150; "1" = 105; default off = the old pacer): debt is repaid smoothly instead of at host
++ *   speed. Catch-up speed = max(min %, 100 % + debt / PSX_C310_REPAY_MS (default 250 ms)), i.e. a proportional controller
++ *   like the audio DRC: a 25 ms stall is repaid at ~110 % over ~0.3 s, 100 ms at ~140 %; any two consecutive vblanks take
++ *   at least 2 periods / speed (a sliding 2-vblank window, so Driver 1's uneven halves of one 30 FPS frame are never held).
++ *   v1 (fixed 105 % cap) turned periodic host stalls into a sustained slowdown (laptop sim 78 % speed, 28 forgives).
++ *   Debt beyond the pacer's 12-period window is still forgiven by frame_pacer_wait. Long-term rate unchanged.
++ * - PSX_C310_HEADLESS_PACE=1 (test aid): headless copies are paced like a window (they run unpaced otherwise).
++ * Host-only (M8 list: a PS1 has no host pacer). */
++#include "frame_pacing.h"
++#include "host_time.h"
++extern uint32_t g_psx_oc_q16;                  /* psx_cycles.c (C92) */
++extern uint64_t g_vblank_raise_count;          /* interrupts.c */
++extern uint32_t psx_mod_read_word(uint32_t address);
++static int s_c310_init, s_c310_pace_pct, s_c310_headless, s_c310_repay_ms = 250;
++static FILE *s_c310_log;
++static uint64_t s_c310_ret[2], s_c310_t0, s_c310_busy0, s_c310_rows;
++static void c310_init(void) {
++    if (s_c310_init) return;
++    s_c310_init = 1;
++    const char *e = getenv("PSX_C310_PACE");
++    if (e && *e && *e != '0') {
++        int v = atoi(e);
++        if (v <= 1) v = 105;
++        if (v < 101) v = 101;
++        if (v > 150) v = 150;
++        s_c310_pace_pct = v;
++    }
++    e = getenv("PSX_C310_REPAY_MS");
++    if (e && atoi(e) >= 20 && atoi(e) <= 5000) s_c310_repay_ms = atoi(e);
++    e = getenv("PSX_C310_HEADLESS_PACE");
++    s_c310_headless = (e && *e == '1');
++    e = getenv("PSX_C310_LOG");
++    if (e && *e && *e != '0') {
++        s_c310_log = fopen(e, "w");
++        if (s_c310_log) {
++            setvbuf(s_c310_log, NULL, _IOFBF, 1 << 16);
++            fprintf(s_c310_log, "# C310 pace log v2 (t_us = pacer return); pace_pct %d; freq %llu\n", s_c310_pace_pct,
++                    (unsigned long long)c202_freq());
++            fprintf(s_c310_log, "t_us,vb,gf,debt_us,hold_us,wait_us,oc_pct,busy_us,flags,load,spool\n");
++        }
++    }
++    if (s_c310_pace_pct || s_c310_log || s_c310_headless)
++        fprintf(stdout, "psxrecomp: C310 pacer: smooth catch-up %s (max %d %%)%s%s\n", s_c310_pace_pct ? "on" : "off",
++                s_c310_pace_pct, s_c310_log ? "; pace log on" : "", s_c310_headless ? "; headless paced" : "");
++}
++int host_c310_active(void) { c310_init(); return s_c310_pace_pct || s_c310_log; }
++int host_c310_headless_pace(void) { c310_init(); return s_c310_headless; }
++
++static void c310_sleep_until(uint64_t target, uint64_t freq) {
++    for (;;) {
++        uint64_t now = host_c202_ticks();
++        if (now >= target) return;
++        uint64_t us = (target - now) * 1000000u / freq;
++        if (us > 1500u) psx_host_sleep_micros((unsigned)(us - (psx_host_sleep_is_precise() ? 500u : 1200u)));
++        else break;
++    }
++    while (host_c202_ticks() < target) { /* sub-ms spin */ }
++}
++
++/* Wraps frame_pacer_wait (main.cpp c201_pacer_wait). Both clocks are the performance counter (SDL3 = QPC on Windows). */
++void host_c310_wait(FramePacer *p, double period_ms) {
++    c310_init();
++    const uint64_t freq = c202_freq();
++    const uint64_t period = (uint64_t)((double)freq * (period_ms / 1000.0));
++    const uint64_t t0 = host_c202_ticks();
++    const uint64_t dl0 = p->next_deadline;
++    const int64_t debt = dl0 ? (int64_t)(t0 - dl0) : 0;
++    uint64_t hold = 0;
++    int flags = 0;
++    if (dl0 && debt >= (int64_t)(period * 12u)) flags |= 1;                 /* frame_pacer_wait re-anchors (forgives) */
++    if (s_c310_pace_pct && dl0 && debt > 0 && !(flags & 1) && s_c310_ret[0]) {
++        /* in debt: hold until the last two vblanks took 2 periods / speed, speed = max(min, 1 + debt / repay time) */
++        double sp = 1.0 + (double)debt / ((double)freq * (double)s_c310_repay_ms / 1000.0);
++        if (sp < (double)s_c310_pace_pct / 100.0) sp = (double)s_c310_pace_pct / 100.0;
++        const uint64_t floor_t = s_c310_ret[0] + (uint64_t)((double)period * 2.0 / sp);
++        if (floor_t > t0) {
++            c310_sleep_until(floor_t, freq);
++            hold = host_c202_ticks() - t0;
++            flags |= 2;
++        }
++    }
++    frame_pacer_wait(p, period_ms);
++    const uint64_t t1 = host_c202_ticks();
++    s_c310_ret[0] = s_c310_ret[1];
++    s_c310_ret[1] = t1;
++    if (s_c310_log) {
++        if (!s_c310_t0) { s_c310_t0 = t0; s_c310_busy0 = host_c202_busy(); }
++        const uint64_t busy = host_c202_busy();
++        const uint32_t q = g_psx_oc_q16 ? g_psx_oc_q16 : 65536u;
++        const long long tus = (long long)((t1 - s_c310_t0) * 1000000u / freq);   /* the release time (cadence) */
++        fprintf(s_c310_log, "%lld,%llu,%u,%lld,%llu,%llu,%u,%llu,%d,%u,%d\n", tus,
++                (unsigned long long)g_vblank_raise_count, psx_mod_read_word(0x800970D8u),
++                (long long)(debt * 1000000 / (int64_t)freq), (unsigned long long)(hold * 1000000u / freq),
++                (unsigned long long)((t1 - t0) * 1000000u / freq), (unsigned)((6553600u + q / 2u) / q),
++                (unsigned long long)(busy - s_c310_busy0), flags,
++                psx_mod_read_word(0x800969E8u), (int)psx_mod_read_word(0x800971F8u));
++        s_c310_busy0 = busy;
++        if ((++s_c310_rows & 63u) == 0) fflush(s_c310_log);   /* ~1 s: a killed test copy loses <= 1 s */
++    }
++}
+--- a/psxrecomp/runtime/include/host_c201.h
++++ b/psxrecomp/runtime/include/host_c201.h
+@@ -67,6 +67,12 @@
+ void host_c205_thread_setup(int kind, const char *name, char *out, int cap);
+ /* C205: GPU worker statistics for host_prof (gpu_render.c); 0 when the worker is off. */
+ int  gr_worker_json(char *out, int cap, unsigned vblanks, int reset);
++/* C310 (Infrastructure #104): pacing log (PSX_C310_LOG) + smooth catch-up (PSX_C310_PACE), see host_c201.c.
++ * host_c310_wait wraps frame_pacer_wait; host_c310_active() = 1 when either switch is set. */
++struct FramePacer;
++int  host_c310_active(void);
++int  host_c310_headless_pace(void);
++void host_c310_wait(struct FramePacer *p, double period_ms);
+ 
+ #ifdef __cplusplus
+ }

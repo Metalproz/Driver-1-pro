@@ -10,7 +10,7 @@ from runner.session import CARS, CAR_SIZE
 CITY = os.environ.get("CITY", "chicago")
 NIGHT = os.environ.get("NIGHT", "0") == "1"
 CAR = int(os.environ.get("CAR", "0"))
-SESSION = dict(day="var_polish_chi12_day.lev", night="var_polish_chi12_night.lev", s4=True)
+SESSION = dict(day="var_polish_chi13_day.lev", night="var_polish_chi13_night.lev", s4=True)
 
 
 def series(s, secs):

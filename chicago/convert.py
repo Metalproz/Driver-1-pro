@@ -56,6 +56,83 @@ ROADS = os.environ.get("CHI_ROADS") == "1"   # D1 road network for traffic (d1ro
 CAR_PALETTE_ENTRIES = {}   # set where the PALLET lump is built
 CLUT_BASE_POS = int(os.environ.get("CHI_CLUT_BASE", "38"))   # CLUT positions taken before the pages palettes (Infrastructure; calibrate)
 BIG_OBJECT = 3000      # bounding radius above which an object spans cells
+# C234 (Infrastructure #59, 07.11.): CHI_C234_SPAN=1 lists every object in every cell its footprint (bounding sphere)
+# overlaps, as Driver 1's own data does (its 1500 tiles sit inside one 3000 cell; Driver 2's 1352 tiles and pavements
+# straddle cell edges at any offset). Driver 1 draws a cell's list only when that cell is in the PVS window and its box
+# passes the view test, so a tile listed in its centre cell alone vanished whenever that cell was culled while the
+# tile's other part was on screen: ground / road / pavement holes (worst at the screen's bottom corners). 1 = within
+# the object's region only (an object reaching into another region keeps the old rule: no new straddlers);
+# 2 = also across regions (straddlers). Default off (old rule) until tested.
+C234_SPAN = os.environ.get("CHI_C234_SPAN", "0")
+# C259 (Infrastructure #67 08.11.): water tiles are listed in their own cell only. The cell span below reads the sphere
+# of models_all[WATER_MODEL] = the Driver 2 model that had the slot before (Rio: model 723, relocated, r 9000+), so every
+# Rio water tile sat in 7 x 7 = 49 cell lists (254604 of 436018 entries; collision lists truncated on the coast, C258)
+C259_SPAN = os.environ.get("CHI_C259_SPAN", "0") == "1"
+# C258 (Infrastructure #67 08.11.): Driver 1 only tests an object's boxes while the car centre is within bounding sphere
+# + 580 + speed of its origin (CheckScenaryCollisions 0x8004AD94, 0x244); Driver 2 uses sphere + 580 D2 = 766 of our units.
+# A box corner farther out than sphere + 580 - the car's reach (552) is passed through at low speed (the wall ends of long
+# boxes). CHI_C258_SPHERE=1: every model with boxes gets sphere >= farthest box corner + 36 (+ 552 - 580 + 64 slack)
+C258_SPHERE = os.environ.get("CHI_C258_SPHERE", "0") == "1"
+# C314 (Infrastructure #100, 10.11.): Driver 1 collects scenery for a car from the 2 x 2 cells of 3000 at
+# (x + XOFS - 1500) / 3000 (CheckScenaryCollisions 0x8004AD94) = the car's own cell and its nearest neighbours; an object
+# listed only in its centre cell is never tested while the car touches a box face more than ~1500 beyond that cell.
+# Driver 1's own objects fit (Miami: 2.8 % of collidable objects have such a blind face, mostly its barriers); Driver 2's
+# big boxes do not (Chicago 29 %: walls / buildings / El track driven through). CHI_C314_SPAN=1: every object with
+# collision boxes is also listed in the fewest extra cells so that every car position touching a box (box grown by the
+# car's reach 552 +- 250) has one of its cells in its 2 x 2 window (greedy cover). Level data only (PS1-native).
+C314_SPAN = os.environ.get("CHI_C314_SPAN", "0") == "1"
+# C257 (#66): draw-range consistency. CHI_C257_COST=1: per-cell view radius from each object's polygons spread over the
+# cells it is listed in (not counted once per cell); CHI_C257_MIN=N: radius floor N cells (0 = off). COST default ON (#71), MIN off.
+C257_COST = os.environ.get("CHI_C257_COST", "1") == "1"   # default ON since #71 (08.11.: Rio far range, sweeps); =0 off
+C257_MIN = int(os.environ.get("CHI_C257_MIN", "0") or 0)
+# C259: drop hidden water tiles: land-gap fills (WATER_CLOSE) whose four road cells all have Driver 2 ground above the
+# water and that either touch no open water (inland) or fill a gap of 3+ cells (not a bridge: bridges are 1-2 cells)
+C259_HIDDEN = os.environ.get("CHI_C259", "0") == "1"
+# C254 (Infrastructure #65 08.11., user probe 44: "rio doesnt use the rio water tiles, and there are also gaps and holes"):
+# Rio keeps Driver 2's own sea / shore tiles (51 / 777 / 783 / 707 / 708: tile path 0x0400, sea flag 0x80, y 0..113 D2) on
+# its shallow strips; build_world dropped them as 'river tiles over water' (Chicago's rule: 3352 objects), which left our
+# water (723) with ~88 gap patches visible as holes. Our water / far planes / road map stay (drowning + C236 shallow /
+# C253 deep water: the road map type, not the tiles, carries the water). Default off until tested.
+C254_RIOSEA = os.environ.get("CHI_C254_RIOSEA", "0") == "1"
+# C253 (#65 08.11., user: "the chicago bridge does look different in driver 2"): the quay fix (QUAYFILL 3/4 ghosts model
+# 1000 above y 600 inside a quay site) also hid one of the two pivot piers (999 / 1000, railing posts from the river up to
+# the street) at every lifting-bridge pivot: 40 piers. CHI_C253_PIERS=1 keeps 1000 within 400 D2 of a pivot line and
+# 3500 D2 of a crossing (REDRIVER2 event.c LiftingBridges[]). Default off until tested.
+C253_PIERS = os.environ.get("CHI_C253_PIERS", "0") == "1"
+C253_BRIDGES = [  # p0, p2, axis (1 = pivots on x), crossings (D2) - as driver_chicago.c c235_tab / c235_cross
+    (-182784, -168448, 1, (-227328, -162304, -141824, -121344, -100864, -80384, -59904)), (-312832, -298496, 1, (324096,)),
+    (-311808, -297472, 1, (247296,)), (-256512, -242176, 1, (247296,)), (-262656, -248320, 1, (324096,)),
+    (170496, 184832, 0, (-271360,)), (-12800, 1536, 0, (-162304, -102912, -82432, -61952, -39936)), (-6656, 7680, 0, (4137, 27648))]
+
+
+def c253_pier(x1, z1):
+    """a D1 position next to a lifting-bridge pivot (within 400 D2 of the pivot line, 3500 D2 of a crossing)"""
+    x2, z2 = ws.to_d2(x1, z1)
+    for p0, p2, ax, cr in C253_BRIDGES:
+        a, b = (x2, z2) if ax else (z2, x2)
+        if min(abs(a - p0), abs(a - p2)) < 400 and any(abs(b - c) < 3500 for c in cr):
+            return True
+    return False
+# CHI-005 (#88, C295 map audit (329387, -54659) h0: pink dashes along a river-bank rail): Chicago's model 1000 (as 999: a
+# pier / railing post from y 751 D2 up to 161 above the street) stands at bridge ends only: 38 at lifting-bridge pivots
+# (C253_PIERS) and 14 at FIXED river bridges, which QUAYFILL 3/4 still ghosts. CHI_CHI005_PIERS=1 keeps a 1000 that has a
+# street-level D2 surface over it (>= -300, not deep water) and a road / bridge plane (type >= 16) within 1024 D2 (all 52 in
+# Chicago; the 14 fixed-bridge piers come back, 0 in the other cities). Default ON since #88's test (10.11.: the post drawn at
+# the CHI-005 spot, levcheck clean, only the 14 QGHOST1000 -> 1000 swaps); CHI_CHI005_PIERS=0: off.
+CHI005_PIERS = os.environ.get("CHI_CHI005_PIERS", "1") == "1"
+
+
+def chi005_pier(x1, z1):
+    """a D1 position under a street-level D2 surface with a road / bridge deck within 1024 D2 (a bridge-end pier)"""
+    x2, z2 = ws.to_d2(x1, z1)
+    s = _d2surf()
+    if not any(h >= -300 and t != 9 for h, t in s.levels(x2, z2)):
+        return False
+    return any(t >= 16 for dx in range(-1024, 1025, 256) for dz in range(-1024, 1025, 256) if dx * dx + dz * dz <= 1 << 20
+               for h, t in s.levels(x2 + dx, z2 + dz))
+C234_TILEFLAG = os.environ.get("CHI_C234_TILEFLAG", "0") == "1"   # see build_models (tile shape flag 0x02)
+C344_GRASS = os.environ.get("CHI_C344_GRASS", "0") == "1"      # C344 #111: flags2 0x0400 = Driver 2 grass / water (exe c344 bias)
+C241_NEAR4 = os.environ.get("CHI_C241_NEAR4", "0") == "1"       # C241 #93: see c241_near4 (D2 near tile types 3 / 4)
 BIG_TILE = int(os.environ.get("CHI_BIG_TILE", "3000"))   # same for ground tiles (tried 1500
                        # for the ground holes: no visible change, 9x the straddlers)
 NEAR_CELLS = 2         # cells around a region whose models count as seen up close
@@ -115,6 +192,8 @@ def texture_lumps(res, special_new):
         for d in dets:
             info += struct.pack("<HH4B", *d)
     for lst in (perm_list, spec_list):
+        if len(lst) > 16:     # C464 (3) (#167): Driver 1's TEXTURE_INFO keeps 16 XYPAIRs per list; more were cut silently
+            raise RuntimeError("C464: %d %s texture pages, Driver 1 holds 16" % (len(lst), "permanent" if lst is perm_list else "special"))
         info += struct.pack("<i", len(lst))
         for k in range(16):
             info += struct.pack("<ii", *(lst[k] if k < len(lst) else (0, 0)))
@@ -167,6 +246,14 @@ HIDDEN_ENGINE_MODELS = set(CITY.hidden_engine_models)
 LOW_WALLS = os.environ.get("CHI_LOW_WALLS", "1") != "0"
 LOW_WALL_TOP, LOW_WALL_BOTTOM = 400, 850
 LOW_WALL_IDS = {}                    # id -> below-street model y; filled by convert() before build_models
+# C602 (Infrastructure #201 round 2, 22.11.; user probe 56 F13 'Havana tunnel pillars not rendering properly'): C70's low-wall
+# rule also caught whole UNDERGROUND models (top 1300+ under the street: Havana's tunnel pillars 986, the tunnel sections, the
+# secret base) - their polygons went to the unsorted object-depth list (+1024 slots), so the tunnel ceiling (mostly sorted)
+# always painted over the pillars. A low wall hangs FROM the street (quay walls); Driver 2 sorts these models per polygon
+# (+ zBias). CHI_C602_DEEP=N (default OFF; 1 = 600): a model with any placement whose top lies more than N under the street
+# is no low wall (stays depth-sorted, C481's zBias then orders pillar vs ceiling as Driver 2). Level data only.
+_c602 = os.environ.get("CHI_C602_DEEP", "0")
+C602_DEEP = (600 if _c602 == "1" else int(_c602)) if _c602 not in ("", "0") else 0
 
 
 def low_wall_models(obj_list, models: dict, world=None) -> dict:
@@ -186,7 +273,8 @@ def low_wall_models(obj_list, models: dict, world=None) -> dict:
         r = yr.get(o.model)
         if r is None or r[1] - r[0] <= 300:
             continue
-        (ok if o.y + r[0] >= -LOW_WALL_TOP and o.y + r[1] >= LOW_WALL_BOTTOM else bad).add(o.model)
+        (ok if o.y + r[0] >= -LOW_WALL_TOP and o.y + r[1] >= LOW_WALL_BOTTOM
+             and not (C602_DEEP and o.y + r[0] > C602_DEEP) else bad).add(o.model)
         top[o.model] = min(top.get(o.model, o.y), o.y)
     # C70 round 3 (16.10.): only the UNDERGROUND faces go to the object-depth groups: a polygon wholly below the
     # street (50 units under it at every placement) whose visible side (-normal, d1models.plane: drawn while
@@ -295,6 +383,45 @@ def tiles_without_near_cull(conv: dict) -> dict:
     return out
 
 
+def c241_near4(conv: dict) -> dict:
+    """C241 (Infrastructure #93 10.11.): a ground tile's 2nd.. polygons carry a near-range type in the 3-bit fields of the
+    word right after the model header (+0x24; the same word in both games: REDRIVER2 tile.c TileNxN 'tileTypes =
+    *(u_int *)(model + 1) >> 2'). Driver 2 subdivides near tiles (< 2000) with SubdivNxM(poly, 4, _m[type]), _m = {4, 4, 0,
+    1, 4}: type 4 = 4 x 4, type 3 = 4 x 1. Driver 1's near routine 0x800287A4 reads the same fields with its own meaning:
+    3 = 2 x 2 (FUN_800277D4, 4 pieces), 4 = 2 x 2 + an NCLIP back-face test on projected vertices (0x80028A48). Driver 2's
+    big tiles (Chicago strips 5512 x 1378) then come as 4 huge pieces near the camera, which the clipper / NCLIP drop
+    when a corner is behind the camera = the band at the bottom screen edge. Here quad polygons of type 3 / 4 get type 1
+    (Driver 1's 4 x 4 grid FUN_80027A4C + C255bil's 4 corners, 16 pieces, the same OT bias +8 as 3 / 4) = Driver 2's 4 x 4
+    for type 4 and a finer grid than its 4 x 1 for type 3. Data only (PS1-native); Driver 1 cities are not converted."""
+    out, n_changed = {}, 0
+    for i, d in conv.items():
+        flags = struct.unpack_from("<H", d, 0)[0]
+        n = struct.unpack_from("<H", d, 0x0E)[0]
+        voff = struct.unpack_from("<i", d, 0x10)[0] if len(d) >= 0x14 else 0
+        if not (flags & 0x2400) or flags & 0x4000 or n < 2 or len(d) < 0x28 or voff < 0x28:
+            out[i] = d
+            continue
+        w = struct.unpack_from("<I", d, 0x24)[0]
+        bits = w >> 2
+        q = struct.unpack_from("<i", d, 0x14)[0]
+        try:
+            for k in range(n):
+                t = d[q] & 31
+                if k >= 1 and k <= 10:
+                    sh = 3 * (k - 1)
+                    if (bits >> sh) & 7 in (3, 4) and t in (9, 11, 21):
+                        bits = (bits & ~(7 << sh)) | (1 << sh)
+                        n_changed += 1
+                q += POLY_SIZES[t]
+        except (KeyError, IndexError):
+            out[i] = d
+            continue
+        w2 = ((bits << 2) | (w & 3)) & 0xFFFFFFFF
+        out[i] = d if w2 == w else d[:0x24] + struct.pack("<I", w2) + d[0x28:]
+    print("C241: near tile polygons type 3 / 4 -> 1 (4 x 4): %d" % n_changed)
+    return out
+
+
 def fit_bounding_spheres(conv: dict) -> dict:
     """Driver 2's bounding sphere (+0x08) covers the horizontal footprint only
     (a 7680-high facade 1022 wide has 511); Driver 1 culls objects with it in
@@ -320,7 +447,112 @@ def fit_bounding_spheres(conv: dict) -> dict:
     return out
 
 
+def c314_span(obj_list, covered, models_all, turns, half_x, half_z, across, down, reach=552):
+    """C314: add cells to covered[k] so that Driver 1's 2 x 2 collision window of every car position touching one of
+    the object's boxes holds one of its cells (see C314_SPAN). Boxes in Driver 2 units x worldscale, the object's
+    Driver 2 yang (light models: obj yang + their quarter turn, as the unturned source model)."""
+    def boxes(mid):
+        m = models_all.get(mid)
+        if m is None:
+            return []
+        if m.instance_number not in (-1, 0xFFFF) and m.instance_number != mid:
+            m = models_all.get(m.instance_number) or m
+        if not m.collision_block or m.collision_block + 4 > len(m.data):
+            return []
+        n = struct.unpack_from("<i", m.data, m.collision_block)[0]
+        out = []
+        for j in range(max(0, min(n, 64))):
+            p = m.collision_block + 4 + 20 * j
+            if p + 20 > len(m.data):
+                break
+            out.append(struct.unpack_from("<10h", m.data, p))
+        return out
+    cache, objs, added = {}, 0, 0
+    for k, o in enumerate(obj_list):
+        if o.model not in cache:
+            cache[o.model] = boxes(o.model)
+        bxs = cache[o.model]
+        if not bxs:
+            continue
+        yang = (o.yang + turns.get(o.model, 0)) & 63
+        a0 = yang * 2 * math.pi / 64
+        c0, s0 = math.cos(a0), math.sin(a0)
+        have = set(covered[k])
+        unc = []
+        for typ, bx, _by, bz, _fl, byang, _e, xs, _ys, zs in bxs:
+            if typ not in (0, 1):
+                continue
+            bx, bz, xs, zs = ws.s(bx), ws.s(bz), ws.s(xs), ws.s(zs)
+            wx, wz = o.x + bx * c0 + bz * s0, o.z - bx * s0 + bz * c0
+            hx, hz = (xs / 2, zs / 2) if typ == 0 else (xs / 2, xs / 2)
+            th = ((yang + byang) & 63) * 64 if typ == 0 else yang * 64
+            ang = th * 2 * math.pi / 4096
+            cc, ss = math.cos(ang), math.sin(ang)
+            for r in (reach + 250, reach, reach - 250):
+                gx, gz = hx + r, hz + r
+                nx_, nz_ = max(2, int(2 * gx / 300) + 1), max(2, int(2 * gz / 300) + 1)
+                pts = [(-gx + 2 * gx * i / (nx_ - 1), sg * gz) for i in range(nx_) for sg in (-1, 1)] +                       [(sg * gx, -gz + 2 * gz * i / (nz_ - 1)) for i in range(nz_) for sg in (-1, 1)]
+                for lx, lz in pts:
+                    px, pz = wx + lx * cc + lz * ss, wz - lx * ss + lz * cc
+                    cx0, cz0 = int((px + half_x - 1500) // CELL), int((pz + half_z - 1500) // CELL)
+                    w = tuple((cx, cz) for cx in (cx0, cx0 + 1) for cz in (cz0, cz0 + 1)
+                              if 0 <= cx < across and 0 <= cz < down)
+                    if w and not (have.intersection(w)):
+                        unc.append(w)
+        if not unc:
+            continue
+        objs += 1
+        while unc:
+            c = collections.Counter(c for w in unc for c in w).most_common(1)[0][0]
+            have.add(c); covered[k].append(c); added += 1
+            unc = [w for w in unc if c not in w]
+    print("C314 span: %d collidable objects listed in %d more cells (2 x 2 collision window covers every box face)"
+          % (objs, added))
+
+
+def c258_box_spheres(conv: dict) -> dict:
+    """C258: bounding sphere >= the farthest collision-box corner (horizontal) + 36, so Driver 1's sphere test
+    (sphere + 580 + speed) always reaches every box before the car (half diagonal 552) can touch it. Instances use
+    their source's boxes (the area loader copies the collision pointer)."""
+    parsed = {i: Model.parse(i, d) for i, d in conv.items()}
+    corner = {}
+    for i, m in parsed.items():
+        if not m.collision_block or m.collision_block + 4 > len(m.data):
+            continue
+        n = struct.unpack_from("<i", m.data, m.collision_block)[0]
+        dc = 0.0
+        for j in range(max(0, min(n, 64))):
+            p = m.collision_block + 4 + 20 * j
+            if p + 20 > len(m.data):
+                break
+            typ, bx, _by, bz, _fl, byang, _e, xs, _ys, zs = struct.unpack_from("<10h", m.data, p)
+            if typ == 0:
+                a = (byang & 63) * 2 * math.pi / 64
+                hx, hz = xs / 2, zs / 2                # x / z extents (Driver 2 CellEmpty)
+                for sx in (-1, 1):
+                    for sz in (-1, 1):
+                        cx = bx + sx * hx * math.cos(a) + sz * hz * math.sin(a)
+                        cz = bz - sx * hx * math.sin(a) + sz * hz * math.cos(a)
+                        dc = max(dc, math.hypot(cx, cz))
+            elif typ == 1:
+                dc = max(dc, math.hypot(bx, bz) + xs / 2 * 1.4143)
+        corner[i] = dc
+    out, grown = {}, 0
+    for i, d in conv.items():
+        m = parsed[i]
+        src = m.instance_number if m.instance_number not in (-1, 0xFFFF) and m.instance_number != i else i
+        dc = corner.get(src)
+        bs = struct.unpack_from("<h", d, 8)[0]
+        need = min(0x7FFF, math.ceil(dc) + 36) if dc else 0
+        if need > bs:
+            d = d[:8] + struct.pack("<h", need) + d[10:]; grown += 1
+        out[i] = d
+    print("C258 box spheres: %d models grown to cover their collision boxes" % grown)
+    return out
+
+
 QUAY_RAIL_SRC = CITY.quay_rail_src   # balustrade + wall-face models; their rail-only copies follow SHOREWALL
+C545_SPLIT = {}                      # C545 (#186, CHI_C545_SPLIT): model -> its part-B index (c545_split.py), set by build_world
 
 
 def quay_rail_index(chi: Lev) -> int:
@@ -348,6 +580,61 @@ def rail_only(data: bytes, cut: int = 60) -> bytes:
     return bytes(b)
 
 
+# C464 (4) (Infrastructure #167, 17.11.; #164 audit): worldscale.clamp16 flattened every scaled vertex past int16. Las Vegas
+# model 874 (an unnamed tapered spire on the tower model 871 at D2 (-52000, 160430); 8 vertices, y -18636..-25292 above its
+# placement y +4274) -> its top 4 vertices -33385 -> -32768 (617 units off the tip). Default: one log line per such model and
+# a build failure past 4096 units (a future model would be visibly cut). CHI_C464_TALL=1 (default OFF, output changes):
+# rebase such a model on y (no instances; y is rotation-invariant for yang): its vertices / box centres + ybias, its
+# placements - ybias = the same world geometry, no clamp.
+# C519 (#178, /code-review 18.11.): the engine swaps a model for its L_LOD target at the SAME placement, so a rebased model
+# with a LOD partner (source or target) would float / sink by ybias at the switch. Such models are not rebased (they stay
+# flattened + logged; past 4096 units the build fails as before). Today's only rebased model (Las Vegas 874) has no LOD link.
+C464_REBASE = {}
+
+
+def c464_lod_linked(chi) -> set:
+    """Models that take part in an L_LOD swap (as the source or as a near / far target)."""
+    lod = chi.inmem.get(L_LOD).data
+    n = len(lod) // 4
+    t = struct.unpack_from("<%dH" % (2 * n), lod)
+    out = set()
+    for i in range(n):
+        for tgt in (t[i], t[n + i]):
+            if tgt != 0xFFFF and tgt != i:
+                out.update((i, tgt))
+    return out
+
+
+def c464_tall(models_raw: dict, lod_linked=frozenset()) -> dict:
+    over, out = {}, {}
+    inst_of = {struct.unpack_from("<h", m.data, 4)[0] for m in models_raw.values()}
+    for i, m in models_raw.items():
+        d = m.data
+        inst, = struct.unpack_from("<h", d, 4)
+        nv, = struct.unpack_from("<h", d, 0x0C)
+        vo = struct.unpack_from("<i", d, 0x10)[0]
+        if inst >= 0 or nv <= 0 or vo + 8 * nv > len(d):
+            continue
+        ys = [ws.s(struct.unpack_from("<3h", d, vo + 8 * k)[1]) for k in range(nv)]
+        xz = [abs(ws.s(v)) for k in range(nv) for v in struct.unpack_from("<3h", d, vo + 8 * k)[0::2]]
+        o = max(max(ys) - 32767, -32768 - min(ys), max(xz) - 32767, 0)
+        if not o:
+            continue
+        over[i] = o
+        if os.environ.get("CHI_C464_TALL") == "1" and max(xz) <= 32767 and i not in inst_of and i not in lod_linked:
+            b = -((min(ys) + max(ys)) // 2)
+            if max(ys) + b <= 32767 and min(ys) + b >= -32768:
+                out[i] = b
+    for i, o in sorted(over.items()):
+        print("C464 clamp16: model %d %s by %d units%s" % (i, "rebased (ybias %d)" % out[i] if i in out else "flattened", o,
+              "" if i in out else (" (LOD-linked: not rebased)" if i in lod_linked else " (CHI_C464_TALL=1 rebases it)")))
+    big = [i for i, o in over.items() if o > 4096 and i not in out]
+    if big:
+        raise RuntimeError("C464: models %s exceed int16 by > 4096 units after worldscale (visibly cut): CHI_C464_TALL=1 / "
+                           "scale review" % big)
+    return out
+
+
 def far_water_index(chi: Lev) -> int:
     """The far water model goes after Chicago's models and the base city's engine models."""
     return struct.unpack_from("<i", chi.inmem.get(1).data, 0)[0] + len(ENGINE_MODEL_NAMES)
@@ -364,7 +651,9 @@ def build_models(chi: Lev, base: Lev, res):
 
     # Driver 2 models -> Driver 1 polygon groups (d1models.py), converted as one
     # set so instances follow their source's polygon order.
-    chi_all = {i: ws.scale_model(remap_c(m)) for i, m in {**carea, **cmem}.items()}
+    C464_REBASE.clear()
+    C464_REBASE.update(c464_tall({**carea, **cmem}, c464_lod_linked(chi)))
+    chi_all = {i: ws.scale_model(remap_c(m), C464_REBASE.get(i, 0)) for i, m in {**carea, **cmem}.items()}
     for i, q in light_turns(chi, {**carea, **cmem}).items():
         if i in chi_all:
             chi_all[i] = turn_model(chi_all[i], q)
@@ -372,17 +661,65 @@ def build_models(chi: Lev, base: Lev, res):
     d1models.BELOW_Y.clear()
     if LOW_WALLS:
         d1models.BELOW_Y.update(LOW_WALL_IDS)
+    if d1models.C408_ZBIAS:
+        # C408 (#138): Driver 2's zBias floors (under ramps / promenades) -> Driver 1's unsorted ground list (d1models.c408_floor)
+        from models import Model as _M
+        _pm = {i: _M.parse(i, d) for i, d in chi_all.items()}
+        _fl = set()
+        for i, m in _pm.items():
+            src = _pm.get(m.instance_number) if m.instance_number >= 0 and m.instance_number != i else None
+            if d1models.c408_floor(m, src):
+                _fl.add(i)
+        _mix = sorted(i for i, m in _pm.items() if m.instance_number >= 0 and m.instance_number != i
+                      and (i in _fl) != (m.instance_number in _fl) and m.num_polys)
+        for i in sorted(_fl):
+            if i not in d1models.BELOW_Y:
+                d1models.BELOW_Y[i] = d1models.ALL_BELOW
+        print("C408: zBias floors unsorted: %d models %s; instance / source disagree: %s" % (len(_fl), sorted(_fl)[:40], _mix))
     conv, stats = convert_models(chi_all)
+    if C623_FLAT:                                   # C623 (#201): Driver 2's flat polygons are never drawn (draw.c skips types 8 / 9)
+        _n623 = [0, 0]
+        conv = {i: c623_flat(d, _n623) for i, d in conv.items()}
+        print("C623: Driver 2 flat polygons (types 8 / 9) collapsed: %d in %d models" % (_n623[0], _n623[1]))
+    if d1models.C43X_ON:                            # C429 / C432 (#143 helper, default OFF): near flags, d1models.c43x_apply
+        conv, _c43 = d1models.c43x_apply(conv)
+        print("C429/C432 near flags: %(models)d models, twins %(c432)d, street walls %(c429)d polygons" % _c43)
+    if C625_TRI:                                    # C625 (#201 r2): flagged FT3 -> FT4 with v3 = v2 (Driver 2 ConvertPolygonTypes)
+        _n625 = [0, 0]
+        conv = {i: c625_tri(d, _n625) for i, d in conv.items()}
+        print("C625: flagged textured triangles -> quads (v3 = v2): %d in %d models" % (_n625[0], _n625[1]))
     print("models: %(models)d converted (%(groups)d groups), %(tiles)d tiles kept, %(instances)d instances, "
           "%(deinstanced)d de-instanced" % stats)
     conv = fit_bounding_spheres(conv)
+    if C258_SPHERE:
+        conv = c258_box_spheres(conv)
     # flags2 0x4000 is Driver 2's GRASS but Driver 1's WATER (waves, sinking: 0x8001F074,
     # 0x8001F410); a start among Chicago's grass tiles sank the car and ended the game
+    c344_grass = {i for i, d in conv.items() if struct.unpack_from("<H", d, 2)[0] & 0x4000 or struct.unpack_from("<H", d, 0)[0] & 0x80}
     conv = {i: d[:2] + struct.pack("<H", struct.unpack_from("<H", d, 2)[0] & ~0x4000) + d[4:] for i, d in conv.items()}
+    if C344_GRASS:
+        # C344 / C346 (Infrastructure #111, 11.11.): Driver 2 sorts grass / water tile pieces at +229 instead of +133 (REDRIVER2
+        # tile.c 'grass should be under pavements and other things'); its grass flag (flags2 0x4000) is Driver 1's water and is
+        # cleared above, so exe c344 reads the class from flags2 0x0400 instead (Driver 2's BARRIER, never on a ground tile in the
+        # 4 maps; Driver 1 tests no model flags2 0x0400; 0x0002..0x0010 are already set on Driver 2 tiles). Set for Driver 2's grass (flags2 0x4000) and water (shape 0x80) models. Data only (PS1-native).
+        pre = sum(1 for d in conv.values() if struct.unpack_from("<H", d, 2)[0] & 0x0400)
+        conv = {i: (d[:2] + struct.pack("<H", struct.unpack_from("<H", d, 2)[0] | 0x0400) + d[4:]) if i in c344_grass else d
+                for i, d in conv.items()}
+        print("C344: grass / water class bit flags2 0x0400 on %d models (%d had it before)" % (len(c344_grass), pre))
     # shape flag 0x0004 is Driver 1's "light" mark (set at load for the named light models,
     # 0x80052B38; objects of such models fill the 11-entry glow list 0x800A663C); Driver 2
     # models carry it for other reasons (21 in Chicago), which crowded the real lights out
     conv = {i: struct.pack("<H", struct.unpack_from("<H", d, 0)[0] & ~0x0004) + d[2:] for i, d in conv.items()}
+    if C234_TILEFLAG:
+        # C234 (Infrastructure #59, 07.11.): shape flag 0x0002 is Driver 2's BSPDATA (its surface BSP), but Driver 1's
+        # near ground-tile routine 0x800287A4 (tiles within 2000 of the camera) sends a tile with flags & 0x42 to
+        # 0x80029448 instead of 0x80027A4C, which drew nothing for Driver 2's tiles: the ground / road around the car
+        # vanished (C1 'park' holes, user C234). No Driver 1 city tile has 0x02 (LA / Miami / SF / NY); 0x20 (single-
+        # quad tile) means the same in both games and stays.
+        def _c234_tile(d):
+            fl = struct.unpack_from("<H", d, 0)[0]
+            return struct.pack("<H", fl & ~0x0002) + d[2:] if fl & 0x2400 and not fl & 0x4000 else d
+        conv = {i: _c234_tile(d) for i, d in conv.items()}
     if "tile_novtx" in EXPERIMENT:               # D1 layout: single-polygon tiles point +0x10 at the polygons
         def novtx(d):
             fl, n = struct.unpack_from("<H", d, 0)[0], struct.unpack_from("<H", d, 0x0E)[0]
@@ -404,6 +741,8 @@ def build_models(chi: Lev, base: Lev, res):
         conv = {i: flip(d) for i, d in conv.items()}
     if "tile_nocull" in EXPERIMENT:              # tried for the park strip: no change
         conv = tiles_without_near_cull(conv)
+    if C241_NEAR4:
+        conv = c241_near4(conv)
     if "clear_sf6" in EXPERIMENT:
         conv = {i: struct.pack("<H", struct.unpack_from("<H", d, 0)[0] & ~6) + d[2:] for i, d in conv.items()}
     nocoll = None
@@ -448,8 +787,12 @@ def build_models(chi: Lev, base: Lev, res):
     # Driver 2's unplaced BASE1..4, so the base city's sky models replace them.
     for i in range(SKY_SLOTS):
         data[i] = remap_polys(ball[i].data, "B", res.remap, fallback)
-        if SKY_SUBDIV:
+        if c367_on():                                   # C367 (#118): Driver 2's band order + skyline B (CHI_C367_SKYB)
+            data[i] = sky_skyb(data[i], i)
+        elif SKY_SUBDIV:
             data[i] = sky_subdivide(data[i], i)
+        if C295_SKYREF:
+            data[i] = sky_reflect(data[i], i)
         names[i] = bnames[i]
     new_index = {}
     for n in ENGINE_MODEL_NAMES:
@@ -487,6 +830,40 @@ def build_models(chi: Lev, base: Lev, res):
         for m in QUAY_DROP:                         # C70 r3: invisible copies that keep the collision boxes
             names.append("QGHOST%d" % m)
             data[len(names) - 1] = rail_only(data[m], cut=-100000)
+    for _i, _ni in sorted(C545_SPLIT.items(), key=lambda kv: kv[1]):   # C545 (#186): > 132-vertex models in two parts
+        import c545_split
+        assert len(names) == _ni, (len(names), _ni)
+        _src = area_data if _i in area_data else data
+        _parts = c545_split.split(_src[_i])
+        if _parts is None:
+            raise RuntimeError("C545: model %d cannot be split as planned" % _i)
+        _src[_i] = _parts[0]
+        names.append("S545_%d" % _i)
+        data[_ni] = _parts[1]
+        print("C545: model %d split -> part B = in-memory model %d" % (_i, _ni))
+    for _ni in C557_WALL_IDX:                         # C557 r3 (#188): the invisible wall slab
+        assert len(names) == _ni, (len(names), _ni)
+        names.append("C557WALL")
+        data[_ni] = c557_wall_model(res, fallback)
+    if C604_MAP:                                    # C604 (#201): C604NULL + the lair copies (in-memory, same bytes)
+        _src = lambda i: area_data[i] if i in area_data else data[i]
+        assert len(names) == C604_NULL[0], (len(names), C604_NULL)
+        _first = C604_NULL[0] + 1
+        _cnt = [sum(1 for (l, _m) in C604_MAP if l == L) for L in range(9, 16)]
+        names.append("C604NULL")
+        import c545_split as _c5
+        from models import Model as _M
+        def _plain(i):                              # a source whose polygons c545_split can collapse (types 8..11)
+            ps = _c5._polys(_M.parse(-1, _src(i)))
+            return bool(ps) and all(t in _c5.VIDX for _q, t in ps) and _M.parse(-1, _src(i)).num_vertices >= 3
+        _ns = next((m for (_l, m) in sorted(C604_MAP) if _plain(m)), None)
+        if _ns is None:
+            raise RuntimeError("C604: no lair model with plain polygon types for C604NULL")
+        data[C604_NULL[0]] = c604_null(_src(_ns), _first, _cnt)
+        for (l, m), ni in sorted(C604_MAP.items(), key=lambda kv: kv[1]):
+            assert len(names) == ni, (len(names), ni)
+            names.append("C604L%d_%d" % (l, m))
+            data[ni] = _src(m)
     count = len(names)
 
     lump = bytearray(struct.pack("<i", count))
@@ -536,6 +913,14 @@ def stream_keep(chi: Lev, cmem: dict, models_all: dict, world, lodt, nlod) -> se
     return keep
 
 
+def _c234_overlap(x, z, r, cx, cz, half_x, half_z) -> bool:
+    """C234: does the circle (x, z, r) reach into cell (cx, cz)?"""
+    x0, z0 = cx * CELL - half_x, cz * CELL - half_z
+    dx = max(x0 - x, 0, x - (x0 + CELL - 1))
+    dz = max(z0 - z, 0, z - (z0 + CELL - 1))
+    return dx * dx + dz * dz <= r * r
+
+
 def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
     hdr2, sp2, objects, refs = d2_extract_cached()
     # At least the replaced city's grid: game code (start positions, events) still
@@ -556,28 +941,44 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
     kinds = sea_kinds(across, down) if "no_water" not in EXPERIMENT and "keep_rivertiles" not in EXPERIMENT else {}
     dropped = 0
     turns = light_turns(chi, models_all)
+    _c604_lv = __import__("d2cells").sublist_levels(D2_LEV) if C604_LEV and CITY.name == "HAVANA" else {}   # C604 (#201)
     for o in objects.values():
         x, z = ws.to_d1(o.x, o.z)
         m = models_all.get(o.model)
         if kinds and m is not None and m.shape_flags & 0x0400 and abs(ws.s(o.y)) < 200 and                 kinds.get(((x + half_x + ROAD_UNIT // 2) // ROAD_UNIT, (half_z - z + ROAD_UNIT // 2) // ROAD_UNIT)) == "water":
             # Polish R35 (bridge hole at quay_wall): keep tiles that stand on a real D2 surface (a quay path whose
             # road cell the overhead map paints as river); only tiles over D2's sea are river tiles
-            if not (KEEP_SHORE_TILES and any(t not in (6, 9) for h, t in _d2surf().levels(o.x, o.z))):
+            if C254_RIOSEA and CITY.name == "RIO":
+                pass                     # C254: Driver 2's own Rio sea tiles stay (drawn over our water at y 0)
+            elif C499_CITY and CITY.name == "VEGAS" and m.shape_flags & 0x80:
+                pass                     # C499_CITY (#170): Driver 2's own Las Vegas sea tiles (539, SEA) stay
+            elif not (KEEP_SHORE_TILES and any(t not in (6, 9) for h, t in _d2surf().levels(o.x, o.z))):
                 dropped += 1
                 continue
         yang = (o.yang - turns[o.model]) & 63 if o.model in turns else o.yang
-        obj_list.append(CellObject(x, ws.s(o.y), z, yang, o.model))
+        _co = CellObject(x, ws.s(o.y), z, yang, o.model)
+        if _c604_lv:
+            _l = _c604_lv.get((o.x, o.y, o.z, o.model))
+            if _l is not None and 9 <= _l <= 15:
+                _co.c604 = _l
+        obj_list.append(_co)
     if turns:
         print("light models turned a quarter (glow facing):", sorted(turns))
     if dropped:
         print("Driver 2 river tiles dropped:", dropped)
     if "no_water" not in EXPERIMENT and "water_noobj" not in EXPERIMENT:
         wc = water_cells(across, down)
+        _C410.update(wmodel=WATER_MODEL, fmodel=far_water_index(chi), hx=half_x, hz=half_z)
         n = CELL // (1500 * WATER_SCALE)         # LA's tile is 1500 wide; far tiles (shape 0x20, 0x800274B8)
         step = CELL // n                         # use a fixed 1500 corner table, so the tile is never stretched
         wh = water_heights(across, down)
         rows = down // REGION_CELLS * 60
-        for cx, cz in wc:
+        if C476_RIOWATER:                        # C476 (#170): no tile of ours where Driver 2's own sea tiles cover the cell
+            _ds = d2_sea_tile_cells(across, down)
+            _n0 = len(wc)
+            wc = [c for c in wc if not all((2 * c[0] + i, rows - 1 - (2 * c[1] + j)) in _ds for i in (0, 1) for j in (0, 1))]
+            print("C476: %d of %d water tiles dropped under Driver 2's sea tiles (%d road cells)" % (_n0 - len(wc), _n0, len(_ds)))
+        for cx, cz in ([] if C499_NOWATER else wc):        # (C499_CITY Havana: no tiles drawn)
             for i in range(n):
                 for j in range(n):
                     x, z = cx * CELL + step * i + step // 2 - half_x, cz * CELL + step * j + step // 2 - half_z
@@ -587,16 +988,42 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
                         wy = BASIN_Y if (cx, cz) in BASIN_CELLS else (max(near) if near else WATER_Y)
                         obj_list.append(CellObject(x, wy, z, 0, WATER_MODEL))
         print("water tiles:", len(wc))
+        _VIS["cells"] = {(2 * cx + i, rows - 1 - (2 * cz + j)) for cx, cz in wc for i in (0, 1) for j in (0, 1)}   # C514
         if FAR_WATER:
             fw = far_water_blocks(across, down)
             lift = int(os.environ.get("CHI_FAR_LIFT", "0"))     # test: raise the planes into view
             fw = [(x, y, z) for x, y, z in fw if inside_world(x - FAR_SIZE // 2, z - FAR_SIZE // 2, across, down)
                   and inside_world(x + FAR_SIZE // 2 - 1, z + FAR_SIZE // 2 - 1, across, down)]
-            for x, y, z in fw:
+            _b = FAR_SIZE // ROAD_UNIT                          # C514: the road cells each far plane covers
+            if C476_RIOWATER:                                   # C476: none where Driver 2's sea tiles cover the block
+                _ds, _n0 = d2_sea_tile_cells(across, down), len(fw)
+                _blk = lambda x, z: [((x - FAR_SIZE // 2 + half_x + ROAD_UNIT // 2) // ROAD_UNIT + i,
+                                      (half_z - (z + FAR_SIZE // 2) + ROAD_UNIT // 2) // ROAD_UNIT + j) for i in range(_b) for j in range(_b)]
+                fw = [(x, y, z) for x, y, z in fw if not all(k in _ds for k in _blk(x, z))]
+                print("C476: %d of %d far planes dropped under Driver 2's sea tiles" % (_n0 - len(fw), _n0))
+                _VIS["cells"] |= _ds                            # (Driver 2's own tiles draw water there)
+            _cov = fw
+            if C514_DRYVOID and not pvs.XDRAW:          # C514: one road map for both draw distances = the Extra draw
+                pvs.XDRAW = True                        # level's (wider) far-plane coverage (gameplay never depends on it)
+                try:
+                    _cov = [(x, y, z) for x, y, z in far_water_blocks(across, down)
+                            if inside_world(x - FAR_SIZE // 2, z - FAR_SIZE // 2, across, down)
+                            and inside_world(x + FAR_SIZE // 2 - 1, z + FAR_SIZE // 2 - 1, across, down)]
+                finally:
+                    pvs.XDRAW = False
+            for x, y, z in _cov:
+                c0 = (x - FAR_SIZE // 2 + half_x + ROAD_UNIT // 2) // ROAD_UNIT
+                r0 = (half_z - (z + FAR_SIZE // 2) + ROAD_UNIT // 2) // ROAD_UNIT
+                _VIS["cells"].update((c0 + i, r0 + j) for i in range(_b) for j in range(_b))
+            for x, y, z in ([] if C499_NOWATER else fw):
                 obj_list.append(CellObject(x, y - lift, z, 0, far_water_index(chi)))
+            if C499_NOWATER:
+                print("C499_CITY: %s: no water tiles (%d) / far planes (%d) of ours drawn (Driver 2 draws none there)" % (CITY.name, len(wc), len(fw)))
             print("far water planes:", len(fw))
         if SHORE_WALLS:
             sw = [w for w in shore_walls(across, down) if inside_world(w[0], w[2], across, down)]
+            if C506_WALLS and CITY.name == "HAVANA":
+                sw = c506_walls(sw)
             for x, y, z, yang in sw:
                 obj_list.append(CellObject(x, y, z, yang, far_water_index(chi) + FAR_WATER))
             print("shore walls:", len(sw))
@@ -623,7 +1050,9 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
             if inbox(o.x, o.z):
                 if o.model == filler:
                     continue
-                if o.model in (QUAY_GHOST or QUAY_DROP) and o.y > 600:   # keep the collision, hide the visuals (R31)
+                if o.model in (QUAY_GHOST or QUAY_DROP) and o.y > 600 and not (C253_PIERS and CITY.name == "CHICAGO" and
+                                                                           o.model == 1000 and c253_pier(o.x, o.z) or
+                                                                           CHI005_PIERS and o.model == 1000 and chi005_pier(o.x, o.z)):
                     o = CellObject(o.x, o.y, o.z, o.yang, ghosts[o.model]); kept.append(o); continue
                 if o.model in rails and QUAY_GHOST is None:
                     o = CellObject(o.x, o.y, o.z, o.yang, rails[o.model])
@@ -657,12 +1086,55 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
                         continue                    # real street / land cell: no water over it
                     obj_list.append(CellObject(x, local_wy(x, z), z, 0, WATER_MODEL)); added += 1
         print("quay fill: %d sites, %d objects changed / dropped, %d water tiles added (y %d)" % (len(sites), sum(1 for o in obj_list if o.model >= quay_rail_index(chi)), added, wy))
+    C545_SPLIT.clear()
+    import c545_split
+    if c545_split.ON:                               # C545 (#186): twin cell objects for the second part of > 132-vertex models
+        _base = quay_rail_index(chi) + ((len(QUAY_RAIL_SRC) + len(QUAY_DROP)) if QUAY_FILL else 0)
+        _ids = c545_split.plan(models_all, {o.model for o in obj_list}, model_names(chi))
+        C545_SPLIT.update({i: _base + k for k, i in enumerate(_ids)})
+        _tw = [CellObject(o.x, o.y, o.z, o.yang, C545_SPLIT[o.model]) for o in obj_list if o.model in C545_SPLIT]
+        obj_list += _tw
+        print("C545: split models %s, %d twin objects" % (C545_SPLIT, len(_tw)))
+    _c545_src = {v: k for k, v in C545_SPLIT.items()}
+    C557_WALL_IDX.clear()
+    if C557_WALL and C557_Y and CITY.name == "RIO":   # C557 r3 (#188): invisible collision slabs at the hole's high edges
+        import json as _json
+        _w = _json.load(open(C557_WALL))
+        _idx = quay_rail_index(chi) + ((len(QUAY_RAIL_SRC) + len(QUAY_DROP)) if QUAY_FILL else 0) + len(C545_SPLIT)
+        C557_WALL_IDX.append(_idx)
+        for e in _w["edges"]:
+            obj_list.append(CellObject(e["x"] + 450 * e["dx"], -e["y"], e["z"] + 450 * e["dz"], 16 if e["dx"] else 0, _idx))
+        print("C557 walls: %d invisible collision slabs (model %d, %s, step > %d)" % (len(_w["edges"]), _idx, os.path.basename(C557_WALL), _w["step"]))
+    C604_MAP.clear(); del C604_NULL[:]
+    if _c604_lv:                                    # C604 (#201): per-(level, model) copies of the secret base's models
+        _b = quay_rail_index(chi) + ((len(QUAY_RAIL_SRC) + len(QUAY_DROP)) if QUAY_FILL else 0) + len(C545_SPLIT) + len(C557_WALL_IDX)
+        _pairs = sorted({(o.c604, o.model) for o in obj_list if getattr(o, "c604", None) is not None})
+        C604_NULL.append(_b)
+        C604_MAP.update({p: _b + 1 + k for k, p in enumerate(_pairs)})
+        print("C604 lair: %d objects of levels 9..15, %d model copies %d..%d, C604NULL %d" % (
+            sum(1 for o in obj_list if getattr(o, "c604", None) is not None), len(_pairs), _b + 1, _b + len(_pairs), _b))
     # Driver 1 lists ~89% of objects only in their centre cell (measured on LA);
     # only objects larger than a cell are also listed in the cells they cover.
     covered = []
     for o in obj_list:
-        m = models_all.get(o.model)
+        m = models_all.get(_c545_src.get(o.model, o.model))
         r = ws.s(abs(m.bounding_sphere)) if m else 0
+        if C259_SPAN and o.model == WATER_MODEL:
+            covered.append([cell_of(o.x, o.z)])
+            continue
+        if C234_SPAN in ("1", "2") and r > 0:
+            x0, z0 = cell_of(o.x - r, o.z - r)
+            x1, z1 = cell_of(o.x + r, o.z + r)
+            cells = [(cx, cz) for cx in range(max(0, x0), min(across - 1, x1) + 1)
+                     for cz in range(max(0, z0), min(down - 1, z1) + 1)
+                     if _c234_overlap(o.x, o.z, r, cx, cz, half_x, half_z)]
+            home = cell_of(o.x, o.z)
+            if home not in cells:
+                cells.append(home)
+            if C234_SPAN == "1" and len({(c[0] // REGION_CELLS, c[1] // REGION_CELLS) for c in cells}) > 1                     and r <= (BIG_TILE if m and m.shape_flags & 0x2400 else BIG_OBJECT):
+                cells = [home]
+            covered.append(cells)
+            continue
         if r <= (BIG_TILE if m and m.shape_flags & 0x2400 else BIG_OBJECT):
             covered.append([cell_of(o.x, o.z)])
             continue
@@ -673,6 +1145,10 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
         if not cells:
             cells = [cell_of(o.x, o.z)]
         covered.append(cells)
+    covered_cost = covered                   # C314: the draw-range cost keeps the cells an object had before (no range change)
+    if C314_SPAN:
+        covered_cost = [list(c) for c in covered]
+        c314_span(obj_list, covered, models_all, turns, half_x, half_z, across, down)
 
     region_of = lambda c: (c[0] // REGION_CELLS, c[1] // REGION_CELLS)
     straddlers, local = [], collections.defaultdict(list)
@@ -697,11 +1173,32 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
     import numpy as np
     from texrepack import model_texrefs
     cost = collections.Counter()
-    for c, objs in cell_lists.items():
+    _c410n = {}
+    cost_lists = cell_lists
+    if covered_cost is not covered:              # C314: the extra collision listings do not change any cell's cost
+        cost_lists = collections.defaultdict(list)
+        for k, cells in enumerate(covered_cost):
+            for c in cells:
+                cost_lists[c].append(k)
+    for c, objs in cost_lists.items():
         for k in objs:
-            m = models_all.get(obj_list[k].model)
-            cost[c] += m.num_polys if m else 0
+            m = models_all.get(_c545_src.get(obj_list[k].model, obj_list[k].model))
+            # C257 (#66): an object listed in n cells (big models, Rio's water tiles in 49) counted its polygons n times,
+            # so cells near them got the minimum radius (Rio 36 % of road cells at 5, short / patchy draw range);
+            # CHI_C257_COST=1 spreads them (each object counts once per window it fills)
+            if c410_free(obj_list[k]):
+                _c410n[k] = 1
+                continue
+            cost[c] += ((m.num_polys if m else 0) / len(covered_cost[k])) if C257_COST else (m.num_polys if m else 0)
+    if C257_COST:
+        cost = collections.Counter({c: int(round(v)) for c, v in cost.items()})
+    if C410_VOIDWATER:
+        print("C410 view-radius budget: %d added water objects %s" % (len(_c410n), "not counted (CHI_C410_PVSFREE)" if C410_PVSFREE else "counted"))
     radii = pvs.radius_grid(cost, across, down)
+    if C257_MIN:                                     # C257: floor (Driver 2's PSX reach ~ 6.7 Driver 1 cells)
+        radii[:] = np.maximum(radii, min(C257_MIN, pvs.MAX_RADIUS))
+    _rh = collections.Counter(int(v) for v in radii.flatten())
+    print("C257 view radius per cell (all cells): %s" % " ".join("%d:%d" % kv for kv in sorted(_rh.items())))
     if "pvs_full" in EXPERIMENT:
         radii[:] = pvs.MAX_RADIUS
     cell_model_ids = {c: {obj_list[k].model for k in objs} for c, objs in cell_lists.items()}
@@ -1046,8 +1543,97 @@ def pack_cell_pointers(ptrs: list[int]) -> bytes:
     return struct.pack("<ii", 4 + len(body), 2) + body
 
 
+# C623 (Infrastructure #201, 22.11.; #198 sheet198 row 7 (Las Vegas M28 start) + user probe-56 snapshot 46 (Las Vegas cutscene):
+# large pure-magenta faces under building overhangs, also in the software renderer): Driver 2's building models carry flat-colour
+# polygons (types 8 / 9, colour 0xFF00FF magenta or white - Las Vegas 72 models, 'markers' in the data) that Driver 2 never draws:
+# REDRIVER2 draw.c PlotBuildingModel / PlotBuildingModelSubdivNxN draw only types 11 / 21 / 23 (triangles 10 / 20 / 22 converted
+# to them) and skip everything else. Driver 1 draws flat polygons, so they showed. CHI_C623_FLAT=1 (converter, default OFF):
+# every type-8 / 9 polygon of a converted model gets all its corners on its first vertex (zero area, nothing drawn; polygon
+# count, group tables and collision unchanged). Level data only (PS1-native).
+C623_FLAT = os.environ.get("CHI_C623_FLAT", "0") == "1"
+
+
+# C625 (Infrastructure #201 round 2, 22.11.; #200's C618 r2 'stretched triangle under the Chicago Lake St El', shows in normal
+# driving): a near-flagged (0x60) textured triangle (type 10) never takes C67's LQ near path / C70's piece drop (they exist for
+# quads only), so a triangle with a corner behind the camera is drawn stretched (Chicago model 1072 poly 6). Driver 2's own
+# ConvertPolygonTypes (REDRIVER2 draw.c) turns every triangle into a quad with v3 = v2 before plotting. CHI_C625_TRI=1 (default
+# OFF): type 10 | 0x60 -> type 11 | 0x60, v3 = v2, uv3 = uv2 (same 16-byte record). Level data only.
+C625_TRI = os.environ.get("CHI_C625_TRI", "0") == "1"
+
+
+def c625_tri(d: bytes, n: list) -> bytes:
+    from models import Model, POLY_SIZES
+    try:
+        m = Model.parse(-1, d)
+    except Exception:
+        return d
+    if m.num_polys <= 0 or m.poly_block <= 0:
+        return d
+    out, q, hit = bytearray(d), m.poly_block, 0
+    for _ in range(m.num_polys):
+        if q >= len(out):
+            break
+        t = out[q] & 31
+        size = POLY_SIZES.get(t)
+        if not size:
+            break
+        if t == 10 and (out[q] & 0x60) == 0x60 and size == 16 and POLY_SIZES.get(11) == 16:
+            out[q] = (out[q] & 0xE0) | 11
+            out[q + 7] = out[q + 6]
+            out[q + 14:q + 16] = out[q + 12:q + 14]
+            hit += 1
+        q += size
+    if hit:
+        n[0] += hit; n[1] += 1
+    return bytes(out)
+
+
+def c623_flat(d: bytes, n: list) -> bytes:
+    from models import Model, POLY_SIZES
+    try:
+        m = Model.parse(-1, d)
+    except Exception:
+        return d
+    if m.num_polys <= 0 or m.poly_block <= 0:
+        return d
+    out, q, hit = bytearray(d), m.poly_block, 0
+    for _ in range(m.num_polys):
+        if q >= len(out):
+            break
+        t = out[q] & 31
+        size = POLY_SIZES.get(t)
+        if not size:
+            break
+        if t in (8, 9):
+            o, k = (1, 3) if t == 8 else (4, 4)
+            out[q + o: q + o + k] = bytes([out[q + o]] * k)
+            hit += 1
+        q += size
+    if hit:
+        n[0] += hit; n[1] += 1
+    return bytes(out)
+
+
 def cell_object(o) -> bytes:
-    return struct.pack("<3iBBH", o.x, o.y, o.z, 0, o.yang, o.model)
+    m = C604_MAP.get((getattr(o, "c604", None), o.model), o.model) if C604_MAP else o.model   # C604 (#201): lair copies
+    return struct.pack("<3iBBH", o.x, o.y, o.z, 0, o.yang, m)
+
+
+def c604_null(src: bytes, first: int, counts: list) -> bytes:
+    """C604NULL: `src` (plain polygon types 8..11) with every polygon's corners on vertex 0 (zero area: nothing drawn), no
+    collision; its first 24 vertex bytes hold the table 'C604', the first copy index, the copy counts of levels 9..15 (u16)."""
+    import c545_split
+    from models import Model
+    m = Model.parse(-1, src)
+    d = bytearray(src)
+    for q, t in c545_split._polys(m):
+        o, n = c545_split.VIDX[t]
+        d[q + o: q + o + n] = bytes(n)
+    struct.pack_into("<i", d, 0x20, 0)
+    tab = b"C604" + struct.pack("<8H", first, *counts)
+    assert m.num_vertices * 8 >= len(tab) + 4, m.num_vertices
+    d[m.vertices: m.vertices + len(tab)] = tab
+    return bytes(d)
 
 
 # Traffic light glows (Infrastructure 2026-10-13): Driver 1 draws them on models found by NAME
@@ -1192,6 +1778,253 @@ def sky_subdivide(data: bytes, quadrant: int) -> bytes:
                 q[4], q[5], q[6], q[7] = grid[(i, j + 1)], grid[(i + 1, j + 1)], grid[(i + 1, j)], grid[(i, j)]
                 q[8:16] = bytes((us[i], vs[j], us[i + 1], vs[j], us[i], vs[j + 1], us[i + 1], vs[j + 1]))
                 out.append(bytes(q))
+    if len(V) > 120:
+        return data
+    hdr = bytearray(data[:vo])
+    vbytes = b"".join(struct.pack("<4h", *v) for v in V)
+    npo = vo + len(vbytes)
+    struct.pack_into("<hH", hdr, 12, len(V), len(out))
+    struct.pack_into("<iiii", hdr, 16, vo, npo, npo, npo)
+    return bytes(hdr) + vbytes + b"".join(out)
+
+
+# C295 / C290 (Infrastructure #85 09.11.): Driver 2's sky dome has a REFLECTION band: PlotHorizonMDL (REDRIVER2 sky.c) draws
+# each quadrant's last polygons below the horizon at half brightness, down to about -35 degrees, and Driver 2 never clears the
+# frame, so wherever the map has no surface (no-surface holes, the void past the map edge, gaps seen from raised roads) the
+# player sees sky / haze, never a void. Driver 1's dome ends 6 degrees below the horizon and our frame clear (C134) paints the
+# rest dark blue = the 'holes' of RIO-2 / RIO-3 / CHI-001 / VEG-01 and the strips past the Las Vegas parapets (C290).
+# CHI_C295_SKYREF (default ON since #85's tests; =0 off): every bottom-band polygon of the four dome models gets a mirrored copy below
+# it, down to SKYREF_DEG (35) under the horizon, with its texture flipped (byte 1 = 0x80 | piece: own UVs + the piece's CLUT,
+# the C76 dome path). Full brightness (Driver 1's dome draw has one colour); level data only, PS1-native.
+C295_SKYREF = os.environ.get("CHI_C295_SKYREF", "1") == "1"   # default ON since #85 (Vegas raised 32/32, RIO-2 12945 -> 0 px); =0 off
+SKYREF_DEG = float(os.environ.get("CHI_C295_SKYREF_DEG", "35"))
+# C559 (Infrastructure #188 20.11., user probe 55: 'D2 maps: below the horizon the sky is now grey (C516) -> remove it
+# entirely instead'): CHI_C559=1 (default OFF; replaces C516): no SKYREF quads at all - the dome ends where Driver 1's own
+# domes end (6.4 degrees under the horizon, its own reflection rows kept), nothing of the sky is drawn further down.
+# #188 test: =1 leaves the frame uncleared under the dome (Driver 1 / 2 never clear it) = the previous frames smear there
+# (hall-of-mirrors trails over the Rio canyon) -> not clean. CHI_C559=2 (the pick): the SKYREF quads stay (no hole, no trails)
+# but show what a mirror shows under a reflected skyline: the reflected SKY - the clouds row of the same column, flipped
+# (its horizon edge at the top), at the reflection's half brightness (C380 rule), like Driver 2's reflection band below its
+# mirrored skyline (REDRIVER2 sky.c PlotHorizonMDL; canyon / void shots: mirrored mountains over mirrored sky = a calm lake).
+# No grey flat colour, no second upright skyline; the skyline mirror itself keeps Driver 1's range (C516). Level data only.
+C559_MODE = os.environ.get("CHI_C559", "0")
+C559_NOSKYREF = C559_MODE == "1"
+C559_SKYMIRROR = C559_MODE == "2"
+if C559_NOSKYREF:
+    C295_SKYREF = False
+# C516 (Infrastructure #173 18.11., user probe 54: "D2 maps: the sky's lower half is mirrored further down than in D1 -> same
+# mirror range as D1"): Driver 1's own domes end 4.9-6.4 degrees under the horizon (LA / SF / NY 6.4, Miami 4.9; the picture's
+# lower part is the only 'mirror' Driver 1 has), our D2 dome is LA's (6.4) with Driver 2's reflection band in it, and C295's
+# SKYREF quads repeat that band mirrored once more down to 35 degrees (a second, upright skyline under the reflection). CHI_C516=1:
+# the SKYREF quads keep their geometry (they still close C290's voids under raised roads) but show only the dome's last texel
+# row stretched down (v 41 -> 40 per column: no mirrored picture below Driver 1's 6.4 degrees; the 1-texel upward run keeps
+# C380's half-brightness rule for the reflection quads). Default OFF; level data only, PS1-native; Driver 1 cities untouched.
+C516_SKYSTRETCH = os.environ.get("CHI_C516", "0") == "1"
+# C516 v2 (#173, Strategy 18.11.: Driver 1 shows ONE flat colour under its dome, the stretched row read as vertical streaks over
+# Rio's sea): CHI_C516=2 = every SKYREF quad samples a single texel (no streaks, no mirror): target = the mean colour of the dome's
+# last texel row over all pieces the SKYREF quads use (the packaged sky of this level's time of day, polish_sky.sky_bmps, after
+# the 16-colour quantisation), and per piece the texel of that row closest to it (one near-uniform colour all around). C367
+# domes: the last row is the reflection's v 21 (sky_skyb draws it 41 -> 21) and the quad runs 22 -> 21 (one texel up) so C380's
+# half-brightness rule treats it like the reflection above it; other domes (Chicago): v 41, flat. Level only.
+C516_FLAT = os.environ.get("CHI_C516", "0") == "2"
+_C516_SEL = None
+
+
+def c516_flat_sel(pieces_used, c367: bool):
+    """{piece: (u, v_top, v_bottom)} absolute in the 256 x 126 sky page (C516 v2)."""
+    global _C516_SEL
+    if _C516_SEL is not None:
+        return _C516_SEL
+    import io
+    from PIL import Image
+    import polish_sky as _ps
+    name = "night" if os.environ.get("CHI_D2_LEV") == "night" else "day"
+    ims = [Image.open(io.BytesIO(b)).convert("RGB") for b in _ps.sky_bmps(name)]
+    vr = 21 if c367 else 41
+    rows = {pc: [ims[pc].getpixel((u, vr)) for u in range(64)] for pc in pieces_used}
+    allc = [c for r in rows.values() for c in r]
+    tgt = tuple(sum(c[k] for c in allc) / len(allc) for k in range(3))
+    def dist(c):
+        return sum((c[k] - tgt[k]) ** 2 for k in range(3))
+    sel = {}
+    for pc, r in rows.items():
+        if c367:
+            nxt = [ims[pc].getpixel((u, vr + 1)) for u in range(64)]
+            u = min(range(64), key=lambda u: dist(r[u]) + dist(nxt[u]))
+            sel[pc] = (64 * (pc % 4) + u, 42 * (pc // 4) + vr + 1, 42 * (pc // 4) + vr)
+        else:
+            u = min(range(64), key=lambda u: dist(r[u]))
+            sel[pc] = (64 * (pc % 4) + u, 42 * (pc // 4) + vr, 42 * (pc // 4) + vr)
+    print("C516 flat sky: target %s, texels %s" % (tuple(int(v) for v in tgt), sorted(sel.items())))
+    _C516_SEL = sel
+    return sel
+
+
+def sky_reflect(data: bytes, quadrant: int) -> bytes:
+    import math as _m
+    nv, npl = struct.unpack_from("<hH", data, 12)
+    vo, po = struct.unpack_from("<ii", data, 16)
+    V = [list(struct.unpack_from("<4h", data, vo + 8 * i)) for i in range(nv)]
+    polys = [bytes(data[po + 20 * k: po + 20 * k + 20]) for k in range(npl)]
+    if not polys or any(p[0] & 31 != 5 for p in polys):
+        return data
+    yb = max(v[1] for v in V)                                 # the lowest dome row (y down = below the horizon)
+    if yb <= 0:
+        return data
+    under = {}
+
+    def below(i):
+        if i not in under:
+            x, y, z, w = V[i]
+            r = _m.hypot(x, z)
+            V.append([x, max(y + 1, int(round(r * _m.tan(_m.radians(SKYREF_DEG))))), z, 0])
+            under[i] = len(V) - 1
+        return under[i]
+
+    out = list(polys)
+    for k, p in enumerate(polys):
+        vi = list(p[4:8])
+        low = [j for j in range(4) if V[vi[j]][1] == yb]
+        if low != [0, 1]:                                    # Driver 1's layout: v[4] BL, v[5] BR, v[6] TR, v[7] TL
+            continue
+        # the new quad hangs under the old bottom edge (mirror): its top edge = the old bottom vertices, its bottom edge =
+        # their copies at SKYREF_DEG, uv mirrored about the edge
+        top_l, top_r = 0, 1
+        q = bytearray(p)
+        if not p[1] & 0x80 and (npl != 12 or 12 * quadrant + k >= len(SKY_PIECE_MAP)):
+            continue
+        q[1] = 0x80 | (p[1] & 0x7F if p[1] & 0x80 else SKY_PIECE_MAP[12 * quadrant + k])
+        a, b = vi[top_l], vi[top_r]                         # old BL / BR
+        pc = q[1] & 0x7F
+        u0, v0 = 64 * (pc % 4), 42 * (pc // 4)              # the piece's rect (UV records 0x800BDE40: (L,T) (R,T) (L,B) (R,B))
+        q[4], q[5], q[6], q[7] = below(a), below(b), b, a
+        q[8:16] = bytes((u0, v0 + 41, u0 + 63, v0 + 41, u0, v0, u0 + 63, v0))   # vertically mirrored
+        if C477_SKYORDER and p[1] & 0x80:                # C477 (#173): a C367 piece runs u with the bearing (sky_skyb)
+            q[8:16] = bytes((u0 + 63, v0 + 41, u0, v0 + 41, u0 + 63, v0, u0, v0))
+        if C559_SKYMIRROR:                                  # C559 (#188): the reflected sky (clouds row, flipped)
+            cpc = pc % 4
+            cu0 = 64 * cpc
+            q[1] = 0x80 | cpc
+            q[8:16] = bytes((cu0, 41, cu0 + 63, 41, cu0, 0, cu0 + 63, 0))
+            if C477_SKYORDER and p[1] & 0x80:
+                q[8:16] = bytes((cu0 + 63, 41, cu0, 41, cu0 + 63, 0, cu0, 0))
+            out.append(bytes(q))
+            continue
+        if C516_FLAT:                                       # C516 v2 (#173): one texel per piece = one flat colour
+            sel = c516_flat_sel(range(4, 12) if c367_on() else range(8, 12), c367_on())
+            if pc in sel:
+                su, vt, vb = sel[pc]
+                q[8:16] = bytes((su, vt, su, vt, su, vb, su, vb))
+        if C516_SKYSTRETCH:                                 # C516 (#173): no second mirror image, the last row stretched
+            q[8:16] = bytes((u0, v0 + 41, u0 + 63, v0 + 41, u0, v0 + 40, u0 + 63, v0 + 40))
+            if C477_SKYORDER and p[1] & 0x80:
+                q[8:16] = bytes((u0 + 63, v0 + 41, u0, v0 + 41, u0 + 63, v0 + 40, u0, v0 + 40))
+        out.append(bytes(q))
+    if len(out) == npl or len(V) > 120:
+        return data
+    hdr = bytearray(data[:vo])
+    vbytes = b"".join(struct.pack("<4h", *v) for v in V)
+    npo = vo + len(vbytes)
+    struct.pack_into("<hH", hdr, 12, len(V), len(out))
+    struct.pack_into("<iiii", hdr, 16, vo, npo, npo, npo)
+    return bytes(hdr) + vbytes + b"".join(out)
+
+
+# C367 (Infrastructure #118, 11.11.): Driver 2's second skyline band (REDRIVER2 sky.c HorizonLookup / HorizonTextures /
+# PlotHorizonMDL; the sky layout is polish_sky.c367_on's: row 0 clouds, row 1 skyline A, row 2 skyline B, D2 at half size).
+# CHI_C367_SKYB=1 (all Driver 2 cities) or =HAVANA[,..] (default OFF; the package must use the same value): Driver 1's dome
+# geometry stays (20 vertices, the approved shape; the horizon-line pick keeps its indices: new vertices are appended); each of
+# its 3 bands of quads is cut at the old d2raw panorama's band limits (v 12 = cap / clouds, v 61 = clouds / skyline, v 108 =
+# skyline / reflection: polish_sky d2raw) and every piece takes its own UVs + piece CLUT (C76D: byte 1 = 0x80 | piece):
+# cap = one texel of the clouds row (D2's 'single' band), clouds = row 0, skyline = row 1 (A) or row 2 (B) by the quadrant
+# (D2 HorizonLookup per GameLevel through the geometric match D2 BASE1..4 = our SKY01A / SKY04A / SKY02A / SKY03A, mean
+# bearings 315 / 45 / 225 / 135 degrees), the band under the horizon = that skyline's lower half flipped (D2's reflection
+# band; full brightness: Driver 1's dome has one colour, as C295). 12 -> 24 quads per quadrant (C295 SKYREF then mirrors the
+# bottom ones as before). Data only, PS1-native.
+C367_SKYB_D2 = {"CHICAGO": 0, "HAVANA": 1, "VEGAS": 2, "RIO": 3}
+C367_HORIZON = ((0, 0, 20, 20), (20, 20, 0, 0), (0, 0, 20, 20), (0, 0, 20, 20))   # sky.c HorizonLookup[GameLevel]
+C367_D2_OF_OURS = (0, 2, 3, 1)       # our dome model -> Driver 2 BASE model (by bearing: ours 0/1/2/3 = D2 0/2/3/1)
+C367_DRAW_SLOT = (0, 3, 1, 2)        # DrawSkyDome: HorizonLookup[..][j] belongs to model 0, 2, 3, 1 (j = slot of D2 model m)
+
+
+# C477 (Infrastructure #173 18.11., user probe 54 snapshot 1 / 14: "Rio skybox bugged" = a flat-topped green block with a hard
+# vertical edge in the sky): Driver 2 draws its whole 4-piece skyline row across EVERY quadrant model, pieces 0..3 left to right
+# (REDRIVER2 sky.c HorizonTextures: polygons 4..7 / 8..11 = pieces 0..3 of a row), so the A / B quadrant switch falls on the row's
+# seam, where Rio's skyline A hill has sloped down to the sea (Driver 2 at Copacabana looking north: the hill ends just left of
+# north). sky_skyb took the column from Driver 1's exe piece table (SKY_PIECE_MAP) and Driver 1's u direction: by bearing the four
+# columns ran 0, 3, 2, 1 with every piece mirrored = the row rotated by one piece and mirrored, so the quadrant ended inside the
+# hill (full-height ridge cut at the A / B edge, its flat ridge = the 'block'). CHI_C477=1 (converter, default OFF; level only,
+# the package's sky is unchanged): column = the quad's position by bearing (0..3 from the smaller bearing) and u running with
+# the bearing (also in C295's SKYREF quads of a C367 dome). Driver 1 cities untouched; PS1-native data.
+C477_SKYORDER = os.environ.get("CHI_C477", "0") == "1"
+
+
+def c367_on() -> bool:
+    import polish_sky as _ps
+    return _ps.c367_on()
+
+
+def c367_skyline_row(quadrant: int) -> int:
+    """1 = skyline A, 2 = skyline B for our dome model `quadrant` (Driver 2 HorizonLookup)."""
+    city = C367_SKYB_D2.get(__import__("cityprofile").P.name, 0)
+    d2m = C367_D2_OF_OURS[quadrant]
+    return 2 if C367_HORIZON[city][C367_DRAW_SLOT[d2m]] == 20 else 1
+
+
+def sky_skyb(data: bytes, quadrant: int) -> bytes:
+    nv, npl = struct.unpack_from("<hH", data, 12)
+    vo, po = struct.unpack_from("<ii", data, 16)
+    if npl != 12 or nv < 4 or 12 * quadrant + 11 >= len(SKY_PIECE_MAP):
+        return data
+    V = [list(struct.unpack_from("<4h", data, vo + 8 * i)) for i in range(nv)]
+    polys = [bytes(data[po + 20 * k: po + 20 * k + 20]) for k in range(npl)]
+    if any(p[0] & 31 != 5 or p[1] & 0x80 for p in polys):
+        return data
+    sky = c367_skyline_row(quadrant)
+    splits = {}
+
+    def at(a, b, f):                       # point at fraction f from vertex a (top) to b (bottom), shared by neighbours
+        key = (a, b, f)
+        if key not in splits:
+            va, vb = V[a], V[b]
+            V.append([int(round(va[c] + (vb[c] - va[c]) * f)) for c in range(3)] + [0])
+            splits[key] = len(V) - 1
+        return splits[key]
+
+    # per band: (fraction from the band top, texture row, v top, v bottom) pieces; 'cap' = one texel
+    CAP, CL, SK, RF = 12 / 42.0, 19 / 42.0, 24 / 42.0, None
+    vcl = int(round((42 - 12) * 42 / 49.0))           # clouds: old v 12..61 -> 0..42 (d2raw rows), split at old v 42
+    vsk = int(round((84 - 61) * 42 / 47.0))           # skyline: old v 61..108 -> 0..42, split at old v 84
+    bands = {0: [(0.0, CAP, 0, "cap"), (CAP, 1.0, 0, (0, vcl))],
+             1: [(0.0, CL, 0, (vcl, 41)), (CL, 1.0, sky, (0, vsk))],
+             2: [(0.0, SK, sky, (vsk, 41)), (SK, 1.0, sky, (41, 21))]}   # reflection: the skyline's lower half, flipped
+    # (#118 f711 fix: a row's last texel is v 41 like Driver 1's own UV records; v 42 = the NEXT row's first texel, which the
+    # flipped reflection's top edge sampled: a white line of skyline B's sky in skyline A's CLUT at the horizon)
+    out = []
+    for k, p in enumerate(polys):
+        piece = SKY_PIECE_MAP[12 * quadrant + k]
+        band, col = piece // 4, piece % 4
+        bl, br, tr, tl = p[4], p[5], p[6], p[7]           # FUN_0004F34C: v[4] BL, v[5] BR, v[6] TR, v[7] TL
+        u0, u1 = 64 * col, 64 * col + 63
+        if C477_SKYORDER:                                 # C477 (#173): Driver 2's piece order by bearing, u with the bearing
+            col = (4 - col) % 4                           # (Driver 1's table runs 0, 3, 2, 1 by bearing; TL = the larger bearing)
+            u0, u1 = 64 * col + 63, 64 * col
+        for f0, f1, row, vv in bands[band]:
+            q = bytearray(p)
+            q[1] = 0x80 | (4 * row + col)
+            ltop = tl if f0 == 0.0 else at(tl, bl, f0)
+            rtop = tr if f0 == 0.0 else at(tr, br, f0)
+            lbot = bl if f1 == 1.0 else at(tl, bl, f1)
+            rbot = br if f1 == 1.0 else at(tr, br, f1)
+            q[4], q[5], q[6], q[7] = lbot, rbot, rtop, ltop
+            if vv == "cap":
+                uvs = (u0, 0, u1, 0, u0, 0, u1, 0)              # the clouds row's top texel row (D2's 'single' = one
+                # texel per column: flat steps between columns at our lower cap; the top row joins the clouds below)
+            else:
+                vt, vb = 42 * row + vv[0], 42 * row + vv[1]
+                uvs = (u0, vt, u1, vt, u0, vb, u1, vb)          # TL, TR, BL, BR
+            q[8:16] = bytes(min(255, v) for v in uvs)
+            out.append(bytes(q))
     if len(V) > 120:
         return data
     hdr = bytearray(data[:vo])
@@ -1497,7 +2330,7 @@ def sea_kinds(across, down):
     key = hashlib.md5((open("d2overlay.py", "rb").read() + repr((across, down, ws.OFFSET_X, ws.OFFSET_Z, sorted(grid.items())[:50])).encode() + b"v4" + _city_key().encode() + (b"" if MAP_WATER == (1, 12) else repr(MAP_WATER).encode()) + (b"seatiles" if CITY.sea_tiles_water else b""))).hexdigest()[:8]
     cache = os.path.join(inputs.cache_dir(), "sea_kinds_%s.pkl") % key
     if os.path.exists(cache):
-        return pickle.load(open(cache, "rb"))
+        return c556_kinds(pickle.load(open(cache, "rb")))
     ov = Overlay(D2_LEV)
     half_x, half_z = across // 2 * CELL, down // 2 * CELL
     sea = {k for k, lv in grid.items() if all(t in (6, 9) for _, t in lv)}
@@ -1561,6 +2394,48 @@ def sea_kinds(across, down):
         for k in grow:
             out[k] = "water"
     pickle.dump(out, open(cache, "wb"))
+    return c556_kinds(out)
+
+
+# C556 (Infrastructure #188 20.11., user probe 55 snapshots 52 / 53: 'a bridge with missing water under it, and possibly nearby
+# bridges -> fill with water'): sea_kinds decides per CONNECTED no-surface area (>= 30 % of it on the overhead map's water ->
+# all water, else 'inside' = building blocks). Chicago's river branches run between no-surface building blocks, so a whole
+# branch joined a big block area and became 'inside': no water tile, no drowning; the frame showed the sky dome's reflection
+# (= what Driver 2 draws there: it has no water polygons in Chicago, C330) instead of Chicago's blue water (user C499 rule).
+# CHI_C556=1 (default OFF; Chicago only - Havana / Las Vegas / Rio keep their D2 water rule, C499 / C554 / C555): every
+# 'inside' road cell whose own spot on Driver 2's overhead map (d2overlay, no slack) is river / lake becomes 'water', so
+# the normal water pipeline (tiles, heights, road-map drowning, shore walls) runs there: only where Driver 2's own map draws
+# water. Level data only, PS1-native.
+# (Havana checked for C554 (#188): its 33 such cells are isolated specks inside building blocks, none beside water -> not used.)
+C556_MAPWATER = os.environ.get("CHI_C556", "0") == "1" and CITY.name == "CHICAGO"
+C556_MIN = int(os.environ.get("CHI_C556_MIN", "30"))
+_C556_DONE = {}
+
+
+def c556_kinds(out):
+    if not C556_MAPWATER:
+        return out
+    if "cells" not in _C556_DONE:
+        from d2overlay import Overlay
+        ov = Overlay(D2_LEV)
+        hx, hz = ws.CELLS_ACROSS // 2 * CELL, ws.CELLS_DOWN // 2 * CELL
+        cells = set()
+        for k, v in out.items():
+            if v == "inside":
+                dx, dz = ws.to_d2(k[0] * ROAD_UNIT - hx, hz - k[1] * ROAD_UNIT)
+                if ov.at(dx, dz) in MAP_WATER:
+                    cells.add(k)
+        big = set()                       # only river-sized areas: >= C556_MIN cells and >= 3 cells across both ways (thin
+        for comp in _comps4(cells):       # 1-2 cell lines along streets = map registration / drawn lines, not water)
+            xs = [c[0] for c in comp]; zs = [c[1] for c in comp]
+            if len(comp) >= C556_MIN and max(xs) - min(xs) >= 2 and max(zs) - min(zs) >= 2:
+                big.update(comp)
+        cells = big
+        _C556_DONE["cells"] = cells
+        print("C556: %d 'inside' road cells on Driver 2's overhead-map water become water (river branches between blocks)" % len(cells))
+    out = dict(out)
+    for k in _C556_DONE["cells"]:
+        out[k] = "water"
     return out
 
 
@@ -1703,12 +2578,16 @@ def water_cells(across, down):
             if None in k:
                 land.add((cx, cz))
     out = set(wet)
+    gap = {}
     for (cx, cz) in wet:                       # close: land runs between two water cells
         for dx, dz in ((1, 0), (0, 1)):
             for n in range(2, WATER_CLOSE + 2):
                 if (cx + dx * n, cz + dz * n) in wet:
                     if all((cx + dx * k, cz + dz * k) not in wet for k in range(1, n)):
                         out.update((cx + dx * k, cz + dz * k) for k in range(1, n))
+                        for k in range(1, n):
+                            c = (cx + dx * k, cz + dz * k)
+                            gap[c] = min(gap.get(c, 99), n - 1)
                     break
     if INSIDE_WATER:
         # Polish (user R33, monument): Driver 2 shows its global water level through every no-surface hole; an
@@ -1759,7 +2638,92 @@ def water_cells(across, down):
         for dx in range(-WATER_NEAR, WATER_NEAR + 1):
             for dz in range(-WATER_NEAR, WATER_NEAR + 1):
                 near.add((cx + dx, cz + dz))
-    return sorted(out & near)
+    out &= near
+    if C259_HIDDEN:
+        out -= c259_hidden(out, gap, wet, kinds, across, down)
+    if C410_VOIDWATER:
+        out |= c410_tiles(out, across, down)
+    return sorted(out)
+
+
+# C498 (#170, user 18.11.: 'Chicago: water under the bridges missing'): C259 dropped land-gap fills of 3-4 cells and 'inland'
+# ones, but those include the wide (lift) bridges and their middles (shore_walls puts no wall under any gap up to WATER_CLOSE:
+# 'bridge deck'), so the river showed the sky under them (raised leaves, the view from the river). CHI_C498=1 (Chicago only)
+# keeps every gap fill (+380 tiles; covered ones draw behind the ground). Level data only.
+C498_BRIDGEWATER = os.environ.get("CHI_C498", "0") == "1" and CITY.name == "CHICAGO"
+
+
+# C506 (#170, user 18.11.: 'Havana shores: weird walls drawn (like Chicago's shore walls before) -> remove and clean up'):
+# Driver 2 has no such walls (no water polygons; its own SEAWALLN quay models line the shore). CHI_C506=1 drops every
+# generated SHOREWALL in Havana; CHI_C506=near drops those within 1500 of a Driver 2 SEAWALLN object (Chicago's C70 rule).
+C506_WALLS = os.environ.get("CHI_C506", "0")
+C506_WALLS = C506_WALLS if C506_WALLS in ("1", "near") else ""
+
+
+def c506_walls(sw):
+    if C506_WALLS == "1":
+        print("C506: all %d generated shore walls dropped (Havana)" % len(sw))
+        return []
+    import d2cells
+    from texrepack import model_texrefs
+    from textures import TexInfo
+    d2 = Lev.parse(open(D2_LEV, "rb").read())
+    allm = {**area_models(d2), **inmem_models(d2)[0]}
+    ti2 = TexInfo.parse(d2.loadtime.get(34).data); nm2 = d2.loadtime.get(5).data
+    def tn(p, k):
+        try:
+            no = ti2.details[p][k][1]; return nm2[no:nm2.index(b"\0", no)].decode("latin-1").upper()
+        except Exception:
+            return ""
+    wm = set()
+    for i, m in allm.items():
+        try:
+            if any("SEAWALL" in tn(*r) for r in model_texrefs(m, allm)):
+                wm.add(i)
+        except Exception:
+            pass
+    pts = [ws.to_d1(o.x, o.z) for o in d2cells.extract(D2_LEV)[2].values() if o.model in wm]
+    grid = collections.defaultdict(list)
+    for x, z in pts:
+        grid[(int(x) // 1500, int(z) // 1500)].append((x, z))
+    def near(x, z):
+        gx, gz = int(x) // 1500, int(z) // 1500
+        return any(math.hypot(x - a, z - b) <= 1500 for i in (-1, 0, 1) for j in (-1, 0, 1) for a, b in grid.get((gx + i, gz + j), ()))
+    keep = [w for w in sw if not near(w[0], w[2])]
+    print("C506: %d of %d generated shore walls dropped beside Driver 2's SEAWALLN quays (%d objects)" % (len(sw) - len(keep), len(sw), len(pts)))
+    return keep
+
+
+def c259_hidden(cells, gap, wet, kinds, across, down):
+    """C259: land-gap water tiles nobody can see. A road cell is open when it is water / void / an exposed basin hole
+    or has no Driver 2 ground above the water level; a tile is covered when none of its four road cells is open.
+    Hidden = a covered gap fill (not wet, not a basin) that touches no open tile (inland) or fills a gap of 3+ cells
+    (bridges over the river are 1-2 cells wide; wider runs are embankments / land strips under streets)."""
+    world = dict(across=across, down=down, rx_n=across // REGION_CELLS, rz_n=down // REGION_CELLS)
+    grid = road_levels(world)
+    rows = down // REGION_CELLS * 60
+    exposed = exposed_inside_cells(kinds, across, down) if INSIDE_BASIN else set()
+    rc = lambda cx, cz: [(2 * cx + i, rows - 1 - (2 * cz + j)) for i in (0, 1) for j in (0, 1)]
+
+    def open_rc(c):
+        if kinds.get(c) in ("water", "void") or c in exposed:
+            return True
+        lv = [h for h, t in grid.get(c, []) if t not in (6, 9)]
+        return not lv or max(lv) >= WATER_Y          # heights are 'down from street'
+    opens = {c for c in cells if any(open_rc(r) for r in rc(*c))}
+    out = set()
+    for c in cells:
+        if c in wet or c in BASIN_CELLS or c in opens or c not in gap:
+            continue
+        inland = not any((c[0] + dx, c[1] + dz) in opens for dx in (-1, 0, 1) for dz in (-1, 0, 1))
+        if C498_BRIDGEWATER:
+            continue                       # C498: every gap fill stays (bridges, incl. the middle of the wide lift bridges)
+        if inland or gap[c] >= 3:
+            out.add(c)
+    if C498_BRIDGEWATER:
+        print("C498: every land-gap fill kept (water under the bridges; shore_walls treats gaps up to WATER_CLOSE as decks)")
+    print("C259 hidden water tiles dropped: %d (of %d gap fills)" % (len(out), sum(1 for c in cells if c in gap and c not in wet)))
+    return out
 
 
 def water_model(base: Lev, res, fallback, sub_off: int):
@@ -1854,9 +2818,395 @@ def far_water_model(res, fallback) -> bytes:
     return remap_polys(conv[0], "B", res.remap, fallback)
 
 
+# C410 (Infrastructure #139, user decision 14.11. 'fill with water', beyond Driver 2: D2 shows its sky dome there):
+# CHI_C410_VOIDWATER=1 (default OFF) adds DISPLAY-ONLY water (our 723 tiles + FARWATER planes, same texture / colour /
+# day-night as the bay; sea_kinds, the road map, collision and drowning unchanged) on
+#   H1 'void' road cells (no Driver 2 surface, joined to the map edge) reached from water through void cells not under a
+#      Driver 2 object within CHI_C410_GROW (12) steps (the dark band in front of Rio's shore),
+#   H3 enclosed boat basins: an 'inside' hole holding >= 2 floating hulls (object top above the street, bottom 150..600
+#      under it, not a tile) and no tall object standing on the ground (Rio's marina, 002922),
+#   H2 far planes up to CHI_C410_REACH (40) road cells from land in the Extra draw (XDRAW) levels (FAR_REACH 24 elsewhere).
+# New tiles skip a 3000 cell whose land road cell has its highest ground under the water surface (never covers land).
+# Level data only (cell objects) = PS1-native.
+C410_VOIDWATER = os.environ.get("CHI_C410_VOIDWATER", "0") == "1"
+C410_GROW = int(os.environ.get("CHI_C410_GROW", "12"))
+C410_REACH = int(os.environ.get("CHI_C410_REACH", "40"))
+# CHI_C410_PVSFREE (default 1 with C410): the added water does not count in the per-cell view-radius budget (pvs.py). Counted,
+# it cut the draw range of cells near the limit (Rio normal: buildings across the marina at 002922 vanished). Static check
+# (#139): the added water polygons per view window stay a few % of the budget, inside its 0.72 safety factor.
+C410_PVSFREE = os.environ.get("CHI_C410_PVSFREE", "1") == "1"
+_C410 = {}
+
+
+# C486 / C514 (Infrastructure #170, user probe-54 feedback 18.11.; beyond Driver 2: D2 has no surface in these places, its
+# sea plane drops the car and ends the game with a fade):
+#   CHI_C486=1: an enclosed no-surface terrain hole in a city whose building blocks follow their streets (inside_follow)
+#     that is large (>= CHI_C486_MIN road cells), bumpy (followed levels spread > CHI_C486_SPREAD) and reaches more than
+#     CHI_C486_DEEP under the street (Rio's mountain area, levels -5400..+1350 = 'invisible bumps / little hills') gets ONE level: the most common level of its bordering land
+#     cells; Driver 2 land cells reached from the hole through cells more than CHI_C486_DEEP under the street (invisible
+#     hillside planes far below the mountains' foot) join it. Their Driver 2 surface cells go to <lev>.c486.bin, which
+#     build_package (CHI_C486=1) writes into d2_surface.bin as 'no surface' so the plugin keeps the road-map level there.
+#   CHI_C514=1: 'void' road cells (no Driver 2 surface, joined to the map edge: written as drowning water) that no water is
+#     drawn on (no water tile / far plane covers them, not C410 display water) become dry ground: one level per connected
+#     dry area = the most common level of the land around it (the player drives there instead of drowning in invisible
+#     water). Where water is drawn, drowning stays as it is.
+# Level data only (road map) + the d2 surface asset = PS1-native data.
+C486_FLAT = os.environ.get("CHI_C486", "0") == "1"
+C486_MIN = int(os.environ.get("CHI_C486_MIN", "500"))
+C486_SPREAD = int(os.environ.get("CHI_C486_SPREAD", "1000"))
+C486_DEEP = int(os.environ.get("CHI_C486_DEEP", "1000"))
+C514_DRYVOID = os.environ.get("CHI_C514", "0") == "1"
+# C557 (Infrastructure #188 20.11., user probe 55: 'Rio canyon / mountain area: now even (good) but too high -> lower to Driver
+# 2's canyon bottom level'): C486 gave the hole the level of its land border (0 = the street at the mountains' foot), but
+# Driver 2's hillside models run down into the canyon to ~2250 under the street and Driver 2's floor there is its sea plane
+# (REDRIVER2 dr2roads.c sea_plane {SURF_DEEPWATER, 0, 16384, 0, 2048}: sdHeightOnPlane = -2048 = 2048 under the street,
+# where the car lands and gDieWithFade ends the game) -> the car drove 2700 above the visible canyon bottom. CHI_C557=1
+# (default OFF, needs CHI_C486=1; =N: N Driver 1 units under the street): the hole's one level = that depth (default the sea
+# plane, 2048 x 1.32 = 2703); its 'deep' Driver 2 hillside cells that lie ABOVE the new floor keep their own Driver 2 levels
+# (driveable slopes between the road and the floor), only the deeper ones are flattened / cleared in d2_surface.bin.
+# Beyond Driver 2: the floor is dry ground (Driver 2 wrecks the car there). Level data + d2 surface asset only.
+_c557 = os.environ.get("CHI_C557", "0")
+C557_Y = (ws.s(2048) if _c557 == "1" else int(_c557)) if _c557 not in ("", "0") else 0
+# C557 r3 (#188, Strategy 20.11.: the floor's 2700 instant pop-up onto the street at the hole edge is a visible jump): Driver 1's
+# road map has no walls (a higher neighbour cell = the car is put on top). CHI_C557_WALL=1 (default OFF; or a path) reads
+# work/c557_walls_rio.json (c557_walls.py: every edge from the drivable floor area to a cell > 400 higher) and places an
+# invisible collision slab (model C557WALL: SHOREWALL quad collapsed, one box 1500 x 2400 x 600, 2400 up from the floor) on the
+# floor side of each edge: the car bumps there like at a building (Driver 1's CheckScenaryCollisions box test). Level data.
+_c557w = os.environ.get("CHI_C557_WALL", "0")
+C557_WALL = "" if _c557w in ("", "0") else (os.path.join(os.path.dirname(os.path.abspath(__file__)), "work", "c557_walls_rio.json")
+                                             if _c557w == "1" else _c557w)
+C557_WALL_IDX = []                 # build_world -> build_models: the C557WALL model index
+# C604 (Infrastructure #201, 22.11.; user probe 56 F16 'Havana secret area: lower levels visible through the grass, walls / textures
+# see-through almost everywhere'): Driver 2 keeps its secret base ('Drea and Steve's evil lair') in typed cell sub-lists, levels
+# 9..15, which DrawMapPSX never draws in play (cell.c GetFirstPackedCop level -1); main.c Havana3DOcclusion draws only the level
+# the camera is in and its neighbours while the camera is inside the box x -480278..-430044, z -134323..-112814 (and, deep inside,
+# no outside world / sky). d2cells.extract flattens the sub-lists, so all seven floors were always drawn (through the grass, over
+# each other). CHI_C604_LEV=1 (default OFF; Havana only; level data): every object of levels 9..15 gets a per-(level, model) copy
+# of its model (in-memory 'C604L<level>_<model>', same bytes) + one 'C604NULL' model (collapsed polygons, no collision) carrying
+# the table 'C604' + first copy index + 7 counts at +0x24; the plugin (CHI_C604_LAIR, chicago/c604/c604_lair.c) points the copies
+# of the levels Driver 2 would not draw at C604NULL (drawn nothing, no collision = Driver 2's BuildCollisionCopList rule too).
+C604_LEV = os.environ.get("CHI_C604_LEV", "0") == "1"
+C604_MAP = {}                      # build_world -> build_models / cell_object: (level, model) -> copy index
+C604_NULL = []                     # [the C604NULL model index]
+
+
+def c557_wall_model(res, fallback) -> bytes:
+    """SHOREWALL's quad collapsed to a point (nothing drawn) + one collision box (y down, full sizes)."""
+    global WALL_TEXTURE
+    _wt = WALL_TEXTURE
+    if _wt is None:                                 # cities without shore walls (Rio): any texture, the quad is collapsed
+        WALL_TEXTURE = (None, 0, 0)
+    try:
+        d = rail_only(shore_wall_model(res, fallback), cut=-100000)
+    finally:
+        WALL_TEXTURE = _wt
+    h = list(struct.unpack_from("<3hBB4h5i", d, 0))
+    vo, po = h[9], h[10]
+    nv = h[7]
+    vend = vo + 8 * nv
+    box = struct.pack("<i10h", 1, 0, 0, -1200, 0, 0, 0, 0, 1500, 2400, 600)
+    out = bytearray(d[:vend]) + box + d[vend:]
+    for k in (10, 11, 12):                          # poly_block, normals, point_normals move behind the box
+        if h[k] >= vend:
+            h[k] += len(box)
+    h[13] = vend
+    h[5] = max(h[5], 900)                           # bounding sphere covers the box (C258 rule: corner + 36)
+    struct.pack_into("<3hBB4h5i", out, 0, *h)
+    return bytes(out)
+_VIS = {}                          # build_world: road cells our water tiles / far planes cover (C514)
+
+
+def _comps4(cells):
+    seen, out = set(), []
+    for k in cells:
+        if k in seen:
+            continue
+        comp, todo = [k], [k]
+        seen.add(k)
+        while todo:
+            c = todo.pop()
+            for n in ((c[0] + 1, c[1]), (c[0] - 1, c[1]), (c[0], c[1] + 1), (c[0], c[1] - 1)):
+                if n in cells and n not in seen:
+                    seen.add(n); todo.append(n); comp.append(n)
+        out.append(comp)
+    return out
+
+
+def _border_level(comp, choice, kinds, skip=()):
+    """Most common level (100-unit bins, then the bin's median) of the land cells bordering comp; 0 without any."""
+    cs = set(comp)
+    ys = [choice[n][0] for c in comp for n in ((c[0] + 1, c[1]), (c[0] - 1, c[1]), (c[0], c[1] + 1), (c[0], c[1] - 1))
+          if n not in cs and n in choice and n not in skip and kinds.get(n) is None and choice[n][1] not in (6, 9)]
+    if not ys:
+        return 0
+    b = collections.Counter(int(round(y / 100.0)) for y in ys).most_common(1)[0][0]
+    sel = sorted(y for y in ys if int(round(y / 100.0)) == b)
+    y = sel[len(sel) // 2]
+    return 0 if abs(y) < HEIGHT_DEADBAND else y
+
+
+def c486_c514(world, grid, choice, kinds):
+    N4 = lambda c: ((c[0] + 1, c[1]), (c[0] - 1, c[1]), (c[0], c[1] + 1), (c[0], c[1] - 1))
+    if C486_FLAT and CITY.inside_follow:
+        inside = {k for k in choice if kinds.get(k) == "inside"}
+        world.setdefault("c486", set())
+        for comp in sorted(_comps4(inside), key=len, reverse=True):
+            if len(comp) < C486_MIN:
+                break
+            ys = [choice[k][0] for k in comp]
+            if max(ys) - min(ys) <= C486_SPREAD or max(ys) < C486_DEEP:
+                continue                       # (only holes that follow levels far under the street: Rio's mountain area;
+                                               # Havana / Las Vegas blocks beside raised quarters keep their followed levels)
+            cs = set(comp)
+            deep, todo = set(), [n for k in comp for n in N4(k)]
+            while todo:
+                n = todo.pop()
+                if n in cs or n in deep or n not in choice or kinds.get(n) is not None or choice[n][1] in (6, 9) \
+                        or choice[n][0] < C486_DEEP:
+                    continue
+                deep.add(n); todo.extend(N4(n))
+            y = _border_level(comp, choice, kinds, skip=deep)
+            if C557_Y:                         # C557 (#188): Driver 2's canyon bottom (sea plane), hillsides above it stay
+                y = max(y, C557_Y)
+                keep = {n for n in deep if choice[n][0] <= y}
+                deep -= keep
+                print("road map: C557 hole floor %d under the street; %d deep hillside cells above it keep their Driver 2 levels"
+                      % (y, len(keep)))
+            for k in cs | deep:
+                choice[k] = (y, 0)
+            for k in deep:
+                grid[k] = [(y, 0)]
+            world["c486"] |= cs | deep
+            world["c486_level"] = y
+            world.setdefault("c486_deep", set()).update(deep)
+            print("road map: C486 terrain hole of %d cells (levels %d..%d) + %d deep Driver 2 land cells -> one level %d"
+                  % (len(comp), -max(ys), -min(ys), len(deep), -y))
+    if C514_DRYVOID:
+        cov = _VIS.get("cells", set())
+        if not _VIS:
+            print("road map: C514 WARNING: no water coverage recorded (build_world water off?)")
+        void = {k for k in choice if kinds.get(k) == "void" and k not in cov}
+        n0 = sum(1 for k in choice if kinds.get(k) == "void")
+        comps = _comps4(void)
+        for comp in comps:
+            y = _border_level(comp, choice, kinds)
+            for k in comp:
+                choice[k] = (y, 0)
+        world["c514"] = void
+        print("road map: C514 %d of %d void cells without drawn water become dry ground (%d areas, levels %s)"
+              % (len(void), n0, len(comps), sorted(collections.Counter(-choice[c[0]][0] for c in comps).items())[:12]))
+
+
+# C499_CITY (#170 round 2, Strategy 18.11. from the user's rule 'no extra water tiles unless they already exist in the map in
+# Driver 2 for that city'): CHI_C499_CITY=1 = Las Vegas does what C476 does for Rio (Driver 2's own SEA tiles 539 kept, our
+# SEA = its own D2 SEA, none of our tiles / far planes where its tiles cover); Havana (Driver 2 draws NO water polygons: its sky
+# dome shows) gets no water tiles / far planes of ours (display only: the road map, drowning and C514's coverage unchanged);
+# (Havana: see C499_NOWATER below.)
+C499_CITY = os.environ.get("CHI_C499_CITY", "0") == "1"
+# (REDRIVER2 shots 19.11.: Driver 2's Las Vegas lake has no water polygons either (sky dome), only its pools carry SEA tiles 539)
+# In game (19.11., C516=2 flat colour under the horizon): Las Vegas' lake without our tiles = Driver 2's grey look; Havana's sea
+# without them = a pale flat area with hard edges (holes) -> Havana keeps its tiles (and C330's colour) unless CHI_C499_HAVNONE=1.
+# C555 (Infrastructure #188 20.11., user probe 55 snapshot 70 (+ 67 / 68 minimap): 'Las Vegas pool area: water missing -> water
+# tiles from Miami'): the big round lake west of the Strip (D1 -55500, 327000, 1377 road cells; Driver 2 draws no water there,
+# its sky dome shows) lost our tiles to C499_CITY and read as the grey C516 flat colour. CHI_C555=1 (default OFF, Las Vegas):
+# our water tiles + far planes are drawn on the lake again, with Driver 1 Miami's SEA (texrepack skips the C499_CITY swap to
+# Las Vegas' own pale D2 SEA; Driver 2's own pool tiles 539 keep their own D2 SEA). Beyond Driver 2 (user's choice). Level data.
+C555_VEGASLAKE = os.environ.get("CHI_C555", "0") == "1" and CITY.name == "VEGAS"
+C499_NOWATER = C499_CITY and ((CITY.name == "VEGAS" and not C555_VEGASLAKE) or (CITY.name == "HAVANA" and os.environ.get("CHI_C499_HAVNONE") == "1"))
+C476_RIOWATER = (os.environ.get("CHI_C476", "0") == "1" and CITY.name == "RIO") or (C499_CITY and CITY.name == "VEGAS")
+
+
+def d2_sea_tile_cells(across, down):
+    """C476: the 1500 road cells Driver 2's own sea tiles (shape 0x80 | 0x0400 models: Rio 783 / 51 / 777) cover."""
+    if "d2sea" in _VIS:
+        return _VIS["d2sea"]
+    import d2cells as _d2c
+    lev = Lev.parse(open(D2_LEV, "rb").read())
+    allm = {**area_models(lev), **inmem_models(lev)[0]}
+    ext = {}
+    for i, m in allm.items():
+        if m.shape_flags & 0x80 and m.shape_flags & 0x0400:
+            src = allm.get(m.instance_number, m) if m.instance_number >= 0 else m
+            try:
+                vs = [struct.unpack_from("<3h", src.data, src.vertices + 8 * k) for k in range(src.num_vertices)]
+                ext[i] = (min(v[0] for v in vs), max(v[0] for v in vs), min(v[2] for v in vs), max(v[2] for v in vs))
+            except (struct.error, ValueError):
+                pass
+    half_x, half_z = across // 2 * CELL, down // 2 * CELL
+    rects, idx = [], collections.defaultdict(list)
+    for o in _d2c.extract(D2_LEV)[2].values():
+        e = ext.get(o.model)
+        if not e:
+            continue
+        (x0, z0), (x1, z1) = ws.to_d1(o.x + e[0], o.z + e[2]), ws.to_d1(o.x + e[1], o.z + e[3])
+        r = (min(x0, x1) - 8, max(x0, x1) + 8, min(z0, z1) - 8, max(z0, z1) + 8)
+        rects.append(r)
+        for gx in range(int(r[0]) // 1500, int(r[1]) // 1500 + 1):
+            for gz in range(int(r[2]) // 1500, int(r[3]) // 1500 + 1):
+                idx[(gx, gz)].append(r)
+    inside = lambda x, z: any(r[0] <= x <= r[1] and r[2] <= z <= r[3] for r in idx.get((int(x) // 1500, int(z) // 1500), ()))
+    out = set()
+    cand = set()
+    for r in rects:
+        for col in range(int((r[0] + half_x) // ROAD_UNIT), int((r[1] + half_x) // ROAD_UNIT) + 2):
+            for row in range(int((half_z - r[3]) // ROAD_UNIT), int((half_z - r[2]) // ROAD_UNIT) + 2):
+                cand.add((col, row))
+    for col, row in cand:              # the road cell's square (centre +- 750) covered by Driver 2's tiles: 4 x 4 samples
+        cx, cz = col * ROAD_UNIT - half_x, half_z - row * ROAD_UNIT
+        if all(inside(cx - 700 + 466 * i, cz - 700 + 466 * j) for i in range(4) for j in range(4)):
+            out.add((col, row))
+    _VIS["d2sea"] = out
+    return out
+
+
+def c486_surface_cells(world):
+    """C486: 'C486' + n + n x (region index, cell entry index) of Driver 2's 1024-unit surface cells under the flattened
+    deep land whose every sampled level lies more than C486_DEEP (D1) under the street (cleared to 'no surface' in
+    d2_surface.bin, so the plugin's lookup keeps the road map's one level there)."""
+    from d2surface import Surface
+    s = _d2surf()
+    half_x, half_z = world["across"] // 2 * CELL, world["down"] // 2 * CELL
+    deep_d2 = (C557_Y or C486_DEEP) / ws.SCALE          # C557 (#188): only surfaces under the lowered floor are cleared
+    cand = set()
+    for col, row in world["c486_deep"]:
+        x0, z0 = col * ROAD_UNIT - half_x, half_z - row * ROAD_UNIT
+        for i in (-600, 0, 600):
+            for j in (-600, 0, 600):
+                dx, dz = (int(v) for v in ws.to_d2(x0 + i, z0 + j))
+                cand.add(((dx - 512) >> 10, (dz - 512) >> 10))
+    out = []
+    for gx, gz in sorted(cand):
+        ok = True
+        for i in range(4):
+            for j in range(4):
+                x, z = (gx << 10) + 512 + 128 + 256 * i, (gz << 10) + 512 + 128 + 256 * j
+                if any(t in (6, 9) or h > -deep_d2 for h, t in s.levels(x, z)) or s._buffer(x, z) is None:   # (levels: y up)
+                    ok = False
+        if not ok:
+            continue
+        x, z = (gx << 10) + 512, (gz << 10) + 512
+        rx, rz = (x - 512 + s.half_x) >> 16, (z - 512 + s.half_z) >> 16
+        out.append((rz * s.across + rx, (gx & 63) + (gz & 63) * 64))
+    print("C486: %d Driver 2 surface cells under the flattened deep land cleared (of %d touched)" % (len(out), len(cand)))
+    return struct.pack("<4si", b"C486", len(out)) + b"".join(struct.pack("<2i", r, e) for r, e in out)
+
+
+def c410_display_kinds(across, down):
+    """sea_kinds with the C410 display additions marked 'water' (display use only: water_cells / far_water_blocks)."""
+    if "k" in _C410:
+        return _C410["k"]
+    import numpy as np, d2cells
+    kinds = sea_kinds(across, down)
+    rows = down // REGION_CELLS * 60
+    w, h = across * 2, rows
+    half_x, half_z = across // 2 * CELL, down // 2 * CELL
+    kind = np.zeros((h, w), np.int8)           # 1 water 2 void 3 inside
+    for (c, r), v in kinds.items():
+        if 0 <= c < w and 0 <= r < h:
+            kind[r, c] = {"water": 1, "void": 2, "inside": 3}[v]
+    _, _, objects, _ = d2cells.extract(D2_LEV)
+    d2 = Lev.parse(open(D2_LEV, "rb").read())
+    mem, _ = inmem_models(d2)
+    allm = {**area_models(d2), **mem}
+    ext = {}
+    occ = np.zeros((h, w), bool)
+    from scipy.ndimage import label
+    lab, n = label(kind == 3)
+    hulls = collections.Counter(); standing = collections.Counter()
+    for o in objects.values():
+        m = allm.get(o.model)
+        if m is None or m.shape_flags & 0x80:  # Driver 2 sea tiles are water themselves
+            continue
+        if o.model not in ext:
+            src = allm.get(m.instance_number, m) if m.instance_number >= 0 and m.instance_number != o.model else m
+            try:
+                vs = [struct.unpack_from("<3h", src.data, src.vertices + 8 * k) for k in range(src.num_vertices)] if src.vertices > 0 else []
+            except struct.error:
+                vs = []
+            ext[o.model] = (max(max(abs(v[0]), abs(v[2])) for v in vs), -min(v[1] for v in vs), -max(v[1] for v in vs)) if vs else None
+        e = ext[o.model]
+        if e is None:
+            continue
+        rad, top, bot = e[0], e[1] - o.y, e[2] - o.y   # top / bottom above the street (Driver 2 y down)
+        x, z = ws.to_d1(o.x, o.z)
+        R = ws.s(rad) * 0.7
+        c0, c1 = int((x - R + half_x) // ROAD_UNIT), int((x + R + half_x) // ROAD_UNIT)
+        r0, r1 = int((half_z - (z + R)) // ROAD_UNIT), int((half_z - (z - R)) // ROAD_UNIT)
+        occ[max(0, r0):max(0, r1 + 1), max(0, c0):max(0, c1 + 1)] = True
+        c, r = int((x + half_x + ROAD_UNIT // 2) // ROAD_UNIT), int((half_z - z + ROAD_UNIT // 2) // ROAD_UNIT)
+        if 0 <= r < h and 0 <= c < w and lab[r, c]:
+            if top > 0 and -600 <= bot <= -150 and not m.shape_flags & 0x0400:
+                hulls[lab[r, c]] += 1
+            if bot >= -50 and top >= 1000:
+                standing[lab[r, c]] += 1
+    water = kind == 1
+    cand = (kind == 2) & ~occ
+    reach = np.zeros_like(water); front = water.copy()
+    for _ in range(C410_GROW):
+        nb = np.zeros_like(front)
+        nb[1:] |= front[:-1]; nb[:-1] |= front[1:]; nb[:, 1:] |= front[:, :-1]; nb[:, :-1] |= front[:, 1:]
+        front = nb & cand & ~reach
+        reach |= front
+    basins = [L for L in range(1, n + 1) if hulls[L] >= 2 and standing[L] == 0]
+    basin = np.isin(lab, basins) if basins else np.zeros_like(water)
+    out = dict(kinds)
+    add = reach | basin
+    for r, c in zip(*np.nonzero(add)):
+        out[(int(c), int(r))] = "water"
+    _C410["k"] = out
+    _C410["added"] = {(int(c), int(r)) for r, c in zip(*np.nonzero(add))}
+    print("C410 void water (display only): %d void road cells within %d steps of water, %d boat basins (%d road cells)" % (
+        int(reach.sum()), C410_GROW, len(basins), int(basin.sum())))
+    return out
+
+
+def c410_free(o) -> bool:
+    """C410_PVSFREE: a water tile / far plane that C410 added (not counted in the view-radius budget)."""
+    if not (C410_VOIDWATER and C410_PVSFREE) or "wmodel" not in _C410:
+        return False
+    if o.model == _C410["wmodel"]:
+        n = CELL // (1500 * WATER_SCALE)
+        return ((o.x + _C410["hx"]) // CELL, (o.z + _C410["hz"]) // CELL) in _C410.get("tiles", ()) if n == 1 else False
+    return o.model == _C410["fmodel"] and (o.x, o.z) in _C410.get("far", ())
+
+
+def c410_tiles(have, across, down):
+    """C410: extra 3000 water-tile cells for the display additions (within WATER_NEAR of land, not in `have`)."""
+    dk = c410_display_kinds(across, down)
+    kinds = sea_kinds(across, down)
+    added = _C410["added"]
+    grid = road_levels(dict(across=across, down=down, rx_n=across // REGION_CELLS, rz_n=down // REGION_CELLS))
+    rows = down // REGION_CELLS * 60
+    rc = lambda cx, cz: [(2 * cx + i, rows - 1 - (2 * cz + j)) for i in (0, 1) for j in (0, 1)]
+    land, cand = set(), set()
+    for cz in range(down):
+        for cx in range(across):
+            cells = rc(cx, cz)
+            if any(kinds.get(c) is None for c in cells):
+                land.add((cx, cz))
+            if any(c in added for c in cells):
+                cand.add((cx, cz))
+    near = {(cx + dx, cz + dz) for (cx, cz) in land for dx in range(-WATER_NEAR, WATER_NEAR + 1) for dz in range(-WATER_NEAR, WATER_NEAR + 1)}
+    out, low = set(), 0
+    for c in (cand & near) - set(have):
+        sunk = False
+        for k in rc(*c):
+            if kinds.get(k) is None:
+                lv = [y for y, t in grid.get(k, []) if t not in (6, 9)]
+                if lv and min(lv) > WATER_Y:           # its highest ground lies under the water surface (y down)
+                    sunk = True
+        if sunk:
+            low += 1
+            continue
+        out.add(c)
+    print("C410 water tiles: +%d (%d skipped: land under the water surface)" % (len(out), low))
+    _C410["tiles"] = set(out)
+    return out
+
+
 def far_water_blocks(across, down):
     """Far water planes: (x, y, z) per 4 x 4 cell block of open lake."""
-    kinds = sea_kinds(across, down)
+    kinds = c410_display_kinds(across, down) if C410_VOIDWATER else sea_kinds(across, down)
     wh = water_heights(across, down)
     rows = down // REGION_CELLS * 60
     half_x, half_z = across // 2 * CELL, down // 2 * CELL
@@ -1869,7 +3219,10 @@ def far_water_blocks(across, down):
     for c, r in land:
         lm[r, c] = True
     near_land = binary_dilation(lm, iterations=FAR_SHORE)
-    reach = binary_dilation(lm, iterations=FAR_REACH)
+    reach = binary_dilation(lm, iterations=C410_REACH if C410_VOIDWATER and pvs.XDRAW else FAR_REACH)
+    if C410_VOIDWATER:
+        _sk = sea_kinds(across, down)
+        reach0 = binary_dilation(lm, iterations=FAR_REACH)
     out = []
     b = FAR_SIZE // ROAD_UNIT                  # road cells per block side
     for bz in range(0, h - b + 1, b):
@@ -1882,6 +3235,8 @@ def far_water_blocks(across, down):
             y = max(wh.get(k, WATER_Y) for k in cells)
             out.append((bx * ROAD_UNIT - half_x + FAR_SIZE // 2 - ROAD_UNIT // 2, y,
                         half_z - bz * ROAD_UNIT - FAR_SIZE // 2 + ROAD_UNIT // 2))
+            if C410_VOIDWATER and (any(_sk.get(k) != "water" for k in cells) or not reach0[bz + b // 2, bx + b // 2]):
+                _C410.setdefault("far", set()).add(out[-1][::2])     # a C410 plane (void / basin cells or beyond FAR_REACH)
     return out
 
 
@@ -2389,6 +3744,52 @@ def cell_slopes(world, cells, choice):
 
 
 FULL = (-750, -750, 750, 750)             # a plane's footprint inside the cell (px0, pz0, px1, pz1)
+
+
+# C495 (Infrastructure #177, 18.11., user probe 54 snap 24, Chicago's underground streets: 'low-quality wall textures; a drivable
+# area, use high-quality textures'): the walls / pillars there (DARKBIT 64x64 -> 32x32, DARKBIT2 64x32 -> 16x16, DTGENU11 / 12 / 24
+# 64x64 -> 16x32, ...) lost to the per-area budget like any facade. Driver 2 marks its tunnel pieces MODEL_FLAG_INDOORS (flags2
+# 0x100; REDRIVER2 uses it to stop the rain there, Driver 1 likewise). CHI_C495=1: the textures of every model listed in a cell
+# that holds such a model are protected (polish_tex.protected: halved only when nothing else is left). Output changes only
+# with the switch (Chicago: 10 textures; Havana / Las Vegas / Rio have no INDOORS model -> unchanged).
+C495_TUNNELTEX = os.environ.get("CHI_C495", "0") == "1"
+
+
+def c495_tunnel_textures() -> set:
+    import collections
+    from models import POLY_SIZES as _PS
+    import d2cells
+    _h, _s, objects, refs = d2cells.extract(D2_LEV)
+    lev = Lev.parse(open(D2_LEV, "rb").read())
+    import models as _M
+    allm = {**_M.inmem_models(lev)[0], **_M.area_models(lev)}
+    cells = collections.defaultdict(set)
+    for k, o in objects.items():
+        for c in refs[k]:
+            cells[c].add(o.model)
+    mods = set()
+    for ms in cells.values():
+        if any(allm.get(m) is not None and allm[m].flags2 & 0x100 for m in ms):
+            mods |= ms
+    from textures import TexInfo
+    ti = TexInfo.parse(lev.loadtime.get(34).data)
+    tn = lev.loadtime.get(5).data
+    out = set()
+    for mi in mods:
+        m = allm.get(mi)
+        if m is None or m.shape_flags & 0x4000:          # sprites (trees) are not tunnel surfaces
+            continue
+        src = allm.get(m.instance_number, m) if m.instance_number >= 0 else m
+        q = src.poly_block
+        for _ in range(src.num_polys):
+            t = src.data[q] & 31
+            if t in (4, 5, 7, 9, 10, 11, 17, 20, 21, 22, 23) and src.data[q + 1] != 0xFF and src.data[q + 1] < ti.num_pages:
+                d = ti.details[src.data[q + 1]]
+                if src.data[q + 2] < len(d):
+                    off = d[src.data[q + 2]][1]
+                    out.add(tn[off: tn.index(b"\0", off)].decode("latin-1").upper())
+            q += _PS.get(t, 4)
+    return out
 
 
 def refine_ramps(world, grid, choice, kinds):
@@ -3099,6 +4500,8 @@ def road_values(world):
             front = nxt
         print("road map: %d building-block cells follow their nearest street's level (%d raised)"
               % (len(done), sum(1 for k in done if choice[k][0] <= -HEIGHT_DEADBAND)))
+    if C486_FLAT or C514_DRYVOID:
+        c486_c514(world, grid, choice, kinds)
     if "keep_rail" not in EXPERIMENT:
         # rail cuts (user R10: the trench under c20_p2n's bridge is railway): a bridge
         # over it keeps only its street, the rail floor stays but feeds no guard planes
@@ -3129,6 +4532,17 @@ def road_values(world):
     if "no_trench" not in EXPERIMENT:
         trench_rule(world, grid, choice, kinds)
     world["extra_slopes"] = trench_ends(world, grid, choice, kinds) if "no_trenchends" not in EXPERIMENT else {}
+    if C557_Y and world.get("c486") and "c486_level" in world:   # C557 (#188 r6, user 20.11. 'make sure the plane is even'):
+        _y, _n = world["c486_level"], 0                          # the trench passes above re-levelled 8 hole cells (a 328
+        for k in world["c486"]:                                  # seam on the south edge) -> the whole hole back to its floor
+            if choice.get(k) != (_y, 0):
+                _n += 1
+                choice[k] = (_y, 0)
+            if grid.get(k) and grid[k] != [(_y, 0)]:
+                grid[k] = [(_y, 0)]
+            if isinstance(world["extra_slopes"], dict):
+                world["extra_slopes"].pop(k, None)
+        print("road map: C557 %d hole cells re-levelled to the floor %d after the trench passes" % (_n, -_y))
     raised = {k for k, (gy, t) in choice.items() if t not in (6, 9) and gy <= -HEIGHT_DEADBAND}
     under = {k for k, lv in grid.items() if k not in raised and choice[k][1] not in (6, 9)
              and any(t not in (6, 9) and gy <= -DECK_HEIGHT for gy, t in lv)}
@@ -3249,6 +4663,8 @@ def spoolinfo_lump(base_sp_raw: bytes, base_sp: SpoolInfo, world, areas, slots, 
             gfx, moff, msize, ntp = areas[a]
             out += struct.pack("<4H8B", gfx, moff, 0, 0, msize, 0, ntp, 0, 0, 0, 0, 0)
             pages = [] if "no_area_tex" in EXPERIMENT else world["res"].area_pages.get(a, [])
+            if len(pages) > 16:   # C464 (3) (#167): 16 bytes per area row; more shifted every later row
+                raise RuntimeError("C464: area %d needs %d texture pages, Driver 1's row holds 16" % (a, len(pages)))
             tp += bytes(pages) + b"\xff" * (16 - len(pages))
         else:
             out += bytes(16)
@@ -3261,6 +4677,16 @@ def spoolinfo_lump(base_sp_raw: bytes, base_sp: SpoolInfo, world, areas, slots, 
     if os.environ.get("CHI_S4", "0") == "1":
         pvs_bufs = s4_pvs_buffers(world, offsets, records)
     out += struct.pack("<4i", *slots) + struct.pack("<4i", *objs) + struct.pack("<4i", *pvs_bufs)
+    # C464 (1) (#167): the engine reads spoolinfo_offsets in the loaded lump. Its 2 x 2 window (FUN_80032F98 = D2's
+    # CheckValidSpoolData, FUN_80030198 look-ahead) reads region + 1 + regions_across unchecked: from the top region row
+    # that is past the table (16 x 21: up to index 352 of 336) = the records' size word / record bytes. C196 (exe) guards
+    # CheckUnpackNewRegions (index >= num_regions = empty) and clamps ControlMap, so those reads only compare / set a flag;
+    # CHI_C464_RPAD=1 (default OFF, output changes) makes them explicit: regions_across + 1 entries of 0xFFFF after the
+    # table (num_regions in MAP stays rx * rz; the lump's count covers them, so RegionSpoolInfo follows).
+    if len(offsets) != world["rx_n"] * world["rz_n"]:
+        raise RuntimeError("C464: %d spool offsets for %d x %d regions" % (len(offsets), world["rx_n"], world["rz_n"]))
+    if os.environ.get("CHI_C464_RPAD") == "1":
+        offsets = list(offsets) + [0xFFFF] * (world["rx_n"] + 1)
     out += struct.pack("<i", len(offsets)) + struct.pack("<%dH" % len(offsets), *offsets)
     out += struct.pack("<i", len(records)) + records
     return bytes(out)
@@ -3307,6 +4733,31 @@ def polish_overlay(base_lump: bytes) -> bytes:
     data, prm = polish_map.lump(D2_LEV, base_lump)
     print("minimap: Driver 2 overlay map, %d bytes, exe table words for CITY 3: %s" % (len(data), prm[:6]))
     return data
+
+
+def c274_chairs(chi, base):
+    """C274 (Infrastructure #82 09.11.; CHI_C274_CHAIRS=1, default OFF = the base city's chair lump as before): Driver 2's own
+    seats (REDRIVER2 pedest.c ProcessChairLump: LUMP_CHAIR 33, {int x, z; short rotation; char index, pad}, ended by rotation
+    9999 = Driver 1's record) in Driver 1 coordinates, so Driver 1's seated peds (FUN_80060E4C) sit on Driver 2's benches and
+    not on LA's spots in Driver 2's water / buildings. PS1-native form of the plugin's runtime list (CHI_C274 +
+    c274_chairs.bin); untested in a level build."""
+    if os.environ.get("CHI_C274_CHAIRS", "0") != "1":
+        return base.inmem.get(L_CHAIR).data
+    d = b""
+    for sec in (chi.loadtime, chi.inmem):
+        for l in sec.lumps:
+            if l.type == L_CHAIR:
+                d = l.data
+    out = bytearray()
+    for o in range(0, len(d) - 11, 12):
+        x, z, rot, _i, _p = struct.unpack_from("<iihbb", d, o)
+        if rot == 9999:
+            break
+        x1, z1 = ws.to_d1(x, z)
+        out += struct.pack("<iih2x", x1, z1, rot)
+    out += struct.pack("<iih2x", 0, 0, 9999)
+    print("c274: %d Driver 2 seats in the chair lump" % (len(out) // 12 - 1))
+    return bytes(out)
 
 
 def convert(out_path: str):
@@ -3379,6 +4830,10 @@ def convert(out_path: str):
         _cm, _ = inmem_models(chi)
         _per = {a: sum(len(_cm[m].data) for m in _cm if a in world["model_vis"].get(m, ())) for a in world["used_areas"]}
         print("PACKSTAT in-memory model bytes visible per area (D2 sizes): %s; whole lump %d" % (_per, sum(len(m.data) for m in _cm.values())))
+    if C495_TUNNELTEX:                               # C495 (#177): tunnel textures halved last (polish_tex.protected)
+        import polish_tex as _pt495
+        _pt495.C495_NAMES.update(c495_tunnel_textures())
+        print("C495 tunnel textures protected: %d %s" % (len(_pt495.C495_NAMES), sorted(_pt495.C495_NAMES)))
     res = repack(chi, base, world["model_vis"], None if "no_near" in EXPERIMENT else world["model_near"], cars)
     import polish_pages                              # CHI_POLISH_SHAREDPAGES=1 (Polish, C45)
     if polish_pages.enabled():
@@ -3507,7 +4962,17 @@ def convert(out_path: str):
     if LOW_WALLS:
         LOW_WALL_IDS.clear()
         LOW_WALL_IDS.update(low_wall_models(world["obj_list"], {i: ws.scale_model(m.data) for i, m in models0.items()}, world))
+    import d1models as _d1m                         # C429 / C432 (#143 helper): models placed in the world
+    if _d1m.C43X_ON:
+        _d1m.C43X_PLACED = {o.model for o in world.get("obj_list", [])}
+        _n43 = model_names(chi)                     # #150: event-drawn models never flagged (d1models.C43X_EVENT_NAMES)
+        _ev43 = {i for i in _d1m.C43X_PLACED if 0 <= i < len(_n43) and _n43[i] in _d1m.C43X_EVENT_NAMES}
+        _d1m.C43X_PLACED -= _ev43
+        print("C429/C432 near flags: event-drawn models left plain: %s" % sorted((i, _n43[i]) for i in _ev43))
     models_lump, names_lump, lod_lump, area_data, count, cmem, carea = build_models(chi, base, res)
+    for _o in world["obj_list"] if C464_REBASE else ():   # C464 (4) CHI_C464_TALL: placements follow the rebased models
+        if _o.model in C464_REBASE:
+            _o.y -= C464_REBASE[_o.model]
     fallback = res.remap[next(iter(res.remap))]
     subdiv_lump = remap_subdivision(ws.scale_subdivision(chi.inmem.get(L_SUBDIV).data, subdiv_textures(cmem, carea)),
                                     cmem0, models0, res.remap, fallback)
@@ -3675,7 +5140,7 @@ def convert(out_path: str):
         Lump(L_SUBDIV, subdiv_lump + water_sub),
         Lump(L_ROADSURF, world["roadsurf"]),
         Lump(L_OVERLAY, polish_overlay(base.inmem.get(L_OVERLAY).data)),
-        Lump(L_CHAIR, base.inmem.get(L_CHAIR).data),
+        Lump(L_CHAIR, c274_chairs(chi, base)),
         Lump(L_LOD, lod_lump),
     ])
     # in-memory section budget: the engine keeps these lumps resident (LA ~100 KB; the
@@ -3688,9 +5153,18 @@ def convert(out_path: str):
     tmp = out_path + ".tmp"                 # atomic: test copies must never see a half-written level
     open(tmp, "wb").write(out)
     os.replace(tmp, out_path)
+    if world.get("c486_deep"):                       # C486 (#170): Driver 2 surface cells of the flattened deep land
+        open(out_path + ".c486.bin", "wb").write(c486_surface_cells(world))
+    elif os.path.exists(out_path + ".c486.bin"):
+        os.remove(out_path + ".c486.bin")
     if STABLE_PAGES:                                 # Polish C45: stable page indices for the skip-resident patch
         import json
         open(out_path + ".stable.json", "w").write(json.dumps({"stable_pages": STABLE_PAGES}))
+    if getattr(res, "hrt", None) is not None:        # C334 (#106): full-size originals of the halved textures (PC only)
+        import texrepack as _trp
+        _hb = _trp.c334_blob(res.hrt)
+        open(out_path + ".hrt.bin", "wb").write(_hb)
+        print("C334: %d halved textures, full-size table %d KB -> %s" % (len(res.hrt), len(_hb) // 1024, out_path + ".hrt.bin"))
     import polish_carmix
     if polish_carmix.enabled():                      # Polish C42 step 1: civ damage rows (slots 0-2) for build_package
         den = os.path.splitext(D2_LEV)[0] + ".DEN"
@@ -3732,6 +5206,8 @@ def convert(out_path: str):
             # index, Driver 2 model, half x, half z (colBox x SCALE), centre x, centre z (= the body's cog shift, the
             # converted body's centre relative to the car origin; D1 units). Pursuer narrowing (x 14/16) stays engine-side.
             rows = polish_cars.carbox_rows(lcf)
+            if len(rows) > 16:    # C464 (2) (#167): driver_chicago.c / the exe C150 table hold 16; more = all rows ignored
+                raise RuntimeError("C464: %d car_cbx rows, the plugin / exe C150 table hold 16" % len(rows))
             open(out_path + ".cbx.bin", "wb").write(polish_cars.carbox_blob(rows))
             print("car-car boxes (C150): %d rows -> %s" % (len(rows), out_path + ".cbx.bin"))
         # C42 r3: wheel size per car (D2 CAR_COSMETICS wheelSize x SCALE; tread +-size, rim size * 1.4142 like D2 cars.c):
@@ -3784,9 +5260,7 @@ def convert(out_path: str):
             print("specials: %d bytes -> %s" % (len(sa), out_path + ".spc.bin"))
             # M3 (Infrastructure, C82 SPTW per city): <lev>.spt.bin = "SPT1", n, civilian reference twistRateY (D2 model 1),
             # then n x {model, twistRateY} from the city's LCF (CAR_COSMETICS +230); Chicago = the plugin's old table
-            spt = struct.pack("<3i", 0x31545053, len(polish_specials.SPECIALS), struct.unpack_from("<h", lcf, offs[1] + 230)[0])
-            for m_ in polish_specials.SPECIALS:
-                spt += struct.pack("<2i", m_, struct.unpack_from("<h", lcf, offs[m_] + 230)[0])
+            spt = polish_specials.spt_blob(lcf, offs)       # C165: + twistRateZ with CHI_POLISH_SPTZ=1
             open(out_path + ".spt.bin", "wb").write(spt)
             if os.environ.get("CHI_POLISH_SPCSHADOW") == "1":
                 # cheats 6: <lev>.sps.bin = "SPS1", n, then n x {model, 4 x (x, z)} = Driver 2's cPoints[0..3] (handling.c

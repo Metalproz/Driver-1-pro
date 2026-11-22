@@ -1,0 +1,104 @@
+--- devtest/infra114_tools/rt_orig/cdrom.c	2026-11-11 17:13:10.572737900 +0100
++++ psxrecomp/runtime/src/cdrom.c	2026-11-11 17:13:18.239402200 +0100
+@@ -63,6 +63,8 @@
+ static uint8_t irq_enable;
+ static uint8_t irq_flag;
+ static CdromLidState s_lid;
++static char s_c355_boot_cue[1024];   /* driver_personal #114 C355: the boot image (cdrom_init) */
++extern void mod_runtime_suspend_disc_patches(int on);   /* mod_runtime.cpp (driver_personal #114 C355) */
+ static int s_lid_irq_pending;
+ 
+ /* Disc license region string returned in GetID's last four response bytes
+@@ -2892,6 +2894,8 @@
+     cdrom_debug_clear_sector_history();
+ 
+     if (cue_path) {
++        /* driver_personal #114 C355: the boot image, for psx_mod_swap_disc(NULL) */
++        snprintf(s_c355_boot_cue, sizeof s_c355_boot_cue, "%s", cue_path);
+         /* Rematch re-opens the same disc; close the prior handle first. */
+         if (iso_handle) {
+             iso_close(iso_handle);
+@@ -2913,6 +2917,42 @@
+     return has_disc();
+ }
+ 
++/* driver_personal #114 C355 (Driver 2's FMVs): a trusted plugin mounts another image while the guest is between two
++ * programs (Driver 1 hands over to Driver 2's FMV.EXE, which runs its own CdInit + file lookups), and the boot image
++ * again afterwards (NULL / ""). No lid cycle (the guest is not polling the drive), streams stopped as on a replace; while
++ * any image other than the boot one is mounted the package disc patches / overlays are suspended (they are LBA-based
++ * claims on the boot image: on another image their expected-byte guards would fail and disable every overlay).
++ * Host-only (M8: a real PS1 asks for the Driver 2 disc and the player swaps it, as Driver 2 does). Returns 1 on success. */
++int cdrom_mod_swap_disc(const char* cue_path) {
++    void* replacement;
++    void* previous;
++    const char* path = (cue_path && cue_path[0]) ? cue_path : s_c355_boot_cue;
++    int boot = !(cue_path && cue_path[0]);
++    if (!path[0] || psx_netplay_active())
++        return 0;
++    replacement = iso_open(path);
++    if (!replacement)
++        return 0;
++    stop_read_stream();
++    stop_cdda_playback();
++    xa_reset_decode();
++    spu_cd_audio_reset();
++    clear_sector_buffer();
++    cdrom_clear_pending_dataready();
++    reading = 0;
++    previous = iso_handle;
++    iso_handle = replacement;
++    last_valid_subq_available = 0;
++    subq_replacements_active = iso_has_subq_replacements(iso_handle);
++    if (subq_replacements_active)
++        update_last_valid_subq(0);
++    mod_runtime_suspend_disc_patches(!boot);
++    if (previous)
++        iso_close(previous);
++    trace_cdrom('W', 1, iso_sector_count(iso_handle), (uint32_t)iso_track_count(iso_handle));
++    return 1;
++}
++
+ int cdrom_replace_disc(const char* cue_path, const char scex[4]) {
+     void* replacement;
+     void* previous;
+--- devtest/infra114_tools/rt_orig/mod_runtime.cpp	2026-11-11 17:13:10.580759100 +0100
++++ psxrecomp/runtime/src/mod_runtime.cpp	2026-11-11 18:54:40.149558300 +0100
+@@ -1496,9 +1496,17 @@
+     g_mod_entry_skip_once = address;
+ }
+ 
++/* driver_personal #114 C355: package disc patches / overlays off while a plugin has another image mounted
++ * (cdrom_mod_swap_disc; the claims are LBA-based on the boot image) */
++static int g_c355_disc_patches_suspended;
++extern "C" void mod_runtime_suspend_disc_patches(int on) { g_c355_disc_patches_suspended = on ? 1 : 0; }
++extern "C" int cdrom_mod_swap_disc(const char* cue_path);
++extern "C" int psx_mod_swap_disc(const char* cue_path) { return cdrom_mod_swap_disc(cue_path); }
++
+ extern "C" int mod_runtime_disc_overlay_covers(uint32_t lba) {
+     using namespace PSXRecompV4;
+     RuntimeMods& s = state();
++    if (g_c355_disc_patches_suspended) return 0;
+     if (!s.initialized || !s.disc_enabled || s.disc_guard_failed) return 0;
+     return s.user_overlay_index.count(lba) || s.raw_overlay_index.count(lba);
+ }
+@@ -1507,6 +1515,7 @@
+                                                uint8_t* bytes, uint32_t size) {
+     using namespace PSXRecompV4;
+     RuntimeMods& s = state();
++    if (g_c355_disc_patches_suspended) return;
+     if (!s.initialized || !s.disc_enabled || s.disc_guard_failed ||
+         !bytes || size == 0) return;
+     /* Raw Mode2 Form1 reads are also the source of the 2048-byte logical
+--- devtest/infra114_tools/rt_orig/mod_plugins.h	2026-11-11 17:13:10.589262500 +0100
++++ psxrecomp/runtime/include/mod_plugins.h	2026-11-11 17:13:10.653423700 +0100
+@@ -56,6 +56,9 @@
+ /* driver_personal C224: an activation plugin asks for the BIOS boot-skip (as settings.toml fast_boot = true); main.cpp
+  * reads it after mod activation, before the BIOS tier is configured. Host-only. */
+ void psx_mod_request_boot_skip(void);
++/* driver_personal #114 C355: mount another disc image (cue path) while the guest is between programs, NULL / "" = the
++ * boot image again; no lid cycle; package disc patches are suspended while another image is mounted. 1 = done. Host-only. */
++int psx_mod_swap_disc(const char* cue_path);
+ void psx_mod_set_cpu_overclock(uint32_t percent);
+ /* While the overclock is on: advance guest time to the next vblank (a hooked frame-wait poll). Returns the skipped
+  * cycles, 0 when off / a vblank IRQ is pending / nothing to skip. */
+# + runtime/include/mod_runtime.h: void mod_runtime_suspend_disc_patches(int on); (after mod_runtime_disc_overlay_covers)

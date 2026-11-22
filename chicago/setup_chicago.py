@@ -42,28 +42,44 @@ LOGS = os.path.join(inputs.CACHE, "logs")
 # 30.10. (ship of probe 'd2 cities 7', user go via Strategy): + Polish's chi8 / hav10 / vegas7 / rio6 switches: player
 # shadow sidecar (C138), light rows with the cog shift (C145), D2 ride rows (C144), Las Vegas' day civilians for both
 # times (C146 'day' until per-time civilian assets ship); Las Vegas converts with CHI_CLUT_MARGIN=3 (vegas4..7).
+# 02.11. (ship of probe 'd2 cities 25', Infrastructure #15): + Polish's chi9..chi13 / hav11..hav15 / vegas8..vegas12 /
+# rio7..rio11 switches: C152 SMOKEFIX, C147 CARHDR=day, D2TRAFFIC=1 (per-time civilians), C151 FITLARGE + player FITANGLE 5,
+# C159 EXHAUST, C162 RIDEEXACT, C165 SPTZ, C150 CARBOX, C146 CYCLE; package side: C174 dawn/dusk + LA rain skies, C157 car packs (car_packs()).
 RECIPE = {"CHI_ROADS": "1", "CHI_S4": "1", "CHI_POLISH_D2CARS": "1", "CHI_POLISH_CARMIX_HALF": "1",
           "CHI_POLISH_S1_SLOT15": "1", "CHI_POLISH_STREAM_INMEM": "1", "CHI_POLISH_SPECDMG": "1",
           "CHI_POLISH_SPCRIDE": "d2wheel", "CHI_POLISH_SPCSHADOW": "1", "CHI_POLISH_PLAYERSHADOW": "1",
-          "CHI_POLISH_LIGHTCOG": "1", "CHI_POLISH_WHEELROAD": "1", "CHI_POLISH_D2TRAFFIC": "day"}
+          "CHI_POLISH_LIGHTCOG": "1", "CHI_POLISH_WHEELROAD": "1", "CHI_POLISH_D2TRAFFIC": "1",
+          "CHI_POLISH_SMOKEFIX": "1", "CHI_POLISH_CARHDR": "day", "CHI_POLISH_FITLARGE": "1", "CHI_POLISH_CARS_FITANGLE": "5",
+          "CHI_POLISH_EXHAUST": "1", "CHI_POLISH_RIDEEXACT": "1", "CHI_POLISH_SPTZ": "1",
+          "CHI_POLISH_CARBOX": "1", "CHI_POLISH_CYCLE": "1",   # C150 .cbx.bin / C146 .cyc.bin sidecars (chi8 / chi9 on)
+          # 08.11. (ship of probe 'd2 cities 44', Infrastructure #70): + C234 (#59) = the chi16 / hav16 / vegas13 / rio12 set:
+          # tile shape flag fix, level-100 gates dropped, Chicago bridge roads (BRIDGEROADS acts on Chicago only)
+          "CHI_C234_TILEFLAG": "1", "CHI_C234_LEVEL100": "1", "CHI_C234_BRIDGEROADS": "1",
+          # 09.11. (ship of probe 'd2 cities 45', Infrastructure #80): + the var_m45_* set (#73's conv45) for all 4 cities:
+          # C261 D2 lane roads, C258 collision spheres, C259 water tiles in their own cell + hidden land-gap water dropped
+          # (Chicago / Rio extras in CITIES below)
+          "CHI_C261_ROADS": "1", "CHI_C258_SPHERE": "1", "CHI_C259_SPAN": "1", "CHI_C259": "1"}
 NIGHT_RECIPE = {"CHI_NIGHT_MOON": "1"}
 XD_RECIPE = {"CHI_POLISH_XDRAW": "1"}
 PACKAGE_RECIPE = {"CHI_SLOT": "1", "CHI_MENU_PAGES": "1", "CHI_XD_LEVELS": "1"}
 # shipped cities: tag (level / staging name), extra converter env, the build_package switches for its day / night level
 # (None = the main --chicago / --night arguments), the inputs it needs
 CITIES = [
-    dict(tag="chicago", env={}, pkg=None, needs=("d2_CHICAGO.LEV", "d2_CHICAGO_night.lev")),
+    # 45 ship (#80): Chicago = C240 event textures, C253 piers + deck textures, long-polygon subdivision 6000 (var_m45_chi)
+    dict(tag="chicago", env={"CHI_C240_EVTEX": "1", "CHI_C253_PIERS": "1", "CHI_C253_DECKTEX": "1",
+                             "CHI_POLISH_SUBDIV_LONG": "6000"}, pkg=None, needs=("d2_CHICAGO.LEV", "d2_CHICAGO_night.lev")),
     dict(tag="havana", env={"CHI_CITY": "HAVANA"}, pkg=("CHI_HAVANA_DAY", "CHI_HAVANA_NIGHT"),
          needs=("d2_HAVANA.LEV", "d2_HAVANA_night.lev")),
-    dict(tag="vegas", env={"CHI_CITY": "VEGAS", "CHI_CLUT_MARGIN": "3"}, pkg=("CHI_VEGAS_DAY", "CHI_VEGAS_NIGHT"),
+    # #89 r2: CHI_U2_EVTEX = the D2 mission event models' textures resident (TRAIN, DETONATOR, CHOPPER*, FOAM, ROTOR)
+    dict(tag="vegas", env={"CHI_CITY": "VEGAS", "CHI_CLUT_MARGIN": "3", "CHI_U2_EVTEX": "1"}, pkg=("CHI_VEGAS_DAY", "CHI_VEGAS_NIGHT"),
          needs=("d2_VEGAS.LEV", "d2_VEGAS_night.lev")),
-    dict(tag="rio", env={"CHI_CITY": "RIO"}, pkg=("CHI_RIO_DAY", "CHI_RIO_NIGHT"),
+    dict(tag="rio", env={"CHI_CITY": "RIO", "CHI_C254_RIOSEA": "1", "CHI_U2_EVTEX": "1", "CHI_U2_KEEPDET": "1"}, pkg=("CHI_RIO_DAY", "CHI_RIO_NIGHT"),
          needs=("d2_RIO.LEV", "d2_RIO_night.lev")),
 ]
 # switches that do not change a converted level (package/test plumbing)
 NOT_LEVEL = {"CHI_PKG_DIR", "CHI_START", "CHI_TEST_BUILD", "CHI_SETUP_CACHE", "CHI_SLOT", "CHI_NIGHT", "CHI_MENU_PAGES",
              "CHI_LEV", "CHI_SKY", "CHI_PREVIEW", "CHI_MAP_FRAME", "CHI_PATCHED_EXE", "CHI_COSMETICS_DAY",
-             "CHI_COSMETICS_NIGHT", "CHI_POLISH_MUSIC", "CHI_D2_LEV", "CHI_INPUTS"}
+             "CHI_COSMETICS_NIGHT", "CHI_POLISH_MUSIC", "CHI_D2_LEV", "CHI_INPUTS", "CHI_C206", "CHI_C206_NO_NEWTOWN", "CHI_C206_BPP", "CHI_C206_COVERS", "CHI_TANNER", "CHI_C210", "CHI_U2"}
 
 
 def converter_sources():
@@ -179,6 +195,73 @@ def la_day(env: dict, force: bool, stream: bool = False) -> str:
     return out
 
 
+# C157 car select (02.11. ship of probe 'd2 cities 25'): the package's car packs (CHI_CARPACKS) are built from the player's
+# Driver 1 + Driver 2 discs with Polish's polish_carpack.py (= work/polish_carpacks_6: D1 cities --d1 all + the 39 Driver 2
+# models, Interview m07 with New York m08's '8' paint; its own RECIPE fills the level switches), cached like the levels:
+# <setup cache>/out/carpacks_<key>/. The Euro Demo 43 Buick comes from build_package (optional disc), not from here.
+# 03.11. (ship of probe 'd2 cities 29', Infrastructure #18): + CHI_POLISH_D1AIRULE=1 (C192: Driver 1 packs carry the
+# DMGR rule word 2 = packs_7 / packs_8 recipe; Design's car names come from CAR_NAMES).
+# C213 (e) (Infrastructure #38 06.11., user review of probe 41): Interview m07 back to its original grey (CHI_POLISH_IV7=grey =
+# ny8's geometry, one flat grey paint; = work/polish_carpacks_9).
+CARPACK_RECIPE = {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1"}
+# C227 (Infrastructure #57 07.11.): "1" = after polish_carpack.py, Design's slim low models (design/lowpoly/make_lowpoly.py
+# --slim --inplace) go into every Driver 1 player-car pack without an MLOW (= work/polish_carpacks_10 from packs_9)
+C227_LOWS = "1"                                  # 08.11. (ship of probe 44, #70): flipped = work/polish_carpacks_10
+LOWPOLY = os.path.join(HERE, "..", "design", "lowpoly")
+CAR_NAMES =os.path.join(HERE, "..", "design", "previews", "car_names.json")
+
+
+def car_packs_key() -> str:
+    from modulefinder import ModuleFinder
+    mf = ModuleFinder(path=[HERE])
+    mf.run_script(os.path.join(HERE, "polish_carpack.py"))
+    here = os.path.normcase(HERE)
+    h = hashlib.md5()
+    for f in sorted(m.__file__ for m in mf.modules.values()
+                    if m.__file__ and os.path.normcase(os.path.dirname(os.path.abspath(m.__file__))) == here) + [CAR_NAMES]:
+        if os.path.exists(f):
+            h.update(os.path.basename(f).encode() + b"\0" + open(f, "rb").read())
+    h.update(repr(sorted(CARPACK_RECIPE.items())).encode())
+    if C227_LOWS == "1":                         # C227: the low-model generator is part of the packs
+        for f in sorted(glob.glob(os.path.join(LOWPOLY, "*.py"))):
+            h.update(os.path.basename(f).encode() + b"\0" + open(f, "rb").read())
+    for name in sorted(inputs.INPUTS):
+        h.update(inputs.INPUTS[name][3].encode())
+    return h.hexdigest()[:10]
+
+
+def car_packs(force: bool, stream: bool = False) -> str:
+    out = os.path.join(OUT, "carpacks_%s" % car_packs_key())
+    if os.path.isdir(out) and os.path.exists(os.path.join(out, ".done")) and not force:
+        print("car packs: cached %s" % out)
+        return out
+    shutil.rmtree(out, ignore_errors=True)
+    os.makedirs(LOGS, exist_ok=True)
+    log = os.path.join(LOGS, "%s-carpacks.log" % time.strftime("%m%d-%H%M%S"))
+    e = {k: v for k, v in os.environ.items() if not k.startswith("CHI_")}
+    e.update(CARPACK_RECIPE, CHI_INPUTS=os.environ.get("CHI_INPUTS", "disc"))
+    t0 = time.time()
+    print("car packs: building (log %s) ..." % log, flush=True)
+    with open(log, "w", encoding="utf-8", errors="replace") as f:
+        r = subprocess.run([sys.executable, "polish_carpack.py", out, "--d1", "all"], cwd=HERE, env=e,
+                           stdout=f, stderr=subprocess.STDOUT)
+    if r.returncode:
+        tail = open(log, encoding="utf-8", errors="replace").read().splitlines()[-8:]
+        raise SystemExit("car packs failed (exit %d):\n  %s" % (r.returncode, "\n  ".join(tail)))
+    if C227_LOWS == "1":                         # C227: Design's slim low models into the packs without one
+        with open(log, "a", encoding="utf-8", errors="replace") as f:
+            r = subprocess.run([sys.executable, os.path.join(LOWPOLY, "make_lowpoly.py"), "--slim", "--inplace"], cwd=LOWPOLY,
+                               env=dict(e, CHI_LOWPOLY_PACKS=out), stdout=f, stderr=subprocess.STDOUT)
+        if r.returncode:
+            raise SystemExit("car packs: make_lowpoly.py failed (exit %d), log %s" % (r.returncode, log))
+    open(os.path.join(out, ".done"), "w").write("ok\n")
+    print("car packs: %s (%.0f s)" % (out, time.time() - t0), flush=True)
+    for old in glob.glob(os.path.join(OUT, "carpacks_*")):
+        if os.path.normcase(old) != os.path.normcase(out):
+            shutil.rmtree(old, ignore_errors=True)
+    return out
+
+
 def md5(path: str) -> str:
     return inputs._md5(path)
 
@@ -250,7 +333,8 @@ def feature_guard(old_pkg: str, new_pkg: str):
     """A rebuild never ships less than the installed package: missing levels / cities / features fail loudly."""
     if not os.path.isdir(old_pkg):
         return
-    lost = sorted(package_features(old_pkg) - package_features(new_pkg))
+    # C224 (Infrastructure #55): Driver 1 Pro packages drop the classic-menu options 'city' / 'menu' on purpose
+    lost = sorted(package_features(old_pkg) - package_features(new_pkg) - {"feature city", "feature menu"})
     if lost:
         raise SystemExit("the new package would drop %d item(s) the installed one has: %s (installed package kept)"
                          % (len(lost), ", ".join(lost[:12])))
@@ -261,8 +345,14 @@ def feature_guard(old_pkg: str, new_pkg: str):
 # hidden before it loads the mods: exit 0 = the build's Chicago package is current (boot at once), 10 = it must be
 # (re)built; then it runs the same command without --check in a visible console and boots afterwards.
 AUTO_RECIPE = dict(RECIPE, CHI_POLISH_MUSIC="1",         # user 16.10.: Chicago music on in the player's build
-                   CHI_POLISH_D2BANKS="1")               # C143 (30.10. ship): Driver 2's model -> bank map (package time)
-AUTO_PACKAGE = dict(PACKAGE_RECIPE)
+                   CHI_POLISH_D2BANKS="1",               # C143 (30.10. ship): Driver 2's model -> bank map (package time)
+                   CHI_POLISH_SKY_DAWNDUSK="1",          # C174 (02.11. ship): Driver 2 dawn / dusk skies (package time)
+                   CHI_POLISH_SKY_LARAIN="1")            # C174 (02.11. ship): LA's own rain sky (package time)
+# 06.11. (ship of probe 'd2 cities 39', Infrastructure #29): + C206 selector pictures and C204 1c Driver 2 Tanner
+# (tanner.tpk) in the player's package, as in the probe env
+# 06.11. (candidate 'd2 cities 41', Infrastructure #35): + C210 car-pack twins (<stem>_x.cpk) + assets/c210.bin
+# 08.11. (ship of probe 'd2 cities 44', Infrastructure #70): + C227 level-car lows (assets/c227_lows.bin)
+AUTO_PACKAGE = dict(PACKAGE_RECIPE, CHI_C206="1", CHI_TANNER="1", CHI_C210="1", CHI_C227_LOWS="1")
 STAMP = "setup_stamp.txt"
 
 
@@ -288,7 +378,9 @@ def auto_state():
                 problems.append("%s: not %s" % (p, inputs.PROFILES[key]["title"]))
         except SystemExit as e:
             problems.append(str(e))
-    h = hashlib.md5((code_key() + "\0" + inputs.d1_image()).encode())
+    demo = reg.get("d1demo")                         # C173: the optional Euro Demo 43 disc (added / removed -> rebuild)
+    demo = "%s|%d" % (demo, os.path.getsize(demo)) if demo and os.path.exists(demo) else "-"
+    h = hashlib.md5((code_key() + "\0" + inputs.d1_image() + "\0" + demo).encode())
     chicago = not problems
     return chicago, "; ".join(problems), ("chicago:" if chicago else "no-chicago:") + h.hexdigest()
 
@@ -302,12 +394,26 @@ def code_key() -> str:
             for c in CITIES for xd in (False, True) for tod in ("day", "night")]
     for part in tuple(keys) + (repr(sorted(AUTO_PACKAGE.items())), repr(sorted(AUTO_RECIPE.items())),
                                repr([(c["tag"], sorted(c["env"].items()), c["pkg"]) for c in CITIES])) + \
-            ((la_day_key(env),) if LA_DAY else ()):
+            ((la_day_key(env),) if LA_DAY else ()) + (car_packs_key(),):
         h.update(part.encode() + b"\0")
     package_side = [os.path.join(HERE, f) for f in ("build_package.py", "exe_patches.py", "polish_music.py", "polish_sky.py",
-                                                    "polish_map.py", "polish_cosmetics.py", "inputs.py", "psxiso.py",
-                                                    "worldscale.py", "levfile.py", "mapinfo.py", "d2overlay.py")]
-    for f in package_side + [os.path.join(APP, "disc", "SLUS_008.42")] + sorted(glob.glob(os.path.join(HERE, "..", "design", "previews", "out", "CHICAGO.*"))):
+                                                    "polish_map.py", "polish_cosmetics.py", "inputs.py", "psxiso.py", "polish_d1demo.py",
+                                                    "worldscale.py", "levfile.py", "mapinfo.py", "d2overlay.py", "newtown_cop.py",
+                                                    "c210_scale.py", "c227_lows.py")]   # c227_lows: 44 ship (#70)
+    # C206 (Infrastructure #26): with CHI_C206=1 in AUTO_PACKAGE the selector pictures come from Design's generator at
+    # package time: its scripts + the user's Newtown source image (present or not) key the package instead of the local
+    # design/previews/out/CHICAGO.* (with the switch off the key is unchanged)
+    if AUTO_PACKAGE.get("CHI_C206") == "1":
+        prev = [os.path.join(HERE, "..", "design", "previews", f) for f in ("make_c206.py", "make_previews.py")] +                [os.path.join(HERE, "work", "design_src", "c206", f) for f in ("newtown_user_ref.png", "d2_cover_user_ref.png")]
+        h.update(b"c206\0" + bytes(int(os.path.exists(f)) for f in prev))
+    else:
+        prev = sorted(glob.glob(os.path.join(HERE, "..", "design", "previews", "out", "CHICAGO.*")))
+    # C204 1c (Infrastructure #28): with CHI_TANNER=1 in AUTO_PACKAGE the package carries assets/tanner.tpk from the D2
+    # disc: its extractor (+ the model / texture readers it uses) keys the package (with the switch off the key is unchanged)
+    if AUTO_PACKAGE.get("CHI_TANNER") == "1":
+        h.update(b"c204t\0")
+        prev = prev + [os.path.join(HERE, f) for f in ("tanner_asset.py", "models.py", "texpages.py")]
+    for f in package_side + [os.path.join(APP, "disc", "SLUS_008.42")] + prev:
         if os.path.exists(f):
             h.update(open(f, "rb").read())
     return h.hexdigest()
@@ -360,6 +466,11 @@ def auto(build_dir: str, check: bool) -> int:
         return 0
     chicago, problem, stamp = auto_state()
     stamp += ":" + md5(os.path.join(os.path.abspath(build_dir), "Driver_Recompiled.exe"))[:10]
+    # C224 fix (#55): the package's on-foot claim depends on the build's driver.personal manifest -> part of the stamp
+    pm = os.path.join(os.path.abspath(build_dir), "mods", "packages", "driver.personal", "1.0.0", "manifest.toml")
+    # (only for a manifest WITHOUT on-foot, so an installed package of an older build keeps its stamp and is not rebuilt)
+    if os.path.exists(pm) and 'id = "driver.on-foot"' not in open(pm, encoding="utf-8").read():
+        stamp += ":of0"
     have = open(stamp_file, encoding="utf-8").read().strip() if os.path.exists(stamp_file) else ""
     if have == stamp:
         return 0
@@ -388,6 +499,8 @@ def auto(build_dir: str, check: bool) -> int:
             if LA_DAY:
                 print("\nLos Angeles by day", flush=True)
                 penv["CHI_LA_DAY_LEV"] = la_day(env, False, stream=True)
+            print("\ncar packs", flush=True)
+            penv["CHI_CARPACKS"] = car_packs(False, stream=True)
             print("\ninstalling the package", flush=True)
             cmd, penv = package_cmd_env(levels, penv)
         else:
@@ -490,6 +603,8 @@ def main():
         penv.setdefault(k, v)
     if LA_DAY and "CHI_LA_DAY_LEV" not in penv:
         penv["CHI_LA_DAY_LEV"] = la_day(env, a.force)
+    if "CHI_CARPACKS" not in penv:
+        penv["CHI_CARPACKS"] = car_packs(a.force)
     cmd, penv = package_cmd_env(levels, penv)
     r = subprocess.run(cmd, cwd=HERE, env=penv, capture_output=True, text=True)
     sys.stdout.write("".join("  package: %s\n" % l for l in r.stdout.splitlines()))

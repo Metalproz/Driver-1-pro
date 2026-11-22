@@ -19,10 +19,31 @@ import struct
 import worldscale as ws
 
 
-def build(d2_lev_path: str) -> bytes:
+def c486_kill(lev_path) -> list:
+    """C486 (#170, CHI_C486=1 at package time): the converted level's <lev>.c486.bin cells, [(region, entry)]."""
+    import os
+    f = (lev_path or "") + ".c486.bin"
+    if os.environ.get("CHI_C486") != "1" or not lev_path or not os.path.exists(f):
+        return []
+    b = open(f, "rb").read()
+    magic, n = struct.unpack_from("<4si", b, 0)
+    if magic != b"C486":
+        return []
+    return [struct.unpack_from("<2i", b, 8 + 8 * k) for k in range(n)]
+
+
+def build(d2_lev_path: str, kill=()) -> bytes:
     import d2surface
     S = d2surface.Surface(d2_lev_path)
     regs = sorted(S.regions.items())
+    if kill:                                   # C486: these Driver 2 surface cells read as 'no surface' (sea)
+        bufs = {i: bytearray(b) for i, b in regs}
+        done = 0
+        for r, e in kill:
+            if r in bufs and 8 + 2 * e + 2 <= len(bufs[r]):
+                struct.pack_into("<h", bufs[r], 8 + 2 * e, -1); done += 1
+        regs = sorted(bufs.items())
+        print("d2 surface: C486 %d of %d cells cleared" % (done, len(kill)))
     head = struct.pack("<4s7i", b"D2SF", 1, S.across, S.half_x, S.half_z, int(round(ws.SCALE * 65536)),
                        ws.OFFSET_X, ws.OFFSET_Z)
     head += struct.pack("<2i", len(regs), len(S.curves))

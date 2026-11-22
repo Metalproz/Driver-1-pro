@@ -1,0 +1,65 @@
+--- base/src/cdrom.c
++++ psxrecomp/runtime/src/cdrom.c
+@@ -597,8 +597,17 @@
+     return p < CDROM_MIN_DELAY ? CDROM_MIN_DELAY : p;
+ }
+ 
++/* C260 (driver.personal, 08.11.): the plugin can make accelerated DATA reads dense - the lock's window cadence
++ * (sectors per vblank, 0 = 64) and the data-ready INT1 presentation latency of accelerated reads (0 = the normal
++ * CDROM_IRQ_PRESENT_DELAY; it is armed from the read stream, never from a guest store, so the lost-interrupt hazard
++ * of the command path does not apply). Authentic-speed reads, XA and command responses are unchanged. */
++static int s_c260_lock_rate, s_c260_present;
++void cdrom_lock_set_rate(int per_vblank) { s_c260_lock_rate = per_vblank > 0 ? per_vblank : 0; }
++void cdrom_set_data_present_delay(int cycles) { s_c260_present = cycles > 0 ? cycles : 0; }
++static int s_c260_pause_cap;
++void cdrom_set_lock_pause_cap(int cycles) { s_c260_pause_cap = cycles > 0 ? cycles : 0; }
+ static int lock_period(void) {   /* C211: the lock's windows run at 64 sectors per vblank (C212's instant rate) */
+-    int p = VBLANK_CYCLES_NTSC / 64;
++    int p = VBLANK_CYCLES_NTSC / (s_c260_lock_rate ? s_c260_lock_rate : 64);
+     return p < CDROM_MIN_DELAY ? CDROM_MIN_DELAY : p;
+ }
+ static int apply_speed(int delay) {
+@@ -937,6 +946,7 @@
+     }
+ }
+ 
++static int accelerated_read_active(void);   /* C260 */
+ static void set_irq(int type) {
+     irq_flag = (uint8_t)type;
+     /* New visible CD INT generation: it has not yet been presented to INTC,
+@@ -947,7 +957,9 @@
+      * synchronously inside the guest store that triggered it (see the
+      * CDROM_IRQ_PRESENT_DELAY note). Absolute due — not a slice-relative
+      * countdown (see pending.due_cyc). */
+-    cdrom_irq_present_due = psx_cycle_count + (uint64_t)CDROM_IRQ_PRESENT_DELAY;
++    cdrom_irq_present_due = psx_cycle_count + (uint64_t)(type == CDIRQ_DATA_READY && s_c260_present &&
++                                                         accelerated_read_active()
++                                                         ? s_c260_present : CDROM_IRQ_PRESENT_DELAY);   /* C260 */
+     trace_cdrom('I', 0, (uint32_t)type, 0);
+     /* DEQUEUE: CD response/data event fired (aux = CD irq type). */
+     event_ring_record_aux(EV_DEQ, (uint8_t)SRC_CD_IRQ, (uint32_t)type);
+@@ -2045,6 +2057,10 @@
+     int64_t cycles = 1124584 + (int64_t)lba * 42596 / (75 * 60);
+     if (!(mode_reg & 0x80))
+         cycles *= 2;
++    /* C260: under the frame lock the disc cadence is fictional anyway; a plugin may cap the head-settle wait (Driver 1
++     * waits for it synchronously with CdSync in its area switch: 2-5 frozen vblanks at the D2 cities' LBAs) */
++    if (s_c260_pause_cap > 0 && lock_active() && cycles > s_c260_pause_cap)
++        cycles = s_c260_pause_cap;
+     return (int)cycles;
+ }
+ 
+--- base/include/cdrom.h
++++ psxrecomp/runtime/include/cdrom.h
+@@ -64,6 +64,11 @@
+ int  cdrom_lock_quiet(void);
+ int  cdrom_lock_reading(void);
+ uint64_t cdrom_lock_sectors(void);
++/* C260: dense accelerated data reads (0 = defaults): lock window cadence, data-ready INT presentation latency. */
++#define CDROM_HAS_C260 1
++void cdrom_lock_set_rate(int per_vblank);
++void cdrom_set_data_present_delay(int cycles);
++void cdrom_set_lock_pause_cap(int cycles);   /* C260: cap of a Pause's head-settle latency while the lock is active (0 = none) */
+ /* C230 (driver.personal): accelerated reads wait until the guest has handled the previous sector (no CD DMA running, not
+  * in the exception handler, no CD / DMA interrupt pending). Off unless a plugin sets it (driver.personal: CHI_C230, default on). */
+ void cdrom_set_isr_hold(int on);

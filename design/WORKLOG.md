@@ -6,3 +6,4 @@
 2026-10-28 02:40 | Design | M3 Rio v3 | RIO.* street half now shows Rio's own player car (D2 box truck, C124) from a build-test capture (devtest/design 4490) instead of the Vegas cutout; VEGAS unchanged | design/previews/make_vegas_rio.py, previews/out/RIO.*, design/out/CITIES_sheet.png
 2026-10-28 03:25 | Design | M3 Rio v4 | RIO.* street half = rio2 yellow sedan (D2 model 1) from behind on the promenade, build-test capture on devtest/design 4490, 1:1 crop; top unchanged | design/previews/make_vegas_rio.py, previews/out/RIO.*, design/out/CITIES_sheet.png
 2026-10-30 12:00 | Design | C157 | car thumbnails (83) + 5 contact sheets + Names (Design) table in NOTES, offline | design/previews/render_cars.py, previews/out/cars/*, chicago/NOTES.md
+2026-11-09 18:10 | Design | C287 | done: 3 PRO stamp candidates (A frame, B slab, C seal) over the real main menu, moodboard; awaiting user pick | design/stamp/, design/out/stamp/, design/STAMP_MOODBOARD.md

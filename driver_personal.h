@@ -8,6 +8,7 @@
 const char* dp_app_dir(void);
 /* 1 when a boolean option of this package's feature is true. */
 int dp_option_enabled(const char* feature, const char* option);
+uint32_t dp_unlock_all_calls(void);   /* C288 (#86): vblank calls of Unlock All so far (it is on while this grows) */
 /* FPS / EMU measurement (the overlay's numbers + the stats block for test tools), once per
  * VBlank: called by every always-on vblank plugin with its own id; the first caller owns it. */
 void driver_personal_fps_tick(int caller);

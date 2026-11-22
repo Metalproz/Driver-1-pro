@@ -7,7 +7,11 @@ road, curves: radius) with a travel direction within 90 deg of the car's heading
 distance <= 256 (D2 units), heading within 64/4096 of the lane tangent (<= 3 % of samples may exceed it, as Driver 2's own path
 does), no axis heading on a diagonal / curve, speed (D2 units / frame between samples of one
 car) <= the road's limit (56 / 97 / 138) + 8. Samples off every straight / curve span (inside junctions) are counted apart.
-Prints a summary per car and overall; exit 1 when any lane sample fails."""
+Prints a summary per car and overall; exit 1 when any lane sample fails.
+--phys (C129 phase 3: Driver 2's controller on the physics, NOTES "C129 phase 3 design"): a jump over 3000 between two samples
+of a slot (a ping-in) restarts its speed track; pass = far (> 256) on <= 1 %, heading beyond 128/4096 on <= 3 % (physics
+follows the node path like Driver 2's own cars; lane changes slide 128 per node = ~80/4096), no snap, speed <= limit x 1.15 + 8
+(CivAccel keeps a quarter of its thrust above maxSpeed: a car entering a slower road coasts down, so <= 0.5 % may exceed)."""
 from __future__ import annotations
 
 import csv, math, struct, sys
@@ -98,6 +102,7 @@ def main(argv):
     st, cv, off = load(argv[0])
     if "--off" in argv:
         off = tuple(int(v) for v in argv[argv.index("--off") + 1].split(","))
+    phys = "--phys" in argv
     rows = list(csv.reader(open(argv[1])))
     per = defaultdict(list)
     for r in rows:
@@ -121,13 +126,13 @@ def main(argv):
                 wd, wh = max(wd, e), max(wh, hd)
                 if e > 256:
                     c["far"] += 1
-                if hd > 64:
+                if hd > (128 if phys else 64):
                     c["heading"] += 1
                 if offaxis and h % 1024 == 0 and hd > 16:
                     c["snapped"] += 1                # an axis heading on a diagonal / curve: Driver 1's quadrant snap
-                if prev and f > prev[1]:
+                if prev and f > prev[1] and not (phys and math.hypot(x - prev[2], z - prev[3]) > 3000):
                     sp = math.hypot(x - prev[2], z - prev[3]) / (f - prev[1])
-                    c["speed>lim"] += sp > lim + 8
+                    c["speed>lim"] += sp > (lim * 1.15 + 8 if phys else lim + 8)
             prev = (t, f, x, z)
         worst_d, worst_h = max(worst_d, wd), max(worst_h, wh)
         for k, v in c.items():
@@ -136,8 +141,8 @@ def main(argv):
               % (slot, len(ss), c["lane"], c["far"], c["heading"], c["speed>lim"], c["junction/off"], wd, wh))
     # heading: Driver 2's own path (host reference, 10 Vegas routes) leaves 64/4096 on 2.2 % of its lane samples (look-ahead
     # across lane changes / corner nodes): pass = at most 3 %
-    ok = (tot["lane"] > 0 and tot["far"] == 0 and tot["heading"] <= 0.03 * tot["lane"] and tot["speed>lim"] == 0
-          and tot["snapped"] == 0)
+    ok = (tot["lane"] > 0 and tot["far"] <= (0.01 * tot["lane"] if phys else 0) and tot["heading"] <= 0.03 * tot["lane"]
+          and tot["speed>lim"] <= (0.005 * tot["lane"] if phys else 0) and tot["snapped"] == 0)
     print("TOTAL %s: lane samples %d, far %d, heading %d (%.1f %%), snapped %d, speed>lim %d, junction/off %d, worst dist %.0f heading %d"
           % ("PASS" if ok else "FAIL", tot["lane"], tot["far"], tot["heading"], 100.0 * tot["heading"] / max(1, tot["lane"]),
              tot["snapped"], tot["speed>lim"], tot["junction/off"], worst_d, worst_h))

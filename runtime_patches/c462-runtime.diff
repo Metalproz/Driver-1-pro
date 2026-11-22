@@ -1,0 +1,88 @@
+--- devtest/infra167/rt_orig/dma.c
++++ psxrecomp/runtime/src/dma.c
+@@ -460,6 +460,9 @@
+     complete_transfer(ch);
+ }
+ 
++static int c462_on(void);                    /* #167 C462 (below) */
++static int cdrom_dma_sink(uint32_t phys);
++
+ static void start_async_cdrom_transfer(void) {
+     DMAAsyncChannel *a = &cdrom_async;
+     if (a->active) return;
+@@ -472,6 +475,7 @@
+     a->start_addr = channels[3].madr & 0x1FFFFCu;
+     /* Local: mod-memory destinations skip the RAM-only overlay capture. */
+     if ((channels[3].madr & 0x1FFFFFFCu) >= 0x1F000000u) a->start_addr = 0x1C0000u;
++    if (c462_on() && cdrom_dma_sink(channels[3].madr & 0x1FFFFFFCu)) a->start_addr = 0x1C0000u;   /* C462: no RAM capture */
+     start_cdrom_dma_capture(a->total_words);
+ 
+     if (a->total_words == 0) {
+@@ -484,14 +488,33 @@
+ /* Local (driver.personal): CD-ROM DMA may target mod (Expansion 1) memory, so
+  * a mod can move a large CD-streamed buffer out of the 2 MB main RAM. Real
+  * hardware masks to RAM; every other destination keeps that behaviour. */
++/* #167 C462 (CHI_C462=1, default OFF): a CD DMA into mod memory that runs past its end (0x1F200000, or below 0x1F000000
++ * when descending) fell back to 'madr & 0x1FFFFC' on the next chunk / transfer = main RAM 0x0.. (A0 / B0 / C0 stubs, PCB):
++ * kernel wiped (C374 trace: madr 9F1FFBE0, end 002003E0). Real hardware has no mod memory: its DMA address wraps inside the
++ * 2 MB RAM, which RAM destinations keep exactly. With the switch, addresses in the sink bands just outside mod memory stay
++ * there: the words are still read from the CD FIFO (the sector / FIFO state machine completes as before) but dropped, RAM
++ * is untouched, one log line per chunk (max 16). Host-only (mod memory is host-only; M8: no mod memory on a PS1). */
++#define C462_SINK_LO 0x1EE00000u
++#define C462_SINK_HI 0x1F400000u
++static int c462_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("CHI_C462"); v = (e && *e == '1') ? 1 : 0; }
++    return v;
++}
++static int cdrom_dma_sink(uint32_t phys) {
++    return (phys >= C462_SINK_LO && phys < 0x1F000000u) || (phys >= 0x1F200000u && phys < C462_SINK_HI);
++}
++
+ static uint32_t cdrom_dma_addr(uint32_t madr) {
+     uint32_t phys = madr & 0x1FFFFFFCu;
+     if (phys >= 0x1F000000u && phys < 0x1F200000u) return phys;   /* #89 r3: mod memory up to 2 MB */
++    if (c462_on() && cdrom_dma_sink(phys)) return phys;           /* C462: past mod memory = the sink, never RAM */
+     return madr & 0x1FFFFCu;
+ }
+ 
+ static uint32_t cdrom_dma_next(uint32_t addr, int32_t step) {
+     if (addr >= 0x1F000000u) return addr + (uint32_t)step;
++    if (c462_on() && cdrom_dma_sink(addr)) return addr + (uint32_t)step;   /* C462: a descending one stays in the sink */
+     return (addr + (uint32_t)step) & 0x1FFFFCu;
+ }
+ 
+@@ -1179,17 +1202,31 @@
+                 if (bytes > 0x200000u - addr) bytes = 0x200000u - addr;
+                 overlay_capture_before_dma(addr, bytes);
+             }
++            uint32_t c462_drop = 0, c462_first = 0;
+             while (a->remaining_words > 0 && words_budget > 0 && cdrom_dma_ready()) {
+                 uint32_t word = cdrom_dma_read();
+                 g_dma_cur_madr = addr;
+-                psx_write_word(addr, word);
++                if (c462_on() && cdrom_dma_sink(addr)) {           /* C462: drained, not written */
++                    if (!c462_drop++) c462_first = addr;
++                } else {
++                    psx_write_word(addr, word);
++                    dirty_ram_mark_executable_range(addr, 4);
++                }
+                 record_cdrom_dma_word(word);
+-                dirty_ram_mark_executable_range(addr, 4);
+                 addr = cdrom_dma_next(addr, addr_step);
+                 a->remaining_words--;
+                 words_budget--;
+                 moved++;
+             }
++            if (c462_drop) {
++                static unsigned s_c462_lines;
++                if (s_c462_lines < 16u) {
++                    s_c462_lines++;
++                    fprintf(stdout, "psxrecomp: C462 CD DMA ch3 past mod memory at %08X: %u words dropped (%u left), RAM untouched\n",
++                            (unsigned)c462_first, (unsigned)c462_drop, (unsigned)a->remaining_words);
++                    fflush(stdout);
++                }
++            }
+ 
+             if (moved > 0) {
+                 a->cycles_accum -= moved * DMA_CDROM_CYCLES_PER_WORD;

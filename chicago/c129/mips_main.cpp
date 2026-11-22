@@ -24,7 +24,8 @@ extern "C" int mips_main(void) {
     int n = PARAMS[0];
     for (int i = 0; i < n; i++) {
         const int* p = PARAMS + 1 + 5 * i;
-        c129_run_route(p[0], p[1], p[2], p[3], p[4], emit);
+        if (p[0] == -1) c129_run_ctrl(p[2], p[4], p[1], p[3], emit);     // phase 3 controller run
+        else c129_run_route(p[0], p[1], p[2], p[3], p[4], emit);
     }
     return n;
 }

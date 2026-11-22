@@ -1,0 +1,56 @@
+--- base/src/mod_runtime.cpp
++++ psxrecomp/runtime/src/mod_runtime.cpp
+@@ -1441,6 +1441,7 @@
+     return info.height;
+ }
+ 
++extern "C" uint32_t g_mod_entry_duplicates = 0;   /* C270: rejected second callbacks (see below) */
+ extern "C" int psx_mod_register_function_entry_plugin(
+     const char* id, uint32_t address, PSXModFunctionEntryCallback callback) {
+     using namespace PSXRecompV4;
+@@ -1450,7 +1451,19 @@
+         plugins.begin(), plugins.end(), [&](const FunctionEntryPlugin& item) {
+             return item.id == id && item.address == address;
+         });
+-    if (duplicate != plugins.end()) return 0;
++    if (duplicate != plugins.end()) {
++        /* C270 (driver_personal, Infrastructure #76 08.11.): only the FIRST hook per (id, address) runs. A second, different
++         * callback used to vanish silently (C268: a U2 hook at 0x8001BAC0 dropped c129_timestep_entry). The same callback
++         * again (a re-init) stays silent; a different one is logged loudly and counted (the runner fails on the line). */
++        if (duplicate->callback != callback) {
++            ++g_mod_entry_duplicates;
++            std::fprintf(stderr, "psxrecomp: C270 DUPLICATE ENTRY HOOK id=%s address=0x%08X dropped "
++                         "(only the first callback per id + address runs; call it from the existing hook)\n",
++                         id, address);
++            std::fflush(stderr);
++        }
++        return 0;
++    }
+     plugins.push_back(FunctionEntryPlugin{id, address, callback});
+     return 1;
+ }
+--- base/src/debug_server.c
++++ psxrecomp/runtime/src/debug_server.c
+@@ -5136,6 +5136,7 @@
+ 
+ /* ---- Command handlers ---- */
+ 
++extern uint32_t g_mod_entry_duplicates;   /* C270 (mod_runtime.cpp): rejected second entry-hook callbacks */
+ static void handle_ping(int id, const char *json)
+ {
+     (void)json;
+@@ -5144,10 +5145,12 @@
+      * "A dispatch miss is a SILENT GAME-BREAKING BUG"). 0 = healthy. */
+     send_fmt("{\"id\":%d,\"ok\":true,\"frame\":%llu,"
+              "\"dispatch_miss_total\":%llu,"
+-             "\"dispatch_miss_unique\":%d}",
++             "\"dispatch_miss_unique\":%d,"
++             "\"entry_hook_duplicates\":%u}",   /* C270 (#77): the runner checks it */
+              id, (unsigned long long)s_frame_count,
+              (unsigned long long)s_unknown_seq,
+-             s_unknown_unique_count);
++             s_unknown_unique_count,
++             (unsigned)g_mod_entry_duplicates);
+ }
+ 
+ static void handle_frame(int id, const char *json)

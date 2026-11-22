@@ -1,4 +1,4 @@
-# Driver: 8 Cities — Driver 2's cities in Driver 1 (recompiled)
+# Driver 1 Pro: Driver 2's cities and story in Driver 1 (recompiled)
 
 Tools, converter, engine patches and notes for playing Driver 2's cities inside
 [driver-recomp](https://github.com/alexbeavs-ps1-ports/driver-recomp) v0.3.6
@@ -11,6 +11,10 @@ converted level into `chicago/work/` (ignored by git). Code is GPL-3.0 (see
 `LICENSE`), matching driver-recomp; `runtime_patches/orig/` holds unmodified
 copies of upstream runtime sources for reference.
 
+**State of this snapshot:** probe "d2 cities 56" (2026-11-22). Its exact switch set is the `d2 cities 56`
+entry in `probes.json` (level recipe + runtime switches). Work for the next probe is already in the source behind
+switches that are off by default. Formerly published as `driver-8-cities`.
+
 Status, open issues and the plan: `ROADMAP.md`. Technical record of the port:
 `chicago/NOTES.md`. Curiosities found along the way: `FINDINGS.md`.
 
@@ -20,7 +24,7 @@ Status, open issues and the plan: `ROADMAP.md`. Technical record of the port:
 |---|---|
 | **Developer Mode** | Logs everything the runtime prints to `dev/logs/driver-<time>.log`. **F9** (game window focused) or **L3 + R3** (both stick buttons, any controller) saves a snapshot to `dev/dumps/<time>-v<vblank>/`: `ram.bin` (2 MB main RAM), `scratchpad.bin`, `regs.json`, `screen.png` (what you see), `screen_native.png` (raw PS1 frame), `heartbeat.json` (runtime state + recent-frame ring). Creating `dev/dump.request` triggers the same snapshot from outside the game. **Overlay** (top right, **F10** toggles): game FPS (frames the game actually draws), emulation speed, position X/Y/Z, Driver 2 coordinates (Chicago), heading, area/region, and a wreck countdown while the car is upside down. **L3 + Triangle** or **F5** (or `dev/flip.request`) puts the car back on its wheels, same heading, clears the game's upside-down counter (181 game frames upside down = wrecked) and **repairs the car** (all six damage zones and the total reset, like the Invincibility cheat does each frame; a car already declared wrecked stays wrecked). |
 | **Unlock All** | Does what finishing the story does: all 8 cheats appear in the Cheats menu (Credits, Invincibility, Immunity, Rear Wheel, Minis, Stilts, Null, Antipodean) and all four cities can be chosen in Take a Ride / Driving Games. Undercover mission progress is untouched. Saving afterwards stores the cities on the memory card. |
-| **Skip Intro** | Boots straight to the main menu: copyright/GT/Reflections screens cut to one frame (their fades remain) and the intro movie is not played. Story cutscenes still play. |
+| **Skip Intro** | Boots straight into the loading screen before the main menu (C224): no BIOS logo, no copyright / GT / Reflections screens, no memory card check screen, no intro movie. Story cutscenes still play. Details: `docs/MODS_ADVANCED.md`. |
 
 Mods take effect on the next game launch.
 
@@ -59,8 +63,9 @@ The game addresses RAM through KUSEG; `$gp = 0x00096770`.
 ## Files
 
 - `driver_personal.c` — Developer Mode plugin; `driver_gameplay.c` — Unlock All.
-- `../mods/preloaded/packages/driver.personal/1.0.0/manifest.toml` — features;
-  Skip Intro is declarative guarded patches there.
+- `manifest_overlay/driver.personal/1.0.0/manifest.replace.toml` — the features (C224: every build copies it over the staged
+  `mods/preloaded` manifest); Skip Intro is declarative guarded patches there. Plain player texts; technical texts in
+  `docs/MODS_ADVANCED.md`.
 - `CMakeLists.upstream.txt` — the original root `CMakeLists.txt`.
 
 ## After updating driver-recomp
@@ -101,3 +106,15 @@ their byte checks instead of patching the wrong code.
   game, parallel captures at known issue spots, soaks, disassembly. Test runs
   use copies in `<app>/devtest/` and never touch build-dev/build-release.
 - Project knowledge: `chicago/NOTES.md`.
+
+## Credits and licences
+
+- [driver-recomp](https://github.com/alexbeavs-ps1-ports/driver-recomp): the Driver 1 recompilation this builds on (GPL-3.0).
+- psxrecomp: the recompiler / runtime framework used by driver-recomp (PolyForm Noncommercial 1.0.0); the files under
+  `runtime_patches/` are patches to it and copies of its sources, under that licence (`runtime_patches/LICENSE-psxrecomp.txt`): noncommercial use only.
+- [REDRIVER2](https://github.com/OpenDriver2/REDRIVER2): reverse-engineered Driver 2 source. Many Driver 2 features here
+  are ported from its functions (cited in the code and `chicago/NOTES.md`).
+- [OpenDriver2Tools](https://github.com/OpenDriver2/OpenDriver2Tools): Driver 1 / Driver 2 level and data formats
+  (DriverLevelTool, `regions_d1.cpp`, `d2_types.h`).
+- Driver and Driver 2 are by Reflections Interactive. This is an unofficial fan project, not affiliated with or
+  endorsed by the rights holders. **No game data is included**: you need your own Driver 1 disc and both Driver 2 discs.

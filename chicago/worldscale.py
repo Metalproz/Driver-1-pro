@@ -43,9 +43,10 @@ def to_d2(x: int, z: int) -> tuple[int, int]:
     return int(round((x - OFFSET_X) / SCALE)), int(round((z - OFFSET_Z) / SCALE))
 
 
-def scale_model(data: bytes) -> bytes:
+def scale_model(data: bytes, ybias: int = 0) -> bytes:
     """Vertices (own ones only; instances borrow their source's), bounding
-    sphere and collision boxes of one D2 model."""
+    sphere and collision boxes of one D2 model. ybias (D1 units, C464 CHI_C464_TALL; 0 = unchanged) is added to every
+    scaled vertex / box-centre y before the int16 clamp (the model's placements move by -ybias)."""
     d = bytearray(data)
     inst, = struct.unpack_from("<h", d, 4)
     bsphere, = struct.unpack_from("<h", d, 8)
@@ -56,7 +57,7 @@ def scale_model(data: bytes) -> bytes:
     if own:
         for k in range(nverts):
             x, y, z = struct.unpack_from("<3h", d, verts + 8 * k)
-            struct.pack_into("<3h", d, verts + 8 * k, clamp16(s(x)), clamp16(s(y)), clamp16(s(z)))
+            struct.pack_into("<3h", d, verts + 8 * k, clamp16(s(x)), clamp16(s(y) + ybias), clamp16(s(z)))
     if coll and coll + 4 <= len(d):
         n, = struct.unpack_from("<i", d, coll)
         for j in range(max(0, n)):
@@ -64,7 +65,7 @@ def scale_model(data: bytes) -> bytes:
             if p + 20 > len(d):
                 break
             typ, x, y, z, flags, yang, empty, xs, ys, zs = struct.unpack_from("<10h", d, p)
-            struct.pack_into("<10h", d, p, typ, clamp16(s(x)), clamp16(s(y)), clamp16(s(z)), flags, yang,
+            struct.pack_into("<10h", d, p, typ, clamp16(s(x)), clamp16(s(y) + ybias), clamp16(s(z)), flags, yang,
                              empty, clamp16(s(xs)), clamp16(s(ys)), clamp16(s(zs)))
     return bytes(d)
 

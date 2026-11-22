@@ -212,8 +212,12 @@ def plane(q, members, polys, verts):
     drawn while n . camera < d, with d = the farthest vertex along n."""
     length = math.sqrt(sum(x * x for x in q))
     n = [round(x / length * 4096) for x in q]
+    # C345: [:4] also read a triangle's pad byte as a 4th vertex index (any vertex, e.g. 0 = the far side of the model),
+    # pushing the plane out by up to the model's size; with CHI_C345_PLANES only the polygon's own 3 / 4 vertices count.
     far = max(sum(n[k] * verts[i][k] for k in range(3))
-              for p in members for i in polys[p][VERT_OFF[polys[p][0] & 31]:][:4] if i < len(verts))
+              for p in members
+              for i in polys[p][VERT_OFF[polys[p][0] & 31]:][:(4 if not C345_PLANES or polys[p][0] & 31 in (9, 11, 21) else 3)]
+              if i < len(verts))
     d = -(-far // 4096) + PLANE_MARGIN
     return (*n, d) if -32768 < d < 32767 else None
 
@@ -222,6 +226,54 @@ def plane(q, members, polys, verts):
 # (convert.py fills it for the low quay walls). Those polygons go into groups ahead of the 'sorted' group, so
 # Driver 1 draws them at the object's depth (behind the road) instead of sorting each one (drawn over the road).
 BELOW_Y = {}
+
+
+# C408 (Infrastructure #138, 14.11.): Driver 2 pushes some models back in the ordering table by their header zBias (byte +7):
+# REDRIVER2 draw.c DrawAllBuildings 'plotContext.ot = ot + 8 + max(zBias - 64, 0) * 4' (RenderModel the same). Its flat ground
+# floors that lie UNDER other geometry carry it (Las Vegas 895 / 896 = the 5400 quad under the freeway on-ramps, zBias 104; Havana
+# 1180; Rio 248 / 876 = the waterfront promenade floors, 90 / 87), so the deck / road tiles over them always win. Driver 1 has no
+# zBias (the byte is 0 in all its cities) and sorts every polygon of a converted model by its own depth: those floors drew over the
+# ramp decks and road ('see-through ramps / ground'). Driver 1's own tool for ground-level polygons is the unsorted list (groups
+# ahead of the 'sorted' group: one per-model list at OT z / 8 + 1024, LA's ground-level polys; C70 uses it): CHI_C408_ZBIAS=1 sends
+# every polygon of such a floor there. Floor = zBias > 64, not a tile / sprite, >= C408_UP of its polygon area facing up and every
+# vertex within C408_Y of the model's origin height. Level data only (PS1-native). Default OFF.
+C408_ZBIAS = __import__("os").environ.get("CHI_C408_ZBIAS", "0") == "1"
+C408_UP = float(__import__("os").environ.get("CHI_C408_UP", "0.9") or 0.9)
+C408_Y = int(__import__("os").environ.get("CHI_C408_Y", "256") or 256)
+ALL_BELOW = -(1 << 30)                 # BELOW_Y value: every polygon of the model is 'below' (unsorted)
+
+
+def c408_floor(m: Model, src: Model | None = None) -> bool:
+    """A Driver 2 flat floor that Driver 2 draws behind other geometry (zBias > 64); see C408_ZBIAS."""
+    if m.data[7] <= 64 or is_tile(m) or is_sprite(m) or m.num_polys == 0:
+        return False
+    g = src or m
+    try:
+        vs = vertices(g)
+        polys = split_polys(m)
+    except (struct.error, KeyError):
+        return False
+    up = tot = 0.0
+    for p in polys:
+        t = p[0] & 31
+        if t not in VERT_OFF:
+            continue
+        nv = 4 if t in (9, 11, 21) else 3
+        idx = [i for i in p[VERT_OFF[t]: VERT_OFF[t] + nv] if i < len(vs)]
+        if len(idx) < 3:
+            continue
+        if any(abs(vs[i][1]) > C408_Y for i in idx):
+            return False
+        a, b, c = (vs[i] for i in idx[:3])
+        u = [b[k] - a[k] for k in range(3)]
+        v = [c[k] - a[k] for k in range(3)]
+        n = (u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0])
+        ln = math.sqrt(sum(x * x for x in n))
+        area = ln * (1.0 if nv == 4 else 0.5)
+        tot += area
+        if ln and n[1] / ln >= 0.7:
+            up += area
+    return tot > 0 and up / tot >= C408_UP
 
 
 def _below(poly, verts, below_y):
@@ -233,6 +285,66 @@ def _below(poly, verts, below_y):
     n = 4 if t in (9, 11, 21) else 3
     idx = [i for i in poly[VERT_OFF[t]: VERT_OFF[t] + n] if i < len(verts)]
     return bool(idx) and all(verts[i][1] >= below_y for i in idx)
+
+
+# C345 (Infrastructure #112, 11.11.): Driver 2 culls every building polygon on its own (REDRIVER2 draw.c
+# PlotBuildingModelSubdivNxN: NCLIP, opz > 0), Driver 1 a whole group by one plane through the group's FARTHEST vertex.
+# A group of same-facing polygons on different planes (pillar faces of a gateway, facade steps, El track sides) therefore
+# draws the back of its nearer polygons while the camera is between the planes (up to 2539 units, Chicago model 814;
+# 3-7 % of the D2 wall polygons, offline band audit devtest/infra112/band.py): walls drawn in front of the camera.
+# CHI_C345_PLANES=1 splits each facing bucket into plane clusters (polygons whose planes lie within C345_TOL units),
+# each with its own plane = Driver 2's per-polygon back-face rule within C345_TOL + PLANE_MARGIN. When a model would
+# need more than C345_BUDGET buckets, the adjacent clusters with the smallest gap are merged first. Level data only
+# (Driver 1 cities are not converted), PS1-native. Default OFF.
+C345_PLANES = __import__("os").environ.get("CHI_C345_PLANES", "0") == "1"
+C345_TOL = int(__import__("os").environ.get("CHI_C345_TOL", "16") or 16)
+C345_BUDGET = int(__import__("os").environ.get("CHI_C345_BUDGET", "120") or 120)
+
+
+def _plane_span(poly, n, verts):
+    t = poly[0] & 31
+    nv = 4 if t in (9, 11, 21) else 3
+    ds = [sum(n[k] * verts[i][k] for k in range(3)) for i in poly[VERT_OFF[t]: VERT_OFF[t] + nv] if i < len(verts)]
+    return (min(ds), max(ds)) if ds else (0.0, 0.0)
+
+
+def c345_split(buckets, polys, verts):
+    """{key: members} -> {key + (cluster,): members}: plane clusters per facing bucket (see C345_PLANES)."""
+    clusters = {}                                     # key -> [[lo, hi, members], ...] sorted by plane distance
+    for key, members in buckets.items():
+        q = key[3]
+        if q is None:
+            clusters[key] = [[0.0, 0.0, list(members)]]
+            continue
+        ln = math.sqrt(sum(x * x for x in q))
+        n = [x / ln for x in q]
+        spans = sorted((_plane_span(polys[i], n, verts), i) for i in members)
+        cl = []
+        for (lo, hi), i in spans:
+            if cl and hi - cl[-1][0] <= C345_TOL:
+                cl[-1][1] = max(cl[-1][1], hi); cl[-1][2].append(i)
+            else:
+                cl.append([lo, hi, [i]])
+        clusters[key] = cl
+    total = sum(len(c) for c in clusters.values())
+    while total > C345_BUDGET:                        # merge the cheapest adjacent pair (smallest added band)
+        best = None
+        for key, cl in clusters.items():
+            for j in range(len(cl) - 1):
+                cost = cl[j + 1][1] - cl[j][1]
+                if best is None or cost < best[0]:
+                    best = (cost, key, j)
+        if best is None:
+            break
+        _c, key, j = best
+        a, b = clusters[key][j], clusters[key][j + 1]
+        clusters[key][j: j + 2] = [[a[0], max(a[1], b[1]), a[2] + b[2]]]
+        total -= 1
+    out = {}
+    for key, cl in clusters.items():
+        for j, (_lo, _hi, members) in enumerate(cl):
+            out[key + (j,)] = sorted(members)
+    return out
 
 
 def plan_groups(polys, verts, below_y=None):
@@ -248,9 +360,11 @@ def plan_groups(polys, verts, below_y=None):
         for (above, absolute, light, _q), members in buckets.items():
             merged.setdefault((above, absolute, light, None), []).extend(members)
         buckets = merged
+    elif C345_PLANES:
+        buckets = c345_split(buckets, polys, verts)
     order, groups = [], []
-    for key in sorted(buckets, key=lambda k: (k[0], k[1], k[2], k[3] or ())):
-        above, absolute, light, q = key
+    for key in sorted(buckets, key=lambda k: (k[0], k[1], k[2], k[3] or ()) + tuple(k[4:])):
+        above, absolute, light, q = key[:4]
         members = buckets[key]
         pl = plane(q, members, polys, verts) if q is not None else None
         cur, nbytes = [], 0
@@ -431,3 +545,101 @@ def convert_models(models: dict[int, bytes]) -> tuple[dict[int, bytes], dict]:
         out[i] = rebuild(alone, polys, order, group_table(groups))
         stats["deinstanced"] += 1
     return out, stats
+
+
+# C429 / C432 (Infrastructure #143 helper, 14.11.; default OFF, level data only = PS1-native). Driver 1's world renderer
+# (0x800307FC) draws a polygon WHOLE unless it is flagged 0x20 / 0x40 / 0x60: no near clipping, no behind-the-camera test
+# (NOTES C66 / C255 (B)). A plain polygon crossing the camera plane is GTE-saturated (SZ 0 -> divide overflow -> SX/SY =
+# OF + 2 x view x/y, clamped +-1024): too large -> the GPU rejects it (C429: fence / base bottoms near the camera missing =
+# 'see-through'), else drawn as a huge flat quad; a plain polygon wholly BEHIND the camera that passes the group plane
+# (double-sided fences: one of the twin faces always does) is drawn the same way over the screen (C432: chain-link
+# 'in front of the camera'). Flagged polygons near the camera (depth - radius < 9000) go to the 2 x 2 / 4 x 4 handlers,
+# whose piece loop 0x80030C20 drops pieces with avg SZ / 2 < 32 and re-splits pieces with a corner off screen = Driver 2's
+# rule (REDRIVER2 draw.c PlotBuildingModelSubdivNxN subdivides EVERY near quad, NCLIP per polygon; tile.c drawMesh drops
+# pieces with z <= 5). Driver 2's data leaves ~15 % of Chicago's object polygons unflagged (fences 774 / 977, barrier bases
+# 767 / 769, TLIGHT01, FENCE_TASTIC ...) because Driver 2 does not need the flag. Applied after convert_models to the
+# models PLACED in the world (convert.py sets C43X_PLACED; car / pedestrian / cutscene models are left alone):
+#   CHI_C432_NEAR=1: plain textured polygons that have a reverse twin (same vertex positions) in the model.
+#   CHI_C429_NEAR=1: plain textured polygons whose lowest vertex is within CHI_C429_GROUND (300) of the model origin
+#                    (barrier bases + their tops, fence / gate bands, walls / props standing on the street); =all: every plain one.
+#   CHI_C429_FLAG / CHI_C432_FLAG: 0x60 (default: the 'light' level as CHI_POLISH_SUBDIV, C67's LQ cave applies Driver 2's
+#                    near rule) or 'full' = 0x20 (4 x 4 below 6000).
+_C432 = _os.environ.get("CHI_C432_NEAR", "0")
+_C429 = _os.environ.get("CHI_C429_NEAR", "0")
+_C429_GROUND = int(_os.environ.get("CHI_C429_GROUND", "300") or 300)
+_FLAG = {"full": 0x20, "0x20": 0x20, "32": 0x20}
+_C432_FLAG = _FLAG.get(_os.environ.get("CHI_C432_FLAG", ""), 0x60)
+_C429_FLAG = _FLAG.get(_os.environ.get("CHI_C429_FLAG", ""), 0x60)
+C43X_ON = _C432 == "1" or _C429 in ("1", "all")
+C43X_PLACED: set = set()
+# #150 (15.11.): models Driver 1 draws as EVENTS (DrawEvents FUN_80031AE0 -> FUN_8002E6B8) are never flagged: that drawer
+# indexes its handler / size tables (0x80089FFC / 0x80089F1C) with the WHOLE type byte (no & 31, unlike the world renderer),
+# so a 0x60-flagged polygon (type 0x6A) jumped to data 0x00DB00DA = DISPATCH FATAL (probe-53 gate i144_m7: M7's LORRY trucks,
+# 2/2). Names = every model our plugins hand to DrawEvents (u2_trucks LORRY, c240 ELTRAIN, u2_events2 TRAIN / DETONATOR /
+# CHOPPER*) + the C235 / C240 stand-ins (FRAME / HUB / CAR / FERRY / BOAT01) for safety. convert.py removes them from
+# C43X_PLACED by name.
+C43X_EVENT_NAMES = {"LORRY", "ELTRAIN", "TRAIN", "DETONATOR", "CHOPPERCLEAN", "CHOPPERDAM", "FRAME", "HUB", "CAR", "FERRY",
+                    "BOAT01"}
+
+
+def c43x_near(polys, verts):
+    """-> (polys, {'c432': n, 'c429': n}): plain textured polygons near the street / double-sided get a subdivision flag."""
+    keys, info = {}, []
+    for p in polys:
+        t = p[0] & 31
+        if t not in (10, 11) or p[0] & 0x60:
+            info.append(None)
+            continue
+        idx = list(p[4:4 + (4 if t == 11 else 3)])
+        if max(idx) >= len(verts):
+            info.append(None)
+            continue
+        key = frozenset(verts[i] for i in idx)
+        keys[key] = keys.get(key, 0) + 1
+        info.append((key, idx))
+    out, st = [], {"c432": 0, "c429": 0}
+    for p, it in zip(polys, info):
+        fl = None
+        if it is not None:
+            key, idx = it
+            if _C432 == "1" and keys[key] > 1:
+                fl, which = _C432_FLAG, "c432"
+            elif _C429 in ("1", "all"):
+                if _C429 == "all" or max(verts[i][1] for i in idx) >= -_C429_GROUND:
+                    fl, which = _C429_FLAG, "c429"
+        if fl is None:
+            out.append(p)
+            continue
+        out.append(bytes([(p[0] & ~0x60) | fl]) + p[1:])
+        st[which] += 1
+    return out, st
+
+
+def c43x_apply(conv: dict, placed=None):
+    """C429 / C432 on converted models (flag bits of the polygon type byte only, in place; group tables unchanged)."""
+    placed = C43X_PLACED if placed is None else placed
+    parsed = {i: Model.parse(i, d) for i, d in conv.items()}
+    out, st = dict(conv), {"models": 0, "c432": 0, "c429": 0}
+    for i, m in parsed.items():
+        if i not in placed or m.num_polys == 0 or is_tile(m) or is_sprite(m):
+            continue
+        src = parsed.get(m.instance_number) if m.instance_number >= 0 and m.instance_number != i else m
+        if src is None:
+            continue
+        try:
+            verts = vertices(src)
+            offs = list(_offsets(m))
+        except (struct.error, KeyError):
+            continue
+        polys = [m.data[q: q + POLY_SIZES[m.data[q] & 31]] for q in offs]
+        new, s2 = c43x_near(polys, verts)
+        if not (s2["c432"] or s2["c429"]):
+            continue
+        data = bytearray(m.data)
+        for q, p in zip(offs, new):
+            data[q] = p[0]
+        out[i] = bytes(data)
+        st["models"] += 1
+        st["c432"] += s2["c432"]
+        st["c429"] += s2["c429"]
+    return out, st

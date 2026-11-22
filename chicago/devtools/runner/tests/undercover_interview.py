@@ -1,7 +1,17 @@
 """C84 / C80: Undercover > New Game plays the intro and starts the interview WITH its timer (selector patches off)."""
-import time
+import os, time
 
-SESSION = dict(day="var_polish_opt2d_day.lev", night="var_polish_opt2d_night.lev", s4=True)
+# U2-D: DAY / NIGHTLEV as c190 (opt2d no longer packages). #105: without them the levels of the probe the env comes from
+# (PROBE, else the newest probes.json entry): the probe env's CHI_XD_LEVELS=1 needs their _xd pair, which opt2d never had.
+def _probe_levels():
+    import json
+    pr = json.load(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "..", "..", "probes.json"), encoding="utf-8"))
+    p = pr.get(os.environ.get("PROBE", "")) or [v for v in pr.values() if isinstance(v, dict) and v.get("lev")][-1]
+    return os.path.basename(p["lev"]), os.path.basename(p.get("night") or p["lev"].replace("_day.lev", "_night.lev"))
+
+
+_DAY, _NIGHT = (os.environ.get("DAY"), os.environ.get("NIGHTLEV")) if os.environ.get("DAY") else _probe_levels()
+SESSION = dict(day=_DAY, night=os.environ.get("NIGHTLEV", _NIGHT), s4=True)
 TIMER, STORE, CLOCK, HITS = 0x801E4278, 0x801E0738, 0x801E0424, 0x801E0D7C
 
 

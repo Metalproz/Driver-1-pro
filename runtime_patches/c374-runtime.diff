@@ -1,0 +1,302 @@
+--- devtest/infra119/rt_orig/interrupts.c
++++ psxrecomp/runtime/src/interrupts.c
+@@ -105,6 +105,54 @@
+     if (!repeat) event_ring_record(kind, detail);/* GATE: edge only */
+ }
+ 
++/* driver_personal #119 C374 / C376: exception-lifecycle diagnostic ring (always on, tiny; dumped by
++ * psx_c374_dump on a fail-fast unknown dispatch and by the plugin's sp guard). Tags: 1 delivery entry,
++ * 2 handler dispatch landed (jmp_val), 3 exit, 4 rfe_mark_escape, 5 rfe escape longjmp, 6 async-RFE resume,
++ * 7 C374 fix redirect. */
++typedef struct { uint32_t tag, frame, a, b, c, d, e; } C374Ev;
++#define C374_CAP 8192u
++static C374Ev s_c374_ring[C374_CAP];
++static uint32_t s_c374_seq = 0;
++/* #119 C374 diagnostics switch (runtime): PSX_C374_DIAG=1 records the ring + logs; default OFF (no effect at all). */
++int psx_c374_diag(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("PSX_C374_DIAG"); v = (e && *e) ? (*e != '0') : 0; }
++    return v;
++}
++void psx_c374_note(uint32_t tag, uint32_t a, uint32_t b, uint32_t c, uint32_t d, uint32_t e) {
++    extern uint64_t s_frame_count;
++    if (!psx_c374_diag()) return;
++    C374Ev *v = &s_c374_ring[s_c374_seq++ & (C374_CAP - 1u)];
++    v->tag = tag; v->frame = (uint32_t)s_frame_count; v->a = a; v->b = b; v->c = c; v->d = d; v->e = e;
++    if (tag == 1u && (d & 0xFu)) {           /* a NESTED delivery (taken inside a running handler) */
++        static uint32_t s_nested = 0;
++        extern void psx_c374_dump(const char *why, int n);
++        if (s_nested < 4u || (s_nested & 1023u) == 0u) {
++            fprintf(stderr, "C374 nested delivery #%u f%u: real_pc=%08X sp=%08X ra=%08X d=%08X\n", s_nested,
++                    (uint32_t)s_frame_count, a, b, c, d);
++            if (s_nested < 2u) psx_c374_dump("nested", 60);
++        }
++        s_nested++;
++    }
++}
++static uint32_t s_frame_count_c374(void) { extern uint64_t s_frame_count; return (uint32_t)s_frame_count; }
++/* #119 C374 switch (runtime): default ON since #119's window, PSX_C374=0 off. */
++int psx_c374_on(void) {
++    static int v = -1;
++    if (v < 0) { const char *e = getenv("PSX_C374"); v = (e && *e) ? (*e != '0') : 1; }
++    return v;
++}
++void psx_c374_dump(const char *why, int n) {
++    uint32_t cnt = s_c374_seq < C374_CAP ? s_c374_seq : C374_CAP;
++    if ((uint32_t)n < cnt) cnt = (uint32_t)n;
++    fprintf(stderr, "C374 ring (%s), last %u of %u:\n", why ? why : "?", cnt, s_c374_seq);
++    for (uint32_t i = s_c374_seq - cnt; i != s_c374_seq; i++) {
++        const C374Ev *v = &s_c374_ring[i & (C374_CAP - 1u)];
++        fprintf(stderr, "  #%u f%u t%u %08X %08X %08X %08X %08X\n", i, v->frame, v->tag, v->a, v->b, v->c, v->d, v->e);
++    }
++    fflush(stderr);
++}
++
+ /* COP0 register indices */
+ #define COP0_SR    12
+ #define COP0_CAUSE 13
+@@ -787,6 +835,7 @@
+  * no-op and the real EPC is dispatched directly — that is how a suspended thread
+  * resumes at its own PC. */
+ void psx_rfe_mark_escape(void) {
++    psx_c374_note(4u, (uint32_t)in_exception, (uint32_t)g_exc_escape_reason, g_exception_real_epc, 0, 0);
+     if (!in_exception) return;
+     /* Arm on EVERY handler-window RFE, including LEGACY_SENTINEL deliveries.
+      * The old blanket decline assumed a sentinel delivery always resumes AT
+@@ -829,6 +878,7 @@
+          * restore contract stays keyed on the untouched LEGACY reason. */
+         if (g_exc_escape_reason == PSX_EXC_ESCAPE_LEGACY_SENTINEL)
+             g_exc_escape_reason = PSX_EXC_ESCAPE_RFE_RETURN;
++        psx_c374_note(5u, cpu->pc, cpu->gpr[29], cpu->gpr[31], 0, 0);
+         /* Same shadow-frame hardening as deferred_exception_longjmp. */
+         extern void overlay_loader_shadow_escape_fixup(uint64_t target_epoch);
+         overlay_loader_shadow_escape_fixup(g_exc_setjmp_epoch);
+@@ -1687,6 +1737,10 @@
+             { extern int g_cosim_dirty_pump_site;
+               e->pump_site = (uint32_t)g_cosim_dirty_pump_site; }
+         }
++        psx_c374_note(1u, real_pc, cpu->gpr[29], cpu->gpr[31],
++                      (uint32_t)prev_in_exception | ((uint32_t)exception_nest_depth << 4) |
++                      ((uint32_t)g_psx_dispatch_depth << 8) | ((uint32_t)g_cosim_dirty_pump_site << 16),
++                      g_exception_real_epc);
+     }
+ 
+     /* Save the interrupted code's full register state.
+@@ -1737,6 +1791,9 @@
+      *     context.  The redirected code eventually calls ReturnFromException.
+      *   - Code 1: ReturnFromException — exit the loop entirely. */
+     uint32_t target_pc;
++    volatile int c374_jmp = -1;              /* #119 C374: how the handler dispatch ended (0 = plain C return, no RFE) */
++    volatile int c374_unsup = 0;             /* #119 C374: the interpreter's soft-fail flag of the interrupted block */
++    if (psx_c374_on()) { extern int dirty_ram_unsup_take(void); c374_unsup = dirty_ram_unsup_take(); }
+     if (sr & 0x00400000u) {
+         target_pc = 0xBFC00180u;
+     } else {
+@@ -1856,6 +1913,8 @@
+             /* Normal entry (or after RestoreState redirect): dispatch. */
+             psx_dispatch(cpu, target_pc);
+         }
++        psx_c374_note(2u, (uint32_t)jmp_val, cpu->pc, cpu->gpr[29], cpu->gpr[31], (uint32_t)g_exc_escape_reason);
++        c374_jmp = jmp_val;
+         /* jmp_val 0 (normal return) or 1 (ReturnFromException): done. */
+         break;
+     }
+@@ -2003,6 +2062,39 @@
+             }
+         }
+     }
++    /* #119 C374 / C376 (driver_personal, PSX_C374, default ON since #119's window, =0 off): a handler whose dispatch came back as a
++     * plain C return (no RFE / ReturnFromException escape, no RestoreState) with a REAL EPC was ABORTED mid-way (the dirty
++     * interpreter's 'progress, then an unsupported word -> pc 0' soft fail, e.g. a jump into the A0 table at 0x3E0). Real
++     * hardware only ever leaves an exception through RFE, so the interrupted code must get its registers back here: before,
++     * it resumed with the HANDLER's registers (trap()'s sp on intr.c's stack 0x800938xx..0x80094328 -> Driver 1's main loop /
++     * GlobalTimeStep ran on the interrupt stack and wrote its frame over the plugin's zero-block words (C376), or the next
++     * dispatch failed fast at 0x8001BAC0 with ra = trap's 0x80077AC8 (C374)). Resume = the real EPC, as an RFE would. */
++    if (c374_jmp == 0 && !same_thread_resume && !psx_c374_on() &&
++        g_exc_escape_reason == PSX_EXC_ESCAPE_NONE &&
++        g_exception_real_epc != 0u && g_exception_real_epc != (uint32_t)PSX_EXC_SENTINEL_PC) {
++        static uint32_t s_c374_aborts_off = 0;       /* log only (switch off): the handler ended without RFE */
++        if (psx_c374_diag() && s_c374_aborts_off++ < 4u) {
++            fprintf(stderr, "C374 handler ended without RFE (switch off, #%u, f%u): exit pc=%08X sp=%08X ra=%08X epc %08X\n",
++                    s_c374_aborts_off, (uint32_t)s_frame_count_c374(), cpu->pc, cpu->gpr[29], cpu->gpr[31], g_exception_real_epc);
++            psx_c374_dump("ended without RFE", 400);
++        }
++    }
++    if (psx_c374_on() && c374_jmp == 0 && !same_thread_resume &&
++        g_exc_escape_reason == PSX_EXC_ESCAPE_NONE &&
++        g_exception_real_epc != 0u && g_exception_real_epc != (uint32_t)PSX_EXC_SENTINEL_PC &&
++        entry_tcb == exit_tcb) {
++        static uint32_t s_c374_aborts = 0;
++        if (psx_c374_diag() && s_c374_aborts++ < 8u) {
++            fprintf(stderr, "C374 handler aborted without RFE (#%u, f%u): exit pc=%08X sp=%08X ra=%08X -> resume %08X with the "
++                    "interrupted registers (sp %08X)\n", s_c374_aborts, (uint32_t)s_frame_count_c374(), cpu->pc,
++                    cpu->gpr[29], cpu->gpr[31], g_exception_real_epc, saved_gpr[29]);
++            psx_c374_dump("aborted handler", 400);
++        }
++        psx_c374_note(7u, cpu->pc, cpu->gpr[29], g_exception_real_epc, saved_gpr[29], 0);
++        same_thread_resume = 1;
++        cpu->pc = g_exception_real_epc;
++    }
++    if (psx_c374_on()) { extern void dirty_ram_unsup_put(int v); dirty_ram_unsup_put(c374_unsup); }
+     int do_restore =
+         (g_exc_escape_reason == PSX_EXC_ESCAPE_LEGACY_SENTINEL || same_thread_resume);
+     /* Ring exit-half: every delivery records which escape path it took and
+@@ -2020,6 +2112,10 @@
+         e->ra_exit     = cpu->gpr[31];
+         e->ra_saved    = saved_gpr[31];
+     }
++    psx_c374_note(3u, cpu->pc, cpu->gpr[29], saved_gpr[29],
++                  (uint32_t)do_restore | ((uint32_t)same_thread_resume << 1) | ((uint32_t)g_exc_escape_reason << 4) |
++                  ((uint32_t)prev_in_exception << 8),
++                  g_exception_real_epc);
+     if (do_restore) {
+         for (int i = 0; i < 32; i++) cpu->gpr[i] = saved_gpr[i];
+         cpu->hi = saved_hi;
+--- devtest/infra119/rt_orig/traps.c
++++ psxrecomp/runtime/src/traps.c
+@@ -1243,6 +1243,8 @@
+         g_sentinel_reach_traps++;
+         g_sentinel_reach_async = g_async_rfe_resume_pc;
+         if (g_async_rfe_resume_pc != 0u) {
++            extern void psx_c374_note(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
++            psx_c374_note(6u, g_async_rfe_resume_pc, cpu->gpr[29], cpu->gpr[31], 1u, 0);
+             g_async_rfe_fire_count++;
+             cpu->pc = g_async_rfe_resume_pc;
+             return;
+@@ -1512,6 +1514,18 @@
+             s_fail_fast = (e && *e == '0') ? 0 : 1;
+         }
+         if (s_fail_fast) {
++            extern int psx_c374_diag(void);
++            if (psx_c374_diag()) {   /* driver_personal #119 C374: the exception-lifecycle ring + live escape state */
++                extern void psx_c374_dump(const char *why, int n);
++                extern int psx_get_in_exception(void);
++                extern uint32_t g_async_rfe_resume_pc, g_dirty_safe_resume_pc, g_exception_real_epc;
++                extern int g_rfe_escape_pending, g_exc_escape_reason, g_psx_dispatch_depth;
++                fprintf(stderr, "C374 fail-fast state: addr=%08X sp=%08X ra=%08X in_exc=%d rfe_pend=%d reason=%d "
++                        "real_epc=%08X async_rfe=%08X dirty_safe=%08X depth=%d\n", addr, cpu->gpr[29], cpu->gpr[31],
++                        psx_get_in_exception(), g_rfe_escape_pending, g_exc_escape_reason, g_exception_real_epc,
++                        g_async_rfe_resume_pc, g_dirty_safe_resume_pc, g_psx_dispatch_depth);
++                psx_c374_dump("fail-fast", 160);
++            }
+             extern void psx_crash_trace_dump(const char *reason, void *seh_info);
+             psx_crash_trace_dump("fail_fast_unknown_dispatch", NULL);
+             char msg[256];
+--- devtest/infra119/rt_orig/dirty_ram_interp.c
++++ psxrecomp/runtime/src/dirty_ram_interp.c
+@@ -780,6 +780,14 @@
+ static uint32_t g_unsupported_insn = 0;
+ static const char *g_unsupported_reason = NULL;
+ 
++/* #119 C374: psx_check_interrupts runs a whole exception handler NESTED inside an interpreter pump (entry poll, CTC0,
++ * pump boundaries). The handler's own interpreted blocks reuse this file-static soft-fail flag; a handler block that
++ * soft-failed left it set, and the OUTER interrupted block then read it as its own failure (first instruction -> return 0
++ * -> FAIL-FAST unknown dispatch at the interrupted pc, C374; later -> 'progress then unknown' = the interrupted block
++ * silently dropped). The handler delivery takes the outer value (and clears it) and puts it back after (PSX_C374). */
++int dirty_ram_unsup_take(void) { int v = g_unsupported_seen; g_unsupported_seen = 0; return v; }
++void dirty_ram_unsup_put(int v) { g_unsupported_seen = v; }
++
+ static int abort_unsupported(uint32_t pc, uint32_t insn, const char *reason) {
+     g_dirty_ram_aborts++;
+     g_unsupported_seen   = 1;
+@@ -2439,7 +2447,26 @@
+     g_dirty_interp_active = 1;
+     int prev_phase = g_exec_phase;
+     g_exec_phase = 1;
++    uint32_t c374_sp0 = cpu->gpr[29], c374_ra0 = cpu->gpr[31];
+     int r = dirty_ram_dispatch_inner(cpu, addr, stop_addr);
++    {   /* #119 C374: interpreted dispatches inside a handler, and any interpreted entry running on intr.c's stack outside one */
++        extern int psx_get_in_exception(void);
++        extern void psx_c374_note(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
++        uint32_t spp = c374_sp0 & 0x1FFFFFFFu;
++        int onstk = spp >= 0x93310u && spp < 0x94378u;
++        if (psx_get_in_exception() || onstk)
++            psx_c374_note(onstk && !psx_get_in_exception() ? 10u : 9u, addr, c374_ra0, c374_sp0, cpu->pc, (uint32_t)r);
++        if (onstk && !psx_get_in_exception()) {
++            static uint32_t s_c374_os = 0;
++            extern void psx_c374_dump(const char *why, int n);
++            extern int psx_c374_diag(void);
++            if (psx_c374_diag() && s_c374_os++ < 3u) {
++                fprintf(stderr, "C374 interpreted entry %08X on the IRQ stack outside a handler: sp=%08X ra=%08X -> pc %08X r %d\n",
++                        addr, c374_sp0, c374_ra0, cpu->pc, r);
++                psx_c374_dump("on the IRQ stack", 400);
++            }
++        }
++    }
+ 
+     /* pc=0 producer tripwire: the dirty path reported "handled" yet published a
+      * null PC — the abnormal-exit source we're hunting (MMX6 boot wedge). Latch
+@@ -2782,6 +2809,8 @@
+          * RFE'd outside our exception window. Resume at the latched real guest PC
+          * instead of returning pc=0 (which the top dispatch reads as a clean exit). */
+         if (g_async_rfe_resume_pc != 0u) {
++            extern void psx_c374_note(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
++            psx_c374_note(6u, g_async_rfe_resume_pc, cpu->gpr[29], cpu->gpr[31], 2u, 0);
+             g_async_rfe_fire_count++;
+             cpu->pc = g_async_rfe_resume_pc;
+             return 1;
+@@ -3129,6 +3158,23 @@
+ #ifdef PSX_COSIM
+         if (!cosim_exec_one_did_hook()) { extern void cosim_instr(uint32_t); cosim_instr(pc); }
+ #endif
++        {   /* #119 C374 test aid PSX_C374_TEST_ABORT=ADDR:N (never in a probe): every Nth interpreted entry at ADDR taken
++             * inside an exception handler soft-fails after its first instruction (= the C374 crash's handler abort,
++             * deterministic). */
++            static uint32_t s_ta_addr = 1u, s_ta_n = 0u, s_ta_cnt = 0u;
++            if (s_ta_addr == 1u) {
++                const char *e = getenv("PSX_C374_TEST_ABORT");
++                s_ta_addr = 0u;
++                if (e && *e) { s_ta_addr = (uint32_t)strtoul(e, NULL, 16); const char *c = strchr(e, ':'); s_ta_n = c ? (uint32_t)atoi(c + 1) : 50u; }
++            }
++            if (s_ta_addr && insns_executed == 0 && ((addr ^ s_ta_addr) & 0x1FFFFFFFu) == 0u && !g_unsupported_seen) {
++                extern int psx_get_in_exception(void);
++                if (psx_get_in_exception() && s_ta_n && (++s_ta_cnt % s_ta_n) == 0u)
++                    (void)abort_unsupported(pc, insn, "C374 test aid");
++                else if (0) {}
++                if (g_unsupported_seen) { insns_executed = 1; }   /* 'made progress, then unknown' */
++            }
++        }
+         if (g_unsupported_seen) {
+             if (insns_executed == 0) {
+                 /* Couldn't decode the first instruction.  Most likely
+@@ -3156,6 +3202,18 @@
+             g_dirty_ram_last_unsupported_pc     = g_unsupported_pc;
+             g_dirty_ram_last_unsupported_insn   = g_unsupported_insn;
+             g_dirty_ram_last_unsupported_reason = g_unsupported_reason;
++            {   /* #119 C374 diagnostic: where do interpreted flows soft-fail (log the first few) */
++                extern void psx_c374_note(uint32_t, uint32_t, uint32_t, uint32_t, uint32_t, uint32_t);
++                extern int psx_get_in_exception(void);
++                static uint32_t s_c374_mid = 0;
++                psx_c374_note(8u, addr, g_unsupported_pc, g_unsupported_insn, cpu->gpr[31], (uint32_t)insns_executed);
++                extern int psx_c374_diag(void);
++                if (psx_c374_diag() && s_c374_mid++ < 6u)
++                    fprintf(stderr, "C374 interp soft fail #%u: entry %08X ran %d insns, then %08X (%08X, %s) ra=%08X sp=%08X "
++                            "in_exc=%d\n", s_c374_mid, addr, insns_executed, g_unsupported_pc, g_unsupported_insn,
++                            g_unsupported_reason ? g_unsupported_reason : "?", cpu->gpr[31], cpu->gpr[29],
++                            psx_get_in_exception());
++            }
+             cpu->pc = 0;
+             OV_FPLOG_RET1();
+         }
+--- devtest/infra119/rt_orig/dma.c
++++ psxrecomp/runtime/src/dma.c
+@@ -957,6 +957,19 @@
+      * below and any deferred async writes for this channel attribute to it. */
+     s_dma_ch_initiator_pc[ch] = g_debug_last_store_pc;
+     g_dma_initiator_pc        = g_debug_last_store_pc;
++    {   /* #119 C374 diag (PSX_C374_DIAG=1): a DMA whose RAM side starts in the kernel's low RAM (vectors / A0 table) */
++        extern int psx_c374_diag(void);
++        uint32_t m = channels[ch].madr & 0x1FFFFCu;
++        static int s_armed = 0;   /* + a CPU-store guard on the B0 / C0 vector stubs (dev log 'WRITE-GUARD') */
++        if (!s_armed && psx_c374_diag()) { extern void psx_debug_add_write_guard(uint32_t, uint32_t); psx_debug_add_write_guard(0x800000B0u, 0x800000C4u); s_armed = 1; }
++        uint32_t m_end = m + 4u * transfer_word_count(ch);   /* RAM wraps at 2 MB: a span past the top lands at 0x0.. */
++        if ((m < 0x500u || m_end > 0x200000u) && ch != 2 && ch != 6 && psx_c374_diag()) {
++            static int s_n = 0;
++            if (s_n++ < 20)
++                fprintf(stderr, "C374 DMA ch%d into low RAM / past the RAM top: madr=%08X end=%08X bcr=%08X chcr=%08X kick pc=%08X\n", ch,
++                        channels[ch].madr, m_end, channels[ch].bcr, chcr, g_debug_last_store_pc);
++        }
++    }
+     g_dma_exec_depth++;
+     g_dma_cur_ch = ch; g_dma_cur_madr = channels[ch].madr; g_dma_cur_bcr = channels[ch].bcr;
+     switch (ch) {

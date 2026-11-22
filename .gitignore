@@ -33,4 +33,16 @@ findings/screenshots temp/
 
 # C129 build outputs + D2-derived road blobs / reference paths (Option A: never published)
 chicago/c129/out/
+chicago/c204/out/
 *.cpk
+graphify-out/
+
+# C209 (#39): generated from the patched exe (chicago/c209_textref.py), local only
+chicago/c209/*.inc
+
+# Privacy cleanup 2026-11-22 (Driver-1-pro): game screenshots, VRAM dumps, menu captures and compiled test binaries stay local
+findings/*.png
+findings/*.jpg
+chicago/devtools/*.npy
+design/stamp/*.png
+chicago/u2/out/

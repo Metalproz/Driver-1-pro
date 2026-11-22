@@ -1,0 +1,51 @@
+{
+ "what": "#87: M3 'Train pursuit' with Driver 2's mission train (event target T1 -> event.c TriggerEvent(1) = missionTrain[1]: El train 0 restarted at x -204500 on z 283420, straight speed 145 / frame, corners 125, held at its next station x -124148 z ~-39120; mission fails beyond 30000 D2 of its engine: 'Failed, you lost him.'). The bot follows the El: road legs passing each corner of the train's El path within 6000 (lead key 'near'), then T3 (a 2D point: no platform climb). #78's lead: devtest/infra87/m3_lead_78.json.",
+ "mission": 3,
+ "route_from": [
+  -202037,
+  285609
+ ],
+ "legs": [
+  {
+   "to": [
+    -196000,
+    283420
+   ],
+   "road": 1,
+   "offroad": 1,
+   "v": 4500,
+   "near": 6000
+  },
+  {
+   "to": [
+    -158924,
+    283420
+   ],
+   "road": 1,
+   "near": 14000
+  },
+  {
+   "to": [
+    -158924,
+    247580
+   ],
+   "road": 1,
+   "near": 14000
+  },
+  {
+   "to": [
+    -123084,
+    247580
+   ],
+   "road": 1,
+   "near": 14000
+  },
+  {
+   "to": [
+    -110704,
+    -38227
+   ],
+   "road": 1
+  }
+ ]
+}

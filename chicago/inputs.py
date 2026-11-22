@@ -47,6 +47,10 @@ PROFILES = {
     "d2_disc2": dict(title="Driver 2 (USA) (Disc 2) (v1.1)", volume="SLUS_01318",
                      exe=("SLUS_013.18", "22ad964346ecddf6be1089a42e84730c"),
                      image_md5="d86b5e6235d30eddd653509b3182d5b6", cache="d2_usa_v11"),
+    # C173 (Infrastructure #7 01.11.): OPTIONAL input. Its DRIVER/ folder = the Dec-1998 Driver 1 demo: the beta Buick pack and
+    # the Miami night-rain sky are built from it at install time (build_package d1demo_outputs -> polish_d1demo.py), never shipped.
+    "d1demo": dict(title="Euro Demo 43 (Europe)", volume="FUTURE_43", exe=("SCED_011.53", "91e70218d24347fc4dd7b1309ca99889"),
+                   image_md5=None, cache="euro_demo_43", optional=True),
 }
 
 # input name (= the old chicago/work file name) -> (discs to read it from, in order; disc path; size; md5)
@@ -108,7 +112,7 @@ def _norm(p: str) -> str:
 
 
 # --- registry ---------------------------------------------------------------------------------
-SERIAL_KEYS = {"SLUS-00842": "d1", "SLUS-01161": "d2_disc1", "SLUS-01318": "d2_disc2"}
+SERIAL_KEYS = {"SLUS-00842": "d1", "SLUS-01161": "d2_disc1", "SLUS-01318": "d2_disc2", "SCED-01153": "d1demo"}
 KEY_SERIALS = {v: k for k, v in SERIAL_KEYS.items()}
 
 

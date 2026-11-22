@@ -71,6 +71,9 @@ def run(s):
     fresh(s, x, y, z, h); sp0 = top_speed(s)
     fresh(s, x, y, z, h); s.poke32(SPD2, 1); time.sleep(0.5); sp1 = top_speed(s); s.poke32(SPD2, 0)
     s.check("super speed", sp1 > 1.4 * sp0, "best speed units/s: normal %d, super %d" % (sp0, sp1))
+    # C252 ULTRA SPEED (SPD2 2 = thrust x 4): faster than SUPER SPEED on the same straight
+    fresh(s, x, y, z, h); s.poke32(SPD2, 2); time.sleep(0.5); sp2 = top_speed(s); s.poke32(SPD2, 0)
+    s.check("ultra speed (C252)", sp2 > 1.25 * sp1, "best speed units/s: super %d, ultra %d" % (sp1, sp2))
     fresh(s, x, y, z, h)
     # NIGHTMARE: pursuers close in on a standing player
     s.poke32(NGHT, 1); time.sleep(1.0)

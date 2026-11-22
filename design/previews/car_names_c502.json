@@ -1,0 +1,832 @@
+[
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m00",
+  "slot": "m00",
+  "current": "Miami Police Car",
+  "proposed": "Miami Police Car",
+  "confidence": "high",
+  "source": "kept: livery"
+ },
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m01",
+  "slot": "m01",
+  "current": "1974 Ford Gran Torino Elite",
+  "proposed": "1974 Ford Gran Torino Elite",
+  "confidence": "low",
+  "source": "kept: vinyl-roof coupe, stacked quad lamps"
+ },
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m02",
+  "slot": "m02",
+  "current": "1973 Ford Torino",
+  "proposed": "1973 Ford Torino",
+  "confidence": "low",
+  "source": "kept: blue 2-door hardtop, wide low horizontal-bar grille; Torino/Montego class"
+ },
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m05",
+  "slot": "m05",
+  "current": "1970 Buick Skylark",
+  "proposed": "1970 Buick Skylark",
+  "confidence": "low",
+  "source": "kept: black muscle coupe; wiki: 'main car in Miami (PC)'"
+ },
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m06",
+  "slot": "m06",
+  "current": "1980 Oldsmobile Cutlass Supre.",
+  "proposed": "1978 Oldsmobile Cutlass Supre.",
+  "confidence": "low",
+  "source": "kept (json says 1980); red, vinyl roof, vertical grille"
+ },
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m07",
+  "slot": "m07",
+  "current": "Traffic Car 7",
+  "proposed": "1977 Chevrolet Monte Carlo",
+  "confidence": "low",
+  "source": "silver wedge coupe, formal roof; Monte Carlo/Gran Torino class"
+ },
+ {
+  "game": "d1",
+  "city": "Miami",
+  "stem": "d1_miami_m08",
+  "slot": "m08",
+  "current": "1969 Chevrolet Camaro Z28",
+  "proposed": "1969 Chevrolet Camaro Z28",
+  "confidence": "medium",
+  "source": "kept: blue, black hood/deck stripes"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m00",
+  "slot": "m00",
+  "current": "San Francisco Police Car",
+  "proposed": "San Francisco Police Car",
+  "confidence": "high",
+  "source": "kept: livery"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m01",
+  "slot": "m01",
+  "current": "1978 Pontiac Bonneville Safar.",
+  "proposed": "1978 Pontiac Bonneville Safar.",
+  "confidence": "low",
+  "source": "kept: IGCD lists Bonneville Safari wagon; other candidate 1983 Oldsmobile Custom Cruiser / 1973 Ford Torino wagon [research 2026-11-02]"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m02",
+  "slot": "m02",
+  "current": "Traffic Car 2",
+  "proposed": "1977 Pontiac LeMans Sedan",
+  "confidence": "low",
+  "source": "blue 4-door intermediate sedan; guess by era look"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m05",
+  "slot": "m05",
+  "current": "Traffic Car 5",
+  "proposed": "1976 Dodge Charger SE",
+  "confidence": "low",
+  "source": "dark 2-door hardtop, wide grille; guess by era look"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m06",
+  "slot": "m06",
+  "current": "San Francisco Taxi",
+  "proposed": "San Francisco Taxi",
+  "confidence": "high",
+  "source": "kept: yellow cab, TAXI roof sign"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m07",
+  "slot": "m07",
+  "current": "1981 Dodge Ram (pickup)",
+  "proposed": "1981 Dodge Ram Pickup",
+  "confidence": "low",
+  "source": "kept; dark pickup"
+ },
+ {
+  "game": "d1",
+  "city": "San Francisco",
+  "stem": "d1_sf_m08",
+  "slot": "m08",
+  "current": "Traffic Car 8",
+  "proposed": "1977 Chrysler Cordoba",
+  "confidence": "low",
+  "source": "tan 2-door personal-luxury coupe; guess by era look"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m00",
+  "slot": "m00",
+  "current": "Los Angeles Police Car",
+  "proposed": "Los Angeles Police Car",
+  "confidence": "high",
+  "source": "kept: livery"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m01",
+  "slot": "m01",
+  "current": "Traffic Car 1 (pickup)",
+  "proposed": "1978 Chevrolet C10 Pickup",
+  "confidence": "low",
+  "source": "pale blue square-nose pickup; C10/F-100 class"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m02",
+  "slot": "m02",
+  "current": "Traffic Car 2",
+  "proposed": "1974 Chevrolet Impala Sedan",
+  "confidence": "low",
+  "source": "pale blue/white 4-door full-size, dual headlamps"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m05",
+  "slot": "m05",
+  "current": "Traffic Car 5",
+  "proposed": "1972 Chrysler Newport",
+  "confidence": "low",
+  "source": "blue-grey 4-door full-size, wide grille, quad lamps"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m06",
+  "slot": "m06",
+  "current": "1974 Chevrolet Camaro",
+  "proposed": "1974 Chevrolet Camaro",
+  "confidence": "low",
+  "source": "kept: IGCD lists only a 1974 Camaro (and Monte Carlo 1977); year 1977 guess dropped [research 2026-11-02]"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m07",
+  "slot": "m07",
+  "current": "Los Angeles Police Car (playe.",
+  "proposed": "Los Angeles Police Car 2",
+  "confidence": "medium",
+  "source": "second (player cop) police model; livery"
+ },
+ {
+  "game": "d1",
+  "city": "Los Angeles",
+  "stem": "d1_la_m08",
+  "slot": "m08",
+  "current": "Traffic Car 8",
+  "proposed": "1970 Pontiac GTO",
+  "confidence": "low",
+  "source": "green muscle hardtop; GTO/Charger class"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m00",
+  "slot": "m00",
+  "current": "New York Police Car",
+  "proposed": "New York Police Car",
+  "confidence": "high",
+  "source": "kept: livery (shares Miami's police geometry)"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m01",
+  "slot": "m01",
+  "current": "Traffic Car 1",
+  "proposed": "1979 Dodge St. Regis",
+  "confidence": "low",
+  "source": "black boxy 4-door sedan; St. Regis/Gran Fury class"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m02",
+  "slot": "m02",
+  "current": "New York Taxi (dark livery)",
+  "proposed": "New York Taxi (black)",
+  "confidence": "medium",
+  "source": "black body with TAXI roof sign"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m05",
+  "slot": "m05",
+  "current": "Traffic Car 5",
+  "proposed": "1978 Pontiac Grand Prix",
+  "confidence": "low",
+  "source": "red 2-door coupe; fan guess (Grand Prix) per community comments"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m06",
+  "slot": "m06",
+  "current": "New York Taxi",
+  "proposed": "New York Taxi",
+  "confidence": "high",
+  "source": "kept: yellow cab with checker stripe"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m07",
+  "slot": "m07",
+  "current": "New York Police Car (player c.",
+  "proposed": "New York Police Car 2",
+  "confidence": "medium",
+  "source": "second (player cop) police model; livery"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m08",
+  "slot": "m08",
+  "current": "Traffic Car 8",
+  "proposed": "1969 Chevrolet Camaro",
+  "confidence": "low",
+  "source": "blue-grey 2-door, Camaro nose"
+ },
+ {
+  "game": "d1",
+  "city": "New York",
+  "stem": "d1_ny_m09",
+  "slot": "m09",
+  "current": "1979 Cadillac Sedan DeVille",
+  "proposed": "1979 Cadillac Sedan DeVille",
+  "confidence": "low",
+  "source": "kept; black formal sedan, Cadillac grille"
+ },
+ {
+  "game": "d1",
+  "city": "Newtown",
+  "stem": "d1_newtown_m00",
+  "slot": "m00",
+  "current": "(placeholder, not a car)",
+  "proposed": "(not a car) Newtown placehold.",
+  "confidence": "high",
+  "source": "25-vertex box; probably not listed"
+ },
+ {
+  "game": "d1",
+  "city": "Newtown",
+  "stem": "d1_newtown_m01",
+  "slot": "m01",
+  "current": "Jaguar XJ (coupe body, year u.",
+  "proposed": "Jaguar XJ-S",
+  "confidence": "low",
+  "source": "blue British coupe, XJ-S look"
+ },
+ {
+  "game": "d1",
+  "city": "Newtown",
+  "stem": "d1_newtown_m02",
+  "slot": "m02",
+  "current": "Traffic Car 2 (British saloon)",
+  "proposed": "Newtown Saloon",
+  "confidence": "low",
+  "source": "blue British 4-door, no clear real base"
+ },
+ {
+  "game": "d1",
+  "city": "Newtown",
+  "stem": "d1_newtown_m05",
+  "slot": "m05",
+  "current": "1974 Jaguar XJ6",
+  "proposed": "1974 Jaguar XJ6",
+  "confidence": "low",
+  "source": "kept; green saloon with UK plate"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m00",
+  "slot": "m00",
+  "current": "Interview Police Car",
+  "proposed": "Interview Police Car",
+  "confidence": "high",
+  "source": "kept: livery"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m01",
+  "slot": "m01",
+  "current": "Traffic Car 1",
+  "proposed": "1974 Ford Gran Torino",
+  "confidence": "low",
+  "source": "blue coupe, Ford-style grille; beta level"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m02",
+  "slot": "m02",
+  "current": "Traffic Car 2 (pickup)",
+  "proposed": "1976 Ford F-100 Pickup",
+  "confidence": "low",
+  "source": "blue pickup, Ford-style grille; beta level"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m05",
+  "slot": "m05",
+  "current": "Traffic Car 5",
+  "proposed": "1970 Buick Skylark",
+  "confidence": "low",
+  "source": "same geometry as Miami m05"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m06",
+  "slot": "m06",
+  "current": "Traffic Car 6 (untextured)",
+  "proposed": "Interview Grey Coupe",
+  "confidence": "low",
+  "source": "untextured grey shell; CAR_SKIP, not listed"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m07",
+  "slot": "m07",
+  "current": "Traffic Car 7 (untextured)",
+  "proposed": "Beta Car (Interview)",
+  "confidence": "medium",
+  "source": "user override Q77 (CAR_NAME_OVERRIDE)"
+ },
+ {
+  "game": "d1",
+  "city": "Interview (beta)",
+  "stem": "d1_interview_m08",
+  "slot": "m08",
+  "current": "Traffic Car 8 (untextured)",
+  "proposed": "Interview Grey Sedan",
+  "confidence": "low",
+  "source": "untextured grey shell; CAR_SKIP, not listed"
+ },
+ {
+  "game": "d1",
+  "city": "Training (not listed)",
+  "stem": "d1_training_m00",
+  "slot": "m00",
+  "current": "Training Police Car (untextur.",
+  "proposed": "Training Police Car",
+  "confidence": "medium",
+  "source": "untextured grey cop shell; level not in car list"
+ },
+ {
+  "game": "d1",
+  "city": "Training (not listed)",
+  "stem": "d1_training_m01",
+  "slot": "m01",
+  "current": "Traffic Car 1",
+  "proposed": "1974 Ford Gran Torino Elite",
+  "confidence": "low",
+  "source": "same geometry as Miami m01; not in car list"
+ },
+ {
+  "game": "d1",
+  "city": "Training (not listed)",
+  "stem": "d1_training_m02",
+  "slot": "m02",
+  "current": "Traffic Car 2",
+  "proposed": "1973 Ford Torino",
+  "confidence": "low",
+  "source": "same geometry as Miami m02; not in car list"
+ },
+ {
+  "game": "d1",
+  "city": "Training (not listed)",
+  "stem": "d1_training_m05",
+  "slot": "m05",
+  "current": "Traffic Car 5",
+  "proposed": "1970 Buick Skylark",
+  "confidence": "low",
+  "source": "same geometry as Miami m05; not in car list"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m00",
+  "slot": "m00",
+  "current": "Chicago Police Car",
+  "proposed": "Chicago Police Car",
+  "confidence": "medium",
+  "source": "kept: wiki extra car + boxy 4-door body"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m01",
+  "slot": "m01",
+  "current": "1972 Oldsmobile 442",
+  "proposed": "1972 Oldsmobile 442",
+  "confidence": "medium",
+  "source": "kept: wiki order; gold coupe, quad-lamp grille"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m02",
+  "slot": "m02",
+  "current": "1974 Oldsmobile Delta 88",
+  "proposed": "1974 Oldsmobile Delta 88",
+  "confidence": "medium",
+  "source": "kept: wiki order; long-hood 4-door"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m03",
+  "slot": "m03",
+  "current": "1976 Mercury Monarch",
+  "proposed": "1976 Mercury Monarch",
+  "confidence": "low",
+  "source": "kept: wiki order; blue vinyl-roof sedan/coupe"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m04",
+  "slot": "m04",
+  "current": "1979 Dodge Tradesman",
+  "proposed": "1979 Dodge Tradesman",
+  "confidence": "medium",
+  "source": "kept: visual: Dodge van nose; wiki order"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m08",
+  "slot": "m08",
+  "current": "Ward LaFrance Ambassador fire.",
+  "proposed": "Ward LaFrance Fire Truck",
+  "confidence": "medium",
+  "source": "shortened to fit 30 chars"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m09",
+  "slot": "m09",
+  "current": "Ford F-800 armored truck",
+  "proposed": "Ford F-800 armored truck",
+  "confidence": "medium",
+  "source": "kept: visual (armoured box body); wiki order"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m10",
+  "slot": "m10",
+  "current": "International Harvester S-Ser.",
+  "proposed": "IH S-Series School Bus",
+  "confidence": "medium",
+  "source": "shortened to fit 30 chars"
+ },
+ {
+  "game": "d2",
+  "city": "Chicago",
+  "stem": "d2_chicago_m12",
+  "slot": "m12",
+  "current": "1970 Buick GSX",
+  "proposed": "1970 Buick GSX",
+  "confidence": "high",
+  "source": "kept: visual: Stage 1 hood stripes; wiki secret car"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m00",
+  "slot": "m00",
+  "current": "Havana Police Car",
+  "proposed": "Havana Police Car",
+  "confidence": "medium",
+  "source": "kept: wiki extra car + tail-fin 4-door"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m01",
+  "slot": "m01",
+  "current": "1957 Dodge Kingsway",
+  "proposed": "1957 Dodge Kingsway",
+  "confidence": "medium",
+  "source": "kept: wiki order; finned sedan"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m02",
+  "slot": "m02",
+  "current": "1953 Chevrolet Bel Air",
+  "proposed": "1953 Chevrolet Bel Air",
+  "confidence": "medium",
+  "source": "kept: visual: chrome spear + bumper guards (wiki order says Styleline first: swapped with m3)"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m03",
+  "slot": "m03",
+  "current": "1950 Chevrolet Styleline De L.",
+  "proposed": "1950 Chevrolet Styleline DeLu.",
+  "confidence": "medium",
+  "source": "shortened (30 chars)"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m04",
+  "slot": "m04",
+  "current": "1956 Chevrolet Task Force 3100",
+  "proposed": "1956 Chevrolet Task Force 3100",
+  "confidence": "high",
+  "source": "kept: visual: this slot is the pickup (the VW van is m11)"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m08",
+  "slot": "m08",
+  "current": "1975 International Harvester.",
+  "proposed": "1975 IH Loadstar Flatbed",
+  "confidence": "medium",
+  "source": "shortened"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m09",
+  "slot": "m09",
+  "current": "1975 International Harvester.",
+  "proposed": "1975 IH Loadstar Box Truck",
+  "confidence": "medium",
+  "source": "shortened"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m10",
+  "slot": "m10",
+  "current": "1966 GM TDH 5303 bus",
+  "proposed": "1966 GM TDH 5303 bus",
+  "confidence": "medium",
+  "source": "kept: visual (GM old-look bus)"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m11",
+  "slot": "m11",
+  "current": "1973 Volkswagen Combi",
+  "proposed": "1973 Volkswagen Combi",
+  "confidence": "high",
+  "source": "kept: visual: this slot is the VW van (the pickup is m4)"
+ },
+ {
+  "game": "d2",
+  "city": "Havana",
+  "stem": "d2_havana_m12",
+  "slot": "m12",
+  "current": "1970 Austin Mini",
+  "proposed": "1970 Austin Mini",
+  "confidence": "medium",
+  "source": "kept: visual (Mini estate-like body, wiki secret car)"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m00",
+  "slot": "m00",
+  "current": "Las Vegas Police Car",
+  "proposed": "Las Vegas Police Car",
+  "confidence": "medium",
+  "source": "kept: wiki extra car + boxy 4-door"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m01",
+  "slot": "m01",
+  "current": "1971 Dodge Challenger R/T SE",
+  "proposed": "1971 Dodge Challenger R/T SE",
+  "confidence": "medium",
+  "source": "kept: visual: orange coupe; wiki order"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m02",
+  "slot": "m02",
+  "current": "1973 Mercury Cougar",
+  "proposed": "1973 Mercury Cougar",
+  "confidence": "medium",
+  "source": "kept: wiki order; gold hardtop"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m03",
+  "slot": "m03",
+  "current": "1972 Lincoln Continental Mark.",
+  "proposed": "1972 Lincoln Continental Mk IV",
+  "confidence": "medium",
+  "source": "shortened (30 chars)"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m04",
+  "slot": "m04",
+  "current": "1977 Chevrolet K-10",
+  "proposed": "1977 Chevrolet K-10",
+  "confidence": "medium",
+  "source": "kept: visual: this slot is the pickup (the Blazer is m11)"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m08",
+  "slot": "m08",
+  "current": "1986 Lincoln Town Car stretch.",
+  "proposed": "1986 Lincoln Town Car Limo",
+  "confidence": "medium",
+  "source": "shortened"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m09",
+  "slot": "m09",
+  "current": "1987 Ford F-350 ambulance",
+  "proposed": "1987 Ford F-350 ambulance",
+  "confidence": "medium",
+  "source": "kept: visual (box ambulance '88')"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m10",
+  "slot": "m10",
+  "current": "1999 International 4000-Serie.",
+  "proposed": "1999 International 4000 Box",
+  "confidence": "medium",
+  "source": "shortened"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m11",
+  "slot": "m11",
+  "current": "1973 Chevrolet K5 Blazer",
+  "proposed": "1973 Chevrolet K5 Blazer",
+  "confidence": "high",
+  "source": "kept: visual: this slot is the Blazer (the pickup is m4)"
+ },
+ {
+  "game": "d2",
+  "city": "Las Vegas",
+  "stem": "d2_vegas_m12",
+  "slot": "m12",
+  "current": "1957 Ford Ranchero",
+  "proposed": "1957 Ford Ranchero",
+  "confidence": "high",
+  "source": "kept: visual: car-front pickup; wiki secret car"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m00",
+  "slot": "m00",
+  "current": "Rio Police Car",
+  "proposed": "Rio Police Car",
+  "confidence": "low",
+  "source": "kept: wiki extra car; dark sedan"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m01",
+  "slot": "m01",
+  "current": "1964 Ford Thunderbird",
+  "proposed": "1964 Ford Thunderbird",
+  "confidence": "low",
+  "source": "kept: wiki order; gold hardtop coupe"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m02",
+  "slot": "m02",
+  "current": "1971 Ford Corcel GT",
+  "proposed": "1971 Ford Corcel GT",
+  "confidence": "low",
+  "source": "kept: wiki order; red coupe"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m03",
+  "slot": "m03",
+  "current": "1974 Mercedes-Benz 450SL",
+  "proposed": "1974 Mercedes-Benz 450SL",
+  "confidence": "low",
+  "source": "kept: wiki order; orange car with grey roof"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m04",
+  "slot": "m04",
+  "current": "1986 Dodge Ram",
+  "proposed": "1986 Dodge Ram",
+  "confidence": "medium",
+  "source": "kept: visual: this slot is the pickup"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m08",
+  "slot": "m08",
+  "current": "Flxible New Look bus",
+  "proposed": "Flxible New Look bus",
+  "confidence": "medium",
+  "source": "kept: visual (bus)"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m09",
+  "slot": "m09",
+  "current": "1956 Dodge C-Series",
+  "proposed": "1956 Dodge C-Series",
+  "confidence": "medium",
+  "source": "kept: visual (50s pickup)"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m10",
+  "slot": "m10",
+  "current": "1956 GMC Pumper fire truck",
+  "proposed": "1956 GMC Pumper Fire Truck",
+  "confidence": "medium",
+  "source": "shortened"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m11",
+  "slot": "m11",
+  "current": "Cadillac Brougham stretch lim.",
+  "proposed": "Cadillac Brougham Limousine",
+  "confidence": "medium",
+  "source": "shortened"
+ },
+ {
+  "game": "d2",
+  "city": "Rio",
+  "stem": "d2_rio_m12",
+  "slot": "m12",
+  "current": "1967 International Harvester.",
+  "proposed": "1967 IH Fleetstar",
+  "confidence": "medium",
+  "source": "shortened"
+ }
+]

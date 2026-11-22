@@ -277,6 +277,25 @@ C156_DRIVE = {
 }
 
 
+# C181 (Infrastructure #9 01.11.): Driver 1's Survival in the Driver 2 cities. Player start + heading = Driver 2's own
+# Survival (MISSIONS.BLK 292 / 300 / 308 / 316), the one pursuing cop of Driver 1's script (opcode 14) on a straight road lane
+# 5000-5700 D2 units away heading toward the player (lev-analyst 01.11., scratch c181s/surv_cop.py: D2 straights lump 40 +
+# d2surface road check). D2 units: ((start x, z), heading, (cop x, z), cop heading). CHI_C181_SURV=0: none (rows grey).
+C181_SURVIVAL = {
+    "CHICAGO": ((-378137, 244429), 0, (-383637, 246016), 1024),
+    "HAVANA": ((3645, -272306), 0, (3840, -277806), 0),
+    "VEGAS": ((-58864, 65721), 0, (-58624, 60721), 0),
+    "RIO": ((219714, 122441), 3500, (225214, 122624), 3072),
+}
+
+
+def survival_start(p):
+    """((x, z), heading, (cop x, z), cop heading) of city profile p's Survival, Driver 2 units; None without one"""
+    if os.environ.get("CHI_C181_SURV") == "0":
+        return None
+    return C181_SURVIVAL.get("VEGAS" if p.name == "LASVEGAS" else p.name)
+
+
 def drive_start(p):
     """((day x, z), (night x, z), heading) of city profile p's Take a Ride start, Driver 2 units"""
     if os.environ.get("CHI_START_" + p.name) or os.environ.get("CHI_C156") == "0" or p.name not in C156_DRIVE:

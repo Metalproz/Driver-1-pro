@@ -1,0 +1,47 @@
+--- devtest/infra140/rt_orig/starvation_ring.c
++++ psxrecomp/runtime/src/starvation_ring.c
+@@ -242,12 +242,44 @@
+     fclose(f);
+ }
+ 
++/* Local (driver.personal #140, C412): this check runs on the emulation (main) thread, every 64K guest cycles. A long
++ * gap between two checks means the main thread was away from guest execution (blocked in a host OS call such as the
++ * Win32 message pump PeekMessage, a present, or suspended): that time is not starvation of the guest. Before C412 the
++ * first check after such a host stall (user probe 50, 14.11. 02:08: ~5 s inside NtUserPeekMessage, guest idle in the
++ * pause menu) found > 4 s since the last poll and killed the game with exit(2). With the switch on, a gap > 1 s between
++ * checks moves the heartbeat forward by the gap (logged). PSX_C412_HOSTGAP: 1 on, 0 off; default ON since the #140 test (=0 off). */
++#define C412_HOSTGAP_DEFAULT 1
++#define C412_GAP_US (1000000ULL)
++static uint64_t s_c412_last_check_us = 0;
++static int c412_hostgap_on(void) {
++    static int v = -1;
++    if (v < 0) {
++        const char *e = getenv("PSX_C412_HOSTGAP");
++        v = (e && *e) ? (*e != '0') : C412_HOSTGAP_DEFAULT;
++    }
++    return v;
++}
++
+ void starvation_watchdog_check(void) {
+     if (s_dump_done) return;
+     if (s_last_heartbeat_us == 0) return;  /* not initialized yet */
+     uint64_t timeout = starvation_timeout_us();
+     if (timeout == 0) return;              /* watchdog disabled (renderer bring-up) */
+     uint64_t now = host_us_now();
++    if (c412_hostgap_on()) {
++        uint64_t prev = s_c412_last_check_us;
++        s_c412_last_check_us = now;
++        if (prev && now > prev && now - prev > C412_GAP_US) {
++            uint64_t gap = now - prev;
++            if (s_last_heartbeat_us < now) {
++                uint64_t moved = s_last_heartbeat_us + gap;
++                s_last_heartbeat_us = moved < now ? moved : now;
++            }
++            fprintf(stderr, "starvation_watchdog: C412 main thread away from the guest for %llu ms (host stall), "
++                    "not counted as starvation\n", (unsigned long long)(gap / 1000ULL));
++            fflush(stderr);
++        }
++    }
+     /* Local (driver.personal): the emulation thread can record a heartbeat
+      * after this thread read the clock; now - last would wrap to ~2^64 and
+      * abort a healthy game (seen under heavy load). */

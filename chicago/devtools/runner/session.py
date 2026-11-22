@@ -21,7 +21,43 @@ RUNS = dt.OUT / "runner"
 CITY, MISSION, NIGHT = 0x80096834, 0x80096808, 0x80096850
 AREA, LOADING, VSYNC, REGION = 0x800972C0, 0x800969E8, 0x80095250, 0x8009732C
 CARS, CAR_SIZE, AI_REC = 0x8009B0A4, 0x18C, 0x80098950
+C213_BLNKW, C213_MARK = 0x800939F0, 0x800939F4      # C213 plugin: wipe request count, marker 'C213' (menu behaviour on)
+C213_A, C213_B = 0x33313243, 0x42313243              # 'C213': own city's group first; 'C21B' (CHI_C213B, #45): Driver 1's group order
 BTN = dt.BTN
+PAGE_TITLE = 0x9F0821D8                               # plugin MENU_LIST + 8: the page title string (changes on a page turn)
+CH_SCREEN = 0x801CDE5C                                # frontend screen: 2 = Take a Ride city list
+MENU_CURSOR = 0x801CE088                              # C238: Take a Ride list cursor = the plugin's row index on the page
+# C562 (#189, CHI_C562=1): maps with the start-point screen after the car (plugin c562_spawn.c table); spawn N = row N (1 = Default)
+C562_MAPS = ("miami", "frisco", "la", "ny", "chicago", "havana", "vegas", "rio", "desert", "newtown")
+MAIN_CURSOR = 0x801CDE60                              # #76: main-menu cursor (0 Undercover .. 5 Take a Ride; CHI_U2: 8 = Undercover (Driver 2))
+IN_FRONTEND = 0x800967C8                              # Driver 1's gInFrontend (gp+0x58): 0 GameStart .. 1 ReInitFrontend (#50 C215)
+VARIANT = 0x80093620                                  # plugin mirror word: magic 0x56, low nibble = the level variant
+D1_CITY = {"miami": 0, "frisco": 1, "interview": 2, "la": 3, "ny": 5, "desert": 6, "newtown": 7}
+D2_VARIANT = {"chicago": (1, 2), "havana": (3, 4), "vegas": (6, 7), "rio": (8, 9)}
+
+
+def probe_env(name: str | None = None, default_newest: bool = True) -> dict:
+    """#50: env for a probe-like run = probes.json entry `name` (else PROBE, else the newest entry with an env when
+    default_newest) 'env' (package) + 'run_env' (runtime switches). RUN_ENV="K=V,K=V" replaces the entry's run_env
+    (RUN_ENV="" = none: a stale probe's test switch, e.g. probe 42's CHI_C212=0, is not re-applied). Every CHI_* set in
+    the shell wins over both."""
+    pr = json.load(open(HERE.parents[2] / "probes.json", encoding="utf-8"))
+    name = name or os.environ.get("PROBE")
+    if name and name not in pr and (HERE / "retired_probes.json").exists():   # #94: a published-over probe (45 -> 46) tests still name
+        pr = dict(json.load(open(HERE / "retired_probes.json", encoding="utf-8")), **pr)
+    if name:
+        p = pr[name]
+    elif default_newest:
+        p = [v for v in pr.values() if isinstance(v, dict) and v.get("env")][-1]
+    else:
+        p = {}
+    env = dict(p.get("env", {}) or {})
+    if "RUN_ENV" in os.environ:
+        env.update(dict(kv.split("=", 1) for kv in os.environ["RUN_ENV"].replace(";", ",").split(",") if "=" in kv))
+    else:
+        env.update(p.get("run_env", {}) or {})
+    env.update({k: v for k, v in os.environ.items() if k.startswith("CHI_")})
+    return env
 
 BASE_STATE = """format_version = 2
 
@@ -72,6 +108,13 @@ class Session:
         self.s4, self.dev_mode, self.env, self.quiet, self.reuse = s4, dev_mode, dict(env or {}), quiet, reuse
         self.start_d2 = start            # (x, z) Driver 2 coords: the level STARTS there (package start)
         self.dir = Path(out) if out else RUNS / ("%s-%s" % (time.strftime("%Y%m%d-%H%M%S"), test))
+        if not out:                      # C186: two runs started in the same second (parallel copies) shared one dir
+            base, k = self.dir, 1
+            while True:
+                try:
+                    self.dir.mkdir(parents=True); break
+                except FileExistsError:
+                    k += 1; self.dir = base.with_name("%s-%d" % (base.name, k))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.pose_file = self.dir / "pose.txt"
         self.steps, self.checks, self.p, self.d, self.t0 = [], [], None, None, time.time()
@@ -80,7 +123,15 @@ class Session:
 
     # --- lifecycle -------------------------------------------------------------------------------------------------
     def __enter__(self):
-        self.start()
+        try:
+            self.start()
+        except BaseException as e:         # #76: a check failing inside start (C270 hooks) must not leave the game running
+            try:                           # #77 (review 2): record the real failure first (stop() used to die on a
+                self.record("error", ok=False, detail="%s: %s" % (type(e).__name__, e))   # missing dumps_before)
+            except Exception:
+                pass
+            self.stop()
+            raise
         return self
 
     def __exit__(self, et, ev, tb):
@@ -104,8 +155,14 @@ class Session:
         else:
             d0 = dt.prepare(self.copy, self.start_d2, self.day)
             st = BASE_STATE
+            if os.environ.get("RUNNER_FRESH_CARD") == "1":   # C238 r2: a test that wants a new card's locks (no Unlock All)
+                st = st.replace('id = "unlock-all"\nenabled = true', 'id = "unlock-all"\nenabled = false')
+            elif os.environ.get("RUNNER_SELECT_MISSION") == "1":   # C288 (#86): Mods > Unlock All > Select Mission ticked
+                st = st.replace('id = "unlock-all"\nenabled = true', 'id = "unlock-all"\nenabled = true\nvalues = { select-mission = "true" }')
             if self.dev_mode:
                 st += '\n[[feature]]\npackage_id = "driver.personal"\nid = "dev-mode"\nenabled = true\n'
+            if os.environ.get("RUNNER_REWIND"):          # C166: the Mods feature 'Rewind' on (as the user plays)
+                st += '\n[[feature]]\npackage_id = "driver.personal"\nid = "rewind"\nenabled = true\n'
             if os.environ.get("RUNNER_XDRAW"):           # C94: "Extra draw distance"
                 st += '\n[[feature]]\npackage_id = "driver.personal"\nid = "extra-draw"\nenabled = true\n'
             if os.environ.get("RUNNER_UNCAP"):           # C92: "Uncap GPU usage" at RUNNER_UNCAP % CPU
@@ -114,6 +171,11 @@ class Session:
             for pf in filter(None, os.environ.get("CHI_FEATURES_OFF", "").split(",")):   # C130: e.g. driver.personal:rewind
                 pk, fe = pf.split(":")
                 st += '\n[[feature]]\npackage_id = "%s"\nid = "%s"\nenabled = false\n' % (pk, fe)
+            for pf in filter(None, os.environ.get("CHI_FEATURES_ON", "").split(",")):    # C199: e.g. psx.enhancement.pgxp:pgxp
+                pk, fe, *vals = pf.split(":")         # C198: optional option values pkg:feature:k=v|k=v (strings)
+                st += '\n[[feature]]\npackage_id = "%s"\nid = "%s"\nenabled = true\n' % (pk, fe)
+                if vals:
+                    st += 'values = { %s }\n' % ", ".join('%s = "%s"' % tuple(kv.split("=", 1)) for kv in vals[0].split("|"))
             (d0 / "mods" / "state.toml").write_text(st, encoding="utf-8")
             # RUNNER_SETTINGS="key=value;key=value": settings.toml overrides in the copy (host-speed profiling)
             sf = d0 / "settings.toml"
@@ -126,23 +188,84 @@ class Session:
                     if not n:
                         raise SystemExit("RUNNER_SETTINGS: %s not in settings.toml" % k)
                 sf.write_text(txt, encoding="utf-8")
+            # C225 / Q101: RUNNER_SETTINGS_FILE=<settings.toml> replaces the copy's settings ([memcard] dropped), =none
+            # removes it (a fresh install); RUNNER_STATE_FILE=<mods/state.toml> replaces the Mods state written above
+            if os.environ.get("RUNNER_SETTINGS_FILE"):
+                if os.environ["RUNNER_SETTINGS_FILE"].lower() == "none":
+                    sf.unlink(missing_ok=True)
+                else:
+                    import re as _re2
+                    txt = Path(os.environ["RUNNER_SETTINGS_FILE"]).read_text(encoding="utf-8")
+                    txt = _re2.sub(r"(?ms)^\[memcard\].*?(?=^\[|\Z)", "", txt)
+                    txt = _re2.sub(r"(?m)^(skip_launcher\s*=\s*).*$", r"\g<1>true", txt)
+                    sf.write_text(txt, encoding="utf-8")
+            if os.environ.get("RUNNER_STATE_FILE"):
+                shutil.copy2(os.environ["RUNNER_STATE_FILE"], d0 / "mods" / "state.toml")
             flag = d0 / "chi_s4.flag"
             if self.s4:
                 flag.write_text("1")
             elif flag.exists():
                 flag.unlink()
         self.copy_dir = d0
+        self._check_plugins(d0)
         self.dumps_before = set(glob.glob(str(d0 / "dev" / "dumps" / "*")))
         self.p, self.d = dt.launch(self.copy, self.port)
         self.record("launch", detail="copy %s port %d pid %d build %s s4 %s" % (self.copy, self.port, self.p.pid, self.build, self.s4))
-        self.wait_for(lambda: (self.d.frame() or 0) >= 2300, 120, "boot")
+        self.wait_for(lambda: (self.d.frame() or 0) >= 2300, float(os.environ.get("RUNNER_BOOT_S", "120")), "boot")   # #91: RUNNER_BOOT_S on a loaded machine
+        self._check_hooks(d0)
+
+    def _check_plugins(self, d0):
+        """C224 fix (#55, probe 44 lost on foot): the copy's manifests must declare every plugin the build expects exactly
+        once. 'driver.on-foot' lives in driver.personal (old layout) or in a slot package's Driver 1 Pro (C224); none = the
+        option silently gone, two = the launch fails. Any plugin id declared twice also fails here."""
+        import re as _re
+        ids, slot = [], False
+        for m in (d0 / "mods" / "packages").glob("*/*/manifest.toml"):
+            txt = m.read_text(encoding="utf-8", errors="replace")
+            ids += _re.findall(r'(?m)^\[\[plugin\]\]\s*\nfeature\s*=\s*"[^"]*"\s*\nid\s*=\s*"([^"]+)"', txt)
+            slot |= m.parent.parent.name == "driver.chicago" and 'id = "chicago-slot"' in txt
+        dup = sorted({i for i in ids if ids.count(i) > 1})
+        bad = []
+        if dup:
+            bad.append("declared twice: %s" % ", ".join(dup))
+        if slot and "driver.on-foot" not in ids:
+            bad.append("driver.on-foot declared by no package (Driver 1 Pro claim missing)")
+        self.record("plugins", ok=not bad, detail="; ".join(bad) or "%d plugin ids, on-foot %s" % (len(ids), "driver.on-foot" in ids))
+        if bad:
+            raise StepFailed("package / build plugin mismatch: " + "; ".join(bad))
+
+    def _check_hooks(self, d0):
+        """C270 (#76): the runtime keeps only the first entry hook per (plugin id, address); a second, different callback
+        is dropped and logged as 'C270 DUPLICATE ENTRY HOOK' (stderr, flushed at registration = before the boot frame).
+        Any such line in this run's log fails the test (the dropped hook silently disabled C129 once)."""
+        hits = []
+        logs = [d0 / "run.log"] + [Path(x) for x in glob.glob(str(d0 / "dev" / "logs" / "*.log"))]
+        for lg in logs:
+            try:
+                if lg.exists() and lg.stat().st_mtime >= self.t0 - 1:
+                    hits += [l.strip() for l in lg.read_text(errors="replace").splitlines() if "C270 DUPLICATE ENTRY HOOK" in l]
+            except OSError:
+                pass
+        # #77 (review 10): the runtime's counter g_mod_entry_duplicates, read through the debug server's ping (a build
+        # before #77 has no field: the log line stays the check)
+        try:
+            dup = self.d.cmd("ping").get("entry_hook_duplicates")
+        except Exception:
+            dup = None
+        if dup:
+            hits.append("runtime counter entry_hook_duplicates = %d" % dup)
+        self.record("hooks", ok=not hits, detail="; ".join(sorted(set(hits)))[:400]
+                    or "no duplicate entry hooks (counter %s)" % ("n/a" if dup is None else dup))
+        if hits:
+            raise StepFailed("duplicate entry hook registered: " + hits[0])
 
     def stop(self):
         if self.p is not None and self.p.poll() is None:
             self.p.kill()                    # by PID (our own Popen), never by image name
             time.sleep(1)
+        # #77 (review 2): dumps_before is set after _check_plugins; a failure before it must not raise here
         self.new_dumps = sorted(set(glob.glob(str(self.copy_dir / "dev" / "dumps" / "*"))) - self.dumps_before) \
-            if hasattr(self, "copy_dir") else []
+            if hasattr(self, "copy_dir") and hasattr(self, "dumps_before") else []
         crash = getattr(self, "copy_dir", None) and self.copy_dir / "psx_crash.txt"
         if crash and crash.exists() and crash.stat().st_mtime > self.t0:
             self.record("crash", ok=False, detail=crash.read_text(errors="replace")[:300])
@@ -157,6 +280,16 @@ class Session:
             src = Path(logs[-1]) if logs and os.path.getmtime(logs[-1]) > self.t0 else self.copy_dir / "run.log"
             if src.exists():
                 shutil.copy2(src, self.dir / "game.log")       # dev-mode sends stdout to dev/logs
+                # C268 #89 r3: a failed plugin guest-memory allocation (psxrecomp mod memory pool full) fails every test:
+                # the plugin silently loses a feature (C204 on foot, C240 records, ...)
+                try:
+                    bad = [l.strip() for l in open(src, encoding="latin1") if "mod memory: ALLOCATION FAILED" in l
+                           or "no guest memory" in l]
+                except OSError:
+                    bad = []
+                if bad:
+                    self.check("plugin guest memory (no failed allocation)", False,
+                               "%d failed allocation(s): %s" % (len(bad), " | ".join(bad[:3])))
         self._log.close()
 
     # --- recording -------------------------------------------------------------------------------------------------
@@ -208,8 +341,37 @@ class Session:
     def in_level(self):
         return self.pos() != (0, 0, 0)
 
+    def in_frontend(self):
+        """Driver 1's gInFrontend: 1 after ReInitFrontend (back from a level), 0 from GameStart on (and from boot until
+        the first level ends). The player position is NOT cleared by a quit, so in_level() alone is true in the next
+        menu session too (#49: a stuck menu restarted the old city unnoticed)."""
+        return self.word(IN_FRONTEND) != 0
+
+    def level_city(self):
+        """(CITY word, variant or -1) of the running level."""
+        v = self.word(VARIANT)
+        return self.word(CITY), (v & 15 if (v >> 24) == 0x56 else -1)
+
+    def check_city(self, city, what=""):
+        """The running level is `city` (D1 name or a D2 city): CITY word, for D2 cities / LA also the variant word."""
+        c, var = self.level_city()
+        d2v = [x for t in D2_VARIANT.values() for x in t]
+        if city in D2_VARIANT:
+            ok = c == 3 and var in D2_VARIANT[city]
+        else:
+            ok = c == D1_CITY[city] and (city != "la" or var not in d2v)
+        return self.check("level is %s%s" % (city, (" (" + what + ")") if what else ""), ok, "CITY %d variant %d" % (c, var))
+
+    def wait_game_start(self, what, timeout=120.0):
+        """After a confirm in a menu session that followed a level: GameStart cleared gInFrontend, then the new level's
+        world is loaded (wait_world). Fails if the game never starts (stuck menu)."""
+        self.wait_for(lambda: not self.in_frontend(), timeout, "game start (%s)" % what)
+        self.wait_for(self.in_level, timeout, "in level (%s)" % what)
+        return self.wait_world(what=what)
+
     # --- waiting ---------------------------------------------------------------------------------------------------
     def wait_for(self, pred, timeout, what, poll=0.25, fail=True):
+        timeout *= float(os.environ.get("RUNNER_WAIT_X", "1"))   # #91: wall-clock waits x N on a saturated host
         t = time.time()
         while time.time() - t < timeout:
             try:
@@ -242,6 +404,17 @@ class Session:
     def press(self, *buttons, hold=0.12, gap=0.8):
         self.d.press(*buttons, hold=hold, gap=gap)
 
+    def tap(self, button, frames=1, gap=0.5):
+        """C181 (Infrastructure #9): a frame-counted press for grids that move every frame a button is held (name entry):
+        set the button, wait until the game's frame counter advanced `frames`, release."""
+        f0 = self.d.frame() or 0
+        self.d.cmd("set_input", buttons="0x%04X" % (0xFFFF & ~(1 << BTN[button])))
+        t = time.time()
+        while (self.d.frame() or 0) < f0 + frames and time.time() - t < 2.0:
+            time.sleep(0.005)                         # C447 (#152): was a busy loop (one TCP connection per poll, no sleep)
+        self.d.cmd("clear_input")
+        time.sleep(gap)
+
     def hold(self, *buttons):
         m = 0xFFFF
         for b in buttons:
@@ -250,6 +423,139 @@ class Session:
 
     def release(self):
         self.d.cmd("set_input", buttons="0xFFFF")
+
+    # --- frontend presses (C213, Infrastructure #41) ------------------------------------------------------------------
+    # With C213 (plugin default on) every menu step runs Driver 1's wipe (FRONTEND 0x801C2114, ~6 drawn frames per phase,
+    # the pad is not read meanwhile) and Back puts the cursor on the top row. Wall-clock presses got lost when the copy ran
+    # slowly (several instances at BELOW_NORMAL: #37's c204_felony stuck on Miami's car page after wipe 2). fe_press holds
+    # the button for at least FE_HOLD_VBL vblanks and then waits, in GAME time, until the plugin's wipe request word is 0
+    # and FE_SETTLE_VBL more vblanks passed (covers the last 'open' phase that runs after the count reached 0).
+    FE_HOLD_VBL, FE_SETTLE_VBL = 4, 24
+
+    def _vs(self):
+        return self.word(VSYNC)
+
+    def c213_menu(self):
+        return self.word(C213_MARK) in (C213_A, C213_B)
+
+    def fe_settle(self, timeout=20.0):
+        """wait (game time) until no C213 wipe is pending or running; no-op without the C213 marker"""
+        if not self.c213_menu():
+            return
+        v0, t0 = self._vs(), time.time()
+        while time.time() - t0 < timeout and (self.word(C213_BLNKW) != 0 or self._vs() - v0 < 8):
+            time.sleep(0.02)
+        v1 = self._vs()
+        while time.time() - t0 < timeout and self._vs() - v1 < self.FE_SETTLE_VBL:
+            time.sleep(0.02)
+
+    def fe_press(self, *buttons, hold=0.12, gap=0.8):
+        """a menu press that the frontend cannot miss: held >= FE_HOLD_VBL vblanks (and >= hold s), then the C213 wipe
+        settles (game time), then the wall-clock gap as before"""
+        m = 0xFFFF
+        for b in buttons:
+            m &= ~(1 << BTN[b])
+        v0, t0 = self._vs(), time.time()
+        self.d.cmd("set_input", buttons="0x%04X" % m)
+        while (time.time() - t0 < hold or self._vs() - v0 < self.FE_HOLD_VBL) and time.time() - t0 < 10.0:
+            time.sleep(0.01)
+        self.d.cmd("clear_input")
+        self.fe_settle()
+        time.sleep(gap)
+
+    # --- in-game pause menu (C447 #152: c190_replay's C442 lost-press safety for every Quick Replay test) ----------------
+    PAUSE_CURSOR, QUICK_REPLAY_ROW = 0x80096F08, 8   # Driver 1's pause-menu cursor (rows 1,2,3,5,7,8,9: 4 / 6 are skipped)
+
+    def vpress(self, button, hold=0.25, gap=0.5, vbl=4):
+        """C442 (#151): a press the game cannot miss: held >= hold s AND >= vbl vblanks (the guest saw it), then the gap"""
+        m = 0xFFFF & ~(1 << BTN[button])
+        v0, t0 = self._vs(), time.time()
+        self.d.cmd("set_input", buttons="0x%04X" % m)
+        while (time.time() - t0 < hold or self._vs() - v0 < vbl) and time.time() - t0 < 10.0:
+            time.sleep(0.01)
+        self.d.cmd("clear_input")
+        time.sleep(gap)
+
+    def quick_replay(self, hold=0.25):
+        """pause -> Quick Replay -> 'Are You Sure?' Yes, as c190_replay.quick_replay_path (C442, #151): every press held
+        >= 4 vblanks, DOWN / UP until the pause cursor reads row 8 (a lost press is repeated, a doubled one undone); a
+        cursor outside 0..15 (not the pause menu) falls back to the old fixed 5 downs and records it. Replaces the
+        'start, 5 x down, cross, left, cross' wall-clock presses (a host stall lost one -> Film Director, frame 0).
+        Test aid C442_DROP=n: the n-th DOWN is not sent (simulated lost press)."""
+        drop = int(os.environ.get("C442_DROP", "0"))
+        self.vpress("start", hold, 1.2)
+        cur, sent, tries = self.word(self.PAUSE_CURSOR), 0, 0
+        if not 0 <= cur <= 15:
+            self.record("quick replay path", ok=False, detail="cursor %x not a pause row: fixed 5 downs" % cur)
+            for _ in range(5):
+                self.vpress("down", hold, 0.5)
+        else:
+            while cur != self.QUICK_REPLAY_ROW and tries < 16:
+                tries += 1
+                b = "down" if cur < self.QUICK_REPLAY_ROW else "up"
+                sent += 1
+                if b == "down" and sent == drop:
+                    time.sleep(hold + 0.5)
+                else:
+                    self.vpress(b, hold, 0.5)
+                t0 = time.time()
+                while self.word(self.PAUSE_CURSOR) == cur and time.time() - t0 < 1.0:
+                    time.sleep(0.05)
+                cur = self.word(self.PAUSE_CURSOR)
+            self.record("quick replay path", ok=cur == self.QUICK_REPLAY_ROW, detail="cursor %d after %d presses%s" %
+                        (cur, tries, " (C442_DROP %d)" % drop if drop else ""))
+        self.vpress("cross", hold, 1.0)
+        self.vpress("left", hold, 0.6); self.vpress("cross", hold, 0.3)   # "Are You Sure?" -> Yes
+
+    def cursor_to(self, row: int, what: str = "", timeout: float = None):
+        """C238 (#55): move the Take a Ride list cursor to plugin row `row` by reading the cursor after each DOWN press (the
+        cursor skips locked / greyed rows, so fixed press counts land elsewhere on a fresh card). A press the menu has not
+        taken yet (cursor unchanged: list still opening, wipe running) is retried; StepFailed only when the cursor has gone
+        round the whole list without reaching the row (locked / not packaged) or after `timeout` s.
+        #59 17:32: the first version declared 'not reachable' after 3 unchanged reads while the list was still opening."""
+        if timeout is None:                                   # U2-B 10.11.: a saturated host moves the cursor one row per ~10 s
+            timeout = float(os.environ.get("RUNNER_CURSOR_TIMEOUT", "30"))
+        t0, order, stuck, laps = time.time(), [], 0, 0
+        while time.time() - t0 < timeout:
+            cur = self.word(MENU_CURSOR)
+            if cur == row:
+                return
+            if not order or order[-1] != cur:
+                if cur in order and len(order) >= 2:          # back at a row already visited: the full cycle is known
+                    laps += 1                                # U2-D 10.11.: a saturated host can take one DOWN twice and
+                    if laps >= 3:                             # jump over the row: fail only after 3 laps without it
+                        break
+                    order = []
+                order.append(cur); stuck = 0
+            else:
+                stuck += 1
+                if stuck > 1:
+                    time.sleep(0.5 * min(stuck, 4))           # the menu did not take the press yet
+            self.fe_press("down", gap=0.5)
+        raise StepFailed("menu %s: row %d not reachable (locked / greyed?), cursor visited %s" % (what, row, order))
+
+    def main_to(self, row: int, timeout: float = 40.0):
+        """#76 (C268): move the main-menu cursor to `row` with RIGHT presses, reading it after each press (with CHI_U2=1 the
+        ring is Undercover, Undercover (Driver 2) = row 8, Car Chases, Training, Cheats, Driving Games, Take a Ride ..)"""
+        timeout = float(os.environ.get("RUNNER_MAIN_TIMEOUT", timeout))   # #91: a saturated host (as U2-B's RUNNER_CURSOR_TIMEOUT)
+        t0, n = time.time(), 0
+        while time.time() - t0 < timeout and n < int(os.environ.get("RUNNER_MAIN_PRESSES", "24")):
+            if self.word(MAIN_CURSOR) == row:
+                return
+            self.fe_press("right"); n += 1
+        if self.word(MAIN_CURSOR) == row:            # #77 (review 8): the last press may have reached it
+            return
+        raise StepFailed("main menu: row %d not reached (cursor %d after %d presses)" % (row, self.word(MAIN_CURSOR), n))
+
+    def wait_city_list(self, timeout: float = 15.0):
+        """C238 r2 (#55): wait until Take a Ride's city list is the screen (0x801CDE5C == 2) before navigating it."""
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if self.word(CH_SCREEN) == 2:
+                return True
+            time.sleep(0.2)
+        self.record("city list", ok=False, detail="screen word %d after %.0f s (navigating anyway)" % (self.word(CH_SCREEN), timeout))
+        return False
 
     def menu(self, path: str):
         """Named navigation from the title screen (pages menu, quick-city-select off):
@@ -264,39 +570,47 @@ class Session:
             self.record("menu", ok=self.in_level(), detail=path)
             return
         rows = {"miami": 0, "frisco": 1, "la": 2, "ny": 3, "newtown": 4, "interview": 5, "desert": 6}
-        for b in ["right"] * 5 + ["cross"]:
-            self.press(b)
+        self.spawn = next((int(p[6:]) for p in parts if p.startswith("spawn=")), int(os.environ.get("RUNNER_SPAWN", "1")))   # C562
+        self.main_to(5)                              # Take a Ride (#76: by the cursor word; CHI_U2 adds a row)
+        self.fe_press("cross")
         time.sleep(1.5)
+        self.wait_city_list()
         city = parts[1]
         d2rows = {"chicago": 0, "havana": 1, "vegas": 2, "rio": 3}
         if city in d2rows and city != "chicago" and not os.environ.get("CHI_%s_DAY" % city.upper()):
             # Polish 30.10.: an unpackaged city's row is greyed and the cursor skips it, so a fixed row index loads another
             # city (Rio -> Chicago) or stalls; package all four (CHI_HAVANA_DAY / CHI_VEGAS_DAY / CHI_RIO_DAY)
             raise StepFailed("menu %s: CHI_%s_DAY not set (the D2 rows assume all four cities are packaged)" % (path, city.upper()))
+        # C238 (#55): rows are reached by reading the cursor (locked D1 cities on a fresh card are skipped by the cursor)
         if city in d2rows:                           # page 2 "Driver 2 cities": Chicago, Havana, Las Vegas, Rio (M3)
-            for _ in range(7):
-                self.press("down", gap=0.6)
-            self.press("cross", gap=1.0); time.sleep(1)
-            for _ in range(d2rows[city]):
-                self.press("down", gap=0.8)
-            self.press("cross"); time.sleep(3)
+            self.cursor_to(7, path)                  # page 1 row 7 = "Driver 2 cities"
+            title = self.word(PAGE_TITLE)
+            self.fe_press("cross", gap=1.0); time.sleep(1)
+            t0 = time.time()                         # C238 r2: the page has turned (its title pointer changed)
+            while time.time() - t0 < 10 and self.word(PAGE_TITLE) == title:
+                time.sleep(0.2)
+            self.cursor_to(d2rows[city], path)
+            self.fe_press("cross"); time.sleep(3)
         else:
-            for _ in range(rows[city]):
-                self.press("down", gap=0.6)
-            self.press("cross"); time.sleep(3)
+            self.cursor_to(rows[city], path)
+            self.fe_press("cross"); time.sleep(3)
+        nt = city in ("newtown", "interview") or (city == "desert" and self.word(C213_MARK) == C213_B)   # C213B (k): + Desert
+        if nt and os.environ.get("CHI_CARPACKS"):   # C177: Newtown (C194: + Interview) opens on the car groups
+            self._car_pick(next((int(p[4:]) for p in parts if p.startswith("car=")), 0), city)
+            self.wait_for(self.in_level, 120, "in level (%s)" % path)
+            time.sleep(3)
+            self.record("menu", detail="%s city %d" % (path, self.word(CITY)))
+            return
         if len(parts) > 2 and parts[2] == "night":
-            self.press("down")
-        self.press("cross")
-        if city in d2rows and os.environ.get("CHI_CARPACKS"):
+            self.fe_press("down")
+        for _ in range(next((int(p[3:]) for p in parts if p.startswith("wx=")), 0)):   # C174: weather row N
+            self.fe_press("down", gap=0.5)
+        self.fe_press("cross")
+        if (city in d2rows or city in ("miami", "frisco", "la", "ny")) and os.environ.get("CHI_CARPACKS"):   # C177: + D1 cities
             # C157: with car packs the Day/Night screen turns into the car list (8 rows a page, row 0 of page 1 = the
             # city's own car); path part car=N picks list entry N (0 = own car)
             car = next((int(p[4:]) for p in parts if p.startswith("car=")), 0)
-            time.sleep(1.5)
-            for _ in range(car // 8):
-                self.press("right", gap=0.6)
-            for _ in range(car % 8):
-                self.press("down", gap=0.6)
-            self.press("cross")
+            self._car_pick(car, city)
         self.wait_for(self.in_level, 120, "in level (%s)" % path)
         time.sleep(3)
         self.record("menu", detail="%s city %d" % (path, self.word(CITY)))
@@ -306,17 +620,127 @@ class Session:
             if (v >> 24) == 0x56 and (v & 15) not in want:
                 raise StepFailed("menu %s: loaded variant %d, not %s" % (path, v & 15, want))
 
-    def car_list_pick(self, car=0, d2=True):
-        """C157: with car packs packaged (CHI_CARPACKS) the Day / Night confirm of a Driver 2 city opens the car list;
-        pick entry `car` (0 = the city's own car). No-op without packs or for Driver 1 cities."""
+    def car_list_pick(self, car=0, d2=True, city=None):
+        """C157: with car packs packaged (CHI_CARPACKS) the Day / Night confirm of a Driver 2 city opens the car select;
+        pick entry `car` (0 = the city's own car, N = index row N - 1). No-op without packs or for Driver 1 cities."""
         if not (d2 and os.environ.get("CHI_CARPACKS")):
             return
+        self._car_pick(car, city)
+
+    def car_groups(self, city=None):
+        """C172: the car select's groups as the plugin builds them: [(game, city, [entries])], entries = list entry numbers
+        (index row + 1; 0 = the running city's own car first in its group, its flagged pack row skipped)."""
+        import glob as _g
+        idx = _g.glob(str(self.copy_dir / "mods" / "packages" / "driver.chicago" / "*" / "assets" / "cars" / "index.bin"))
+        b = open(idx[0], "rb").read() if idx else b""
+        n = struct.unpack_from("<I", b, 4)[0] if len(b) >= 8 else 0
+        rows = [tuple(b[8 + 84 * i + 80: 8 + 84 * i + 84]) for i in range(n)]
+        d2c = {"chicago": 0, "havana": 1, "vegas": 2, "rio": 3}.get(city if city else "", -1)
+        d1c = {"miami": 0, "frisco": 1, "la": 2, "ny": 3, "newtown": 4, "interview": 5, "desert": 6}.get(city if city else "", -1)   # C177 (C181: Desert, C194: Interview)
+        groups = []
+        for i, (game, cty, model, flags) in enumerate(rows):
+            if not groups or groups[-1][0] != game or groups[-1][1] != cty:
+                groups.append((game, cty, []))
+            # C177: a D1 map's own car (model 5, not the demo 0x40) is not listed twice, like a D2 city's 0x80 row
+            groups[-1][2].append((i + 1, flags | (0x80 if game == 1 and model == 5 and not flags & 0x40 else 0)))
+        if os.environ.get("CHI_C560") == "1":                  # C560 (#189): one list for every map (no own-car row / group)
+            out = []
+            for game, cty, ents in groups:
+                top = next((e for e, f in ents if f & 0x80), None)
+                out.append((game, cty, ([top] if top is not None else []) + [e for e, f in ents if e != top]))
+            return out
+        if d1c >= 0 and not any(g == 1 and c == d1c for g, c, _e in groups):   # C177: Newtown's own-car-only group
+            k = next((i for i, (g, c, _e) in enumerate(groups) if g > 1 or (g == 1 and c > d1c)), len(groups))
+            groups.insert(k, (1, d1c, []))
+        mark = self.word(0x800939F4)
+        c213 = mark in (C213_A, C213_B)                       # C213 (plugin marker 'C213'): own city's group first, every
+        out = []                                               # other group starts with its city's own car (0x80 / D1 model 5)
+        for game, cty, ents in groups:
+            own = (game == 2 and cty == d2c) or (game == 1 and cty == d1c)
+            lst = ([0] if own else []) + [e for e, f in ents if not (own and f & 0x80)]
+            if c213 and not own:
+                top = next((e for e, f in ents if f & 0x80), None)
+                if top is not None:
+                    lst = [top] + [e for e in lst if e != top]
+            out.append((game, cty, lst))
+        if mark == C213_A:                                     # C213B ('C21B'): the groups keep Driver 1's order (Miami first)
+            out = [g for g in out if 0 in g[2]] + [g for g in out if 0 not in g[2]]
+        return out
+
+    def _car_pick(self, car, city=None):
+        """C172 two screens: Day / Night cross -> the groups (cursor on the running city's group) -> the group's cars."""
         time.sleep(1.5)
-        for _ in range(car // 8):
-            self.press("right", gap=0.6)
-        for _ in range(car % 8):
-            self.press("down", gap=0.6)
-        self.press("cross")
+        if os.environ.get("CHI_C560") == "1":             # C560 (#189): car 0 (own car) = the map's own row, else the first car
+            groups = self.car_groups(city)
+            if car == 0 and groups:
+                d2c = {"chicago": 0, "havana": 1, "vegas": 2, "rio": 3}.get(city or "", -1)
+                d1c = {"miami": 0, "frisco": 1, "la": 2, "ny": 3, "newtown": 4}.get(city or "", -1)
+                own = next((l[0] for g, c, l in groups if l and ((g == 2 and c == d2c) or (g == 1 and c == d1c))), None)
+                car = own if own is not None else groups[0][2][0]
+            self._car_pick_raw(car, city, groups)
+            self._spawn_pick(city)
+            return
+        b = self.word(C213_MARK) == C213_B                 # C213B: the cursor starts on the TOP group (Miami), not the own one
+        if car == 0 and not b:                        # the cursor starts on the running city's group, its own car first
+            self.fe_press("cross", gap=1.0); self.fe_press("cross"); self._spawn_pick(city); return
+        groups = self.car_groups(city)
+        if not groups:                                # C447 (#152): no index.bin / no groups (was ZeroDivisionError below)
+            raise StepFailed("car pick %s car=%s: no car groups (mods/packages/driver.chicago/*/assets/cars/index.bin "
+                             "missing or empty in %s)" % (city, car, self.copy_dir))
+        g0 = 0 if b else next((k for k, (game, cty, lst) in enumerate(groups) if 0 in lst), 0)
+        hit = next(((k, lst.index(car)) for k, (game, cty, lst) in enumerate(groups) if car in lst), None)
+        if hit is None:                               # C447 (#152): was a silent pick of the cursor group's first car
+            raise StepFailed("car pick %s: car %s is in no group (groups %s)" % (city, car, [(g, c, l[:12]) for g, c, l in groups]))
+        gk, pos = hit
+        n = len(groups)
+        dn = (gk - g0) % n
+        for _ in range(dn if dn <= n // 2 else 0):
+            self.fe_press("down", gap=0.5)
+        for _ in range(0 if dn <= n // 2 else n - dn):
+            self.fe_press("up", gap=0.5)
+        self.fe_press("cross", gap=1.0)
+        for _ in range(pos // 10):
+            self.fe_press("right", gap=0.6)
+        for _ in range(pos % 10):
+            self.fe_press("down", gap=0.5)
+        self.fe_press("cross")
+        self._spawn_pick(city)
+
+    def _car_pick_raw(self, car, city, groups):
+        """C560: entry `car` (index row + 1) from the groups (cursor on the top group, Driver 1's order)"""
+        hit = next(((k, lst.index(car)) for k, (game, cty, lst) in enumerate(groups) if car in lst), None)
+        if hit is None:
+            raise StepFailed("car pick %s: car %s is in no group (C560 groups %s)" % (city, car, [(g, c, l[:12]) for g, c, l in groups]))
+        gk, pos = hit
+        n = len(groups)
+        g0 = self.word(0x801D2DC0)                         # the groups' cursor (C561 opens on the mission car's group)
+        dn = (gk - (g0 if g0 < n else 0)) % n
+        for _ in range(dn if dn <= n // 2 else 0):
+            self.fe_press("down", gap=0.5)
+        for _ in range(0 if dn <= n // 2 else n - dn):
+            self.fe_press("up", gap=0.5)
+        self.fe_press("cross", gap=1.0)
+        time.sleep(0.5)
+        r0 = self.word(0x801D2DC0)                         # C561: the mission's car row may hold the cursor
+        pos -= r0 if r0 < 10 else 0
+        for _ in range(max(0, pos) // 10):
+            self.fe_press("right", gap=0.6)
+        for _ in range(max(0, pos) % 10):
+            self.fe_press("down", gap=0.5)
+        for _ in range(max(0, -pos)):
+            self.fe_press("up", gap=0.5)
+        self.fe_press("cross")
+
+    def _spawn_pick(self, city):
+        """C562 (#189): Free Ride / Survival maps with start points: the screen after the car; row self.spawn (1 = Default Spawn)"""
+        if os.environ.get("CHI_C562") != "1" or city not in C562_MAPS or self.word(0x800967F4) not in (0x13, 0x17):
+            return
+        n = getattr(self, "spawn", int(os.environ.get("RUNNER_SPAWN", "1")))
+        time.sleep(1.5)
+        for _ in range(max(0, n - 1)):
+            self.fe_press("down", gap=0.5)
+        self.record("C562 start point", detail="row %d (%s)" % (n, city))
+        self.fe_press("cross")
 
     def _write_pose(self, x, y, z, heading):
         tmp = str(self.pose_file) + ".t"
@@ -341,6 +765,7 @@ class Session:
         unchanged and NO CD sector read for stable_s (the region / texture / model spooling has finished). A plain
         'loading flag = 0' check returns at once after a teleport, before the spool even starts (the old bug: white /
         grey ground, invalid screenshots and FPS). Fails loudly."""
+        timeout *= float(os.environ.get("RUNNER_WAIT_X", "1"))   # #91: wall-clock waits x N on a saturated host
         t = time.time(); last = None; since = None
         while time.time() - t < timeout:
             try:
@@ -373,6 +798,41 @@ class Session:
         area, n = rec[8], rec[9]
         areas = [area] if area != 0xFF else sorted({b & 0x3F for b in rec[2:2 + n]})
         return reg, areas, self.word(AREA)
+
+    def ensure_region(self, timeout=20.0):
+        """#185 C586 (20.11.): Driver 1 (like Driver 2's map.c CheckUnpackNewRegions) only ever unpacks the NEIGHBOURS of the
+        current region; the current region itself is unpacked only at a level start (ControlMap: current_region == -1). After
+        a teleport into a region whose barrel slot still holds another region (Rio: the start's region 281 in slot 3, posed
+        into 279) the current region never loads: the PVS decode sees regions_unpacked[slot] != region and fills zeros ->
+        nothing but sky / sea / ground planes is drawn (#183's 'Rio yard not drawn'). Fix (test harness only): if the current
+        region is not the one unpacked in its slot, current_region = -1 -> the level-start unpack of exactly that region."""
+        across = max(1, self.word(0x80096A24) // max(1, self.word(0x8009733C)))   # cells across / region size
+        t = time.time()
+        while True:                                   # (the pose's frames may still be on the old region: watch ~1.5 s)
+            reg = self.word(REGION)
+            slot = ((reg % across) & 1) + 2 * ((reg // across) & 1) if reg < 0x10000 else 0
+            unp = self.word(0x800A8024 + 4 * slot)
+            if unp != reg or time.time() - t > 1.5:
+                break
+            time.sleep(0.25)
+        if unp == reg:
+            return True
+        t = time.time()
+        while time.time() - t < timeout:
+            self.d.cmd("pause")                       # write_ram is one byte per call: ControlMap rewrites current_region every
+            try:                                      # frame, so the 4 bytes must land between two frames (else old_region is
+                for k, b in enumerate((0xFFFFFFFF).to_bytes(4, "little")):    # garbage, not -1, and nothing is unpacked)
+                    self.d.cmd("write_ram", addr="0x%08X" % (REGION + k), val=b)   # current_region = -1
+            finally:
+                self.d.cmd("continue")
+            t1 = time.time()
+            while time.time() - t1 < 3.0:             # retried until the unpack shows (a write can still straddle a frame)
+                if self.word(0x800A8024 + 4 * slot) == self.word(REGION) == reg:
+                    self.record("wait", detail="region %d unpacked into slot %d (held %d; teleport) %.1fs" % (reg, slot, unp, time.time() - t))
+                    return self.wait_world(what="world after region %d unpack" % reg)
+                time.sleep(0.25)
+        self.record("wait", ok=False, detail="region %d still not unpacked in slot %d (holds %d)" % (reg, slot, self.word(0x800A8024 + 4 * slot)))
+        return False
 
     def ensure_area(self, timeout=40.0):
         """After a teleport the loaded area (textures / models) can belong to the old place: Driver 1 switches areas only
@@ -408,15 +868,22 @@ class Session:
         here = self.pos()
         if abs(x - here[0]) > 90000 or abs(z - here[2]) > 90000:
             sx = x - 90000 if x > here[0] else x + 90000
-            self._write_pose(sx, here[1] if y is None else y, z, heading)
+            # Infrastructure #74 (08.11.): the waypoint can be open sea (Rio): with C253's Driver 1 drowning the HELD car
+            # sank there (countdown -> Game Over menu, frame counter stopped, every later pose 'stuck'). The waypoint is
+            # now held >= 2500 up (c234_sweep's hop rule: wheels never touch water) and the drowning words are reset.
+            self._write_pose(sx, max(here[1] if y is None else y, 2500), z, heading)
             time.sleep(1.0)
             self.wait_world(what="world one region before %d %d" % (x, z))
+            self.unsink()
             # (28.10., Polish: a waypoint over water / void drowned the car once released) the car stays held: the
             # pose moves straight on to the target
+            if y is None:
+                y = here[1]
         y = self.pos()[1] if y is None else y
         self._write_pose(x, y, z, heading)
         time.sleep(1.0)
         self.wait_world(what="world after pose %d %d" % (x, z))
+        self.ensure_region()
         self.ensure_area()
         time.sleep(settle)
         self._release_pose()
@@ -433,6 +900,13 @@ class Session:
                 time.sleep(1.0)
                 self.record("pose", detail="re-posed at the ground: y %d -> %d" % (y, y1 - 40))
         self.record("pose", detail="%d %d heading %.0f deg, y %d" % (x, z, math.degrees(heading), self.pos()[1]))
+
+    def unsink(self):
+        """Driver 1's drowning (FUN_8003A698): countdown 0x80097004 (25) then timer 0x800970DC (100) -> Game Over; reset
+        both (only while they count: a dry car keeps its words)."""
+        for a, v in ((0x80097004, 25), (0x800970DC, 100)):
+            if self.word(a) != v:
+                self.poke32(a, v)
 
     def drive(self, secs, want=None, on_tick=None):
         """Throttle; with `want` (rad) hold that heading, reverse when stuck. on_tick(s) -> True stops."""

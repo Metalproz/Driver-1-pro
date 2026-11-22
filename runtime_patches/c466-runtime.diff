@@ -1,0 +1,247 @@
+--- devtest/infra167/rt_orig/memory.c
++++ psxrecomp/runtime/src/memory.c
+@@ -95,6 +95,88 @@
+     if (v < 0) { const char* e = getenv("CHI_MODMEM_LOG"); v = e && *e == '1'; }
+     return v;
+ }
++/* #167 C466 (CHI_C466=1, default OFF): mod-memory blocks are handed out lazily in event order (city order, features
++ * used), so a slot state from another session can hold another layout under the same guest addresses -> the host would
++ * write its data over what the restored guest pointers now mean. The allocator keeps a directory of every block (kind 0
++ * mod memory, 1 GPU-DMA aperture; start, size). With the switch, save states carry it (boot_state section 0x14, older
++ * builds skip it) and a load first compares it with this session's, BEFORE anything is restored: the state's blocks must be
++ * this session's first blocks, block for block (same start + size). A state that differs, or that holds blocks this session
++ * has not made yet (its host data does not exist here: a title-screen load of a D2-city state died with FAIL-FAST
++ * 0x01000000, with or without the switch), is refused with a clear message. Rewind / same-session slots always pass
++ * (the session's directory only grows). Host-only (mod memory is host-only). */
++#define C466_CAP 1024u
++typedef struct { uint32_t kind, start, size; } C466Ent;
++static C466Ent s_c466_dir[C466_CAP];
++static uint32_t s_c466_n, s_c466_over;
++int psx_c466_on(void) {
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("CHI_C466"); v = (e && *e == '1') ? 1 : 0; }
++    return v;
++}
++static void c466_record(uint32_t kind, uint32_t start, uint32_t size) {
++    if (s_c466_n < C466_CAP) { s_c466_dir[s_c466_n].kind = kind; s_c466_dir[s_c466_n].start = start; s_c466_dir[s_c466_n].size = size; s_c466_n++; }
++    else s_c466_over = 1;
++}
++uint32_t psx_c466_layout_bytes(void) { return 12u + 12u * s_c466_n; }
++void psx_c466_layout_write(uint8_t* p) {
++    uint32_t w[3] = { 0x36363443u /* 'C466' */, 1u | (s_c466_over << 31), s_c466_n };
++    memcpy(p, w, 12);
++    for (uint32_t i = 0; i < s_c466_n; i++) memcpy(p + 12u + 12u * i, &s_c466_dir[i], 12);
++}
++/* 1 = compatible, 0 = refuse (msg filled, details logged) */
++int psx_c466_layout_check(const uint8_t* p, uint32_t len, char* msg, size_t msz) {
++    uint32_t w[3];
++    if (!p || len < 12u) { snprintf(msg, msz, "C466: slot state refused - layout record truncated"); return 0; }
++    memcpy(w, p, 12);
++    if (w[0] != 0x36363443u || (w[1] & 0xFFFFu) != 1u || w[2] > C466_CAP || len < 12u + 12u * w[2]) {
++        snprintf(msg, msz, "C466: slot state refused - layout record unreadable"); return 0;
++    }
++    uint32_t n = w[2], m = n < s_c466_n ? n : s_c466_n;
++    for (uint32_t i = 0; i < m; i++) {
++        C466Ent e; memcpy(&e, p + 12u + 12u * i, 12);
++        const C466Ent* c = &s_c466_dir[i];
++        if (e.kind != c->kind || e.start != c->start || e.size != c->size) {
++            fprintf(stdout, "psxrecomp: C466 layout differs at block %u: state %s %08X +%u, this session %s %08X +%u\n",
++                    (unsigned)i, e.kind ? "gdma" : "mem", (unsigned)e.start, (unsigned)e.size, c->kind ? "gdma" : "mem",
++                    (unsigned)c->start, (unsigned)c->size);
++            fflush(stdout);
++            snprintf(msg, msz, "C466: slot state refused - saved after another city order; restart and visit the "
++                     "same cities in the same order first");
++            return 0;
++        }
++    }
++    /* #178 C519: the overflow bit (more than C466_CAP blocks, the rest unrecorded). A state that overflowed while this session
++     * did not holds blocks this session has not made -> refused like n > s_c466_n. Both overflowed: the first C466_CAP blocks
++     * matched; the rest cannot be compared (logged; same-session rewind / slots reach this). This session overflowed but the
++     * state did not: every block of the state was compared above. Matching only the state's n blocks (a prefix of this
++     * session's) is by design: the session's directory only grows. */
++    if ((w[1] >> 31) && !s_c466_over) {
++        fprintf(stdout, "psxrecomp: C466 state has more than %u blocks (overflow), this session %u\n", (unsigned)C466_CAP,
++                (unsigned)s_c466_n);
++        fflush(stdout);
++        snprintf(msg, msz, "C466: slot state refused - this session has not set up its city yet; enter that city "
++                 "first, then load");
++        return 0;
++    }
++    if ((w[1] >> 31) && s_c466_over) {
++        static int s_c466_over_log;
++        if (s_c466_over_log++ < 4) {
++            fprintf(stdout, "psxrecomp: C466 state and session both past %u blocks: the first %u match, the rest unchecked\n",
++                    (unsigned)C466_CAP, (unsigned)C466_CAP);
++            fflush(stdout);
++        }
++    }
++    if (n > s_c466_n) {
++        C466Ent e; memcpy(&e, p + 12u + 12u * s_c466_n, 12);
++        fprintf(stdout, "psxrecomp: C466 state has %u blocks, this session %u (next: state %s %08X +%u)\n", (unsigned)n,
++                (unsigned)s_c466_n, e.kind ? "gdma" : "mem", (unsigned)e.start, (unsigned)e.size);
++        fflush(stdout);
++        snprintf(msg, msz, "C466: slot state refused - this session has not set up its city yet; enter that city "
++                 "first, then load");
++        return 0;
++    }
++    return 1;
++}
+ uint32_t psx_mod_memory_used_bytes(void) { return mod_memory_used; }
+ uint32_t psx_mod_memory_limit_bytes(void) { return mod_memory_limit(); }
+ uint32_t psx_mod_memory_alloc(uint32_t size, uint32_t alignment) {
+@@ -110,6 +192,7 @@
+     }
+     memset(mod_memory + start, 0, size);
+     mod_memory_used = start + size;
++    c466_record(0u, 0x9F000000u + start, size);
+     if (mod_memory_log_on())
+         fprintf(stdout, "psxrecomp: mod memory: alloc %u at 0x%08X (used %u of %u)\n", (unsigned)size,
+                 (unsigned)(0x9F000000u + start), (unsigned)mod_memory_used, (unsigned)lim);
+@@ -136,6 +219,7 @@
+         return 0u;
+     memset(mod_gpu_dma_memory + start, 0, size);
+     mod_gpu_dma_memory_used = start + size;
++    c466_record(1u, PSX_MOD_GPU_DMA_GUEST_BASE + start, size);
+     return PSX_MOD_GPU_DMA_GUEST_BASE + start;
+ }
+ 
+--- devtest/infra167/rt_orig/boot_state.c
++++ psxrecomp/runtime/src/boot_state.c
+@@ -8,6 +8,7 @@
+ #include "interrupts.h"
+ #include "psx_cycles.h"
+ #include "psx_icache.h"    /* g_psx_icache_tv — fetch-cost tags in BS_SEC_ICACHE */
++#define BS_SEC_C466_LAYOUT 0x14u   /* local #167 C466: mod-memory layout record (older builds skip unknown sections) */
+ #include "psx_scheduler.h"
+ #include "pst_wire.h"
+ #include <stdint.h>
+@@ -377,6 +378,8 @@
+         if (psx_mod_memory_snapshot(NULL) != 0) h.section_count++;
+         extern uint32_t psx_mod_gpu_dma_snapshot(const uint8_t** data);
+         if (psx_mod_gpu_dma_snapshot(NULL) != 0) h.section_count++;
++        extern int psx_c466_on(void);
++        if (psx_c466_on()) h.section_count++;               /* #167 C466: + the mod-memory layout record */
+     }
+ 
+     ok = write_header_le(o, &h);
+@@ -482,6 +485,17 @@
+         uint32_t gused = psx_mod_gpu_dma_snapshot(&gm);
+         if (gused != 0) ok = write_section(o, BS_SEC_GDMA, gm, gused);
+     }
++    if (ok) {   /* #167 C466 (CHI_C466=1): the layout record, raw (the load pre-scan reads it before anything is applied) */
++        extern int psx_c466_on(void);
++        extern uint32_t psx_c466_layout_bytes(void);
++        extern void psx_c466_layout_write(uint8_t* p);
++        if (psx_c466_on()) {
++            uint32_t n = psx_c466_layout_bytes();
++            uint8_t* lb = (uint8_t*)malloc(n);
++            if (!lb) ok = 0;
++            else { psx_c466_layout_write(lb); ok = write_section_raw(o, BS_SEC_C466_LAYOUT, 0u, lb, n); free(lb); }
++        }
++    }
+     return ok;
+ }
+ 
+@@ -949,6 +963,12 @@
+     return ok;
+ }
+ 
++/* #167 C466: +1 per successful state load (slot, rewind, netplay); the plugin re-syncs host-only mirrors on a change */
++static volatile uint32_t s_state_load_gen;
++uint32_t psx_state_load_gen(void) { return s_state_load_gen; }
++static char s_c466_reject[320];   /* the last load's C466 refusal (savestate.c shows it on the OSD), "" = none */
++const char* psx_c466_reject_msg(void) { return s_c466_reject[0] ? s_c466_reject : NULL; }
++
+ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
+                            uint32_t bios_checksum, uint32_t entry_pc,
+                            CPUState* cpu) {
+@@ -971,6 +991,7 @@
+     double apply_spuram_ms = 0.0;
+     double apply_other_ms = 0.0;
+ 
++    s_c466_reject[0] = 0;   /* #178 C519: cleared before EVERY early return (a later load failing the checks below showed the stale C466 text) */
+     if (!boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
+                                  reject, sizeof(reject))) {
+         fprintf(stderr, "boot_state: reject — %s\n",
+@@ -983,6 +1004,45 @@
+     cur = file + BOOT_STATE_HEADER_WIRE_BYTES;
+     end = file + file_len;
+ 
++    {   /* #167 C466 (CHI_C466=1): the state's mod-memory layout vs this session's, BEFORE anything is restored */
++        extern int psx_c466_on(void);
++        extern int psx_c466_layout_check(const uint8_t* p, uint32_t len, char* msg, size_t msz);
++        if (psx_c466_on()) {
++            const uint8_t* sc = cur;
++            int found = 0;
++            for (uint32_t i = 0; i < h.section_count && (size_t)(end - sc) >= 16u; i++) {
++                PstR sh;
++                uint32_t tag = 0, pad = 0;
++                uint64_t len = 0;
++                pst_r_init(&sh, sc, 16);
++                if (!pst_r_u32(&sh, &tag) || !pst_r_u32(&sh, &pad) || !pst_r_u64(&sh, &len)) break;
++                sc += 16;
++                if ((uint64_t)(end - sc) < len) break;
++                if (tag == BS_SEC_C466_LAYOUT && pad == 0u) {
++                    char msg[320];
++                    found = 1;
++                    msg[0] = 0;
++                    if (!psx_c466_layout_check(sc, (uint32_t)len, msg, sizeof msg)) {
++                        snprintf(s_c466_reject, sizeof s_c466_reject, "%s", msg);
++                        fprintf(stderr, "boot_state: reject - %s\n", msg);
++                        fprintf(stdout, "psxrecomp: %s\n", msg);
++                        fflush(stdout);
++                        return 0;
++                    }
++                    break;
++                }
++                sc += (size_t)len;
++            }
++            if (!found) {
++                static int s_c466_legacy;
++                if (s_c466_legacy++ < 4) {
++                    fprintf(stdout, "psxrecomp: C466 state without a layout record (older build / switch off): loaded unchecked\n");
++                    fflush(stdout);
++                }
++            }
++        }
++    }
++
+     for (uint32_t i = 0; ok && i < h.section_count; i++) {
+         PstR sh;
+         uint32_t tag = 0, pad = 0;
+@@ -1058,6 +1118,7 @@
+ 
+     /* RAM was memcpy'd; force overlay revalidation before resume. */
+     overlay_watch_invalidate_after_ram_restore();
++    s_state_load_gen++;   /* #167 C466: the plugin re-syncs its host-only mirrors on a change */
+ 
+     {
+         const double total_ms = boot_state_mono_ms() - t0;
+@@ -1082,6 +1143,7 @@
+     const double t0 = boot_state_mono_ms();
+     double t_after_read;
+ 
++    s_c466_reject[0] = 0;   /* #178 C519: a file that cannot be read never shows an older load's C466 text */
+     if (!f) {
+         fprintf(stderr, "boot_state: reject — missing %s\n",
+                 path ? path : "(null)");
+--- devtest/infra167/rt_orig/savestate.c
++++ psxrecomp/runtime/src/savestate.c
+@@ -1126,9 +1126,14 @@
+                         (unsigned)saved_ra,
+                         preflight_ok ? "" : ", rejected before apply");
+                 s_load_failed = 1;
+-                savestate_set_status_detail(
+-                    preflight_ok ? "load rejected: state apply failed"
+-                                 : "load rejected: invalid guest PC or stack");
++                {   /* #167 C466: a layout refusal says why (OSD 'Load failed slot N: ...') */
++                    extern const char* psx_c466_reject_msg(void);
++                    const char* m466 = preflight_ok ? psx_c466_reject_msg() : NULL;
++                    if (m466) savestate_set_status_detail("%s", m466);
++                    else savestate_set_status_detail(
++                        preflight_ok ? "load rejected: state apply failed"
++                                     : "load rejected: invalid guest PC or stack");
++                }
+                 savestate_diag("load_apply", slot, "outcome=failed path=\"%s\"",
+                                path);
+                 psx_frontend_on_savestate_notify(1, slot, 0);

@@ -1,0 +1,126 @@
+--- devtest/infra186/rt_orig/gpu_vk_renderer.c
++++ psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -3538,6 +3538,46 @@
+     if (s_vcount == 0) { s_geo_semi = semi; s_geo_mask = s_mask_set; s_geo_check = s_mask_check; }
+ }
+ 
++/* driver_personal C547 (Infrastructure #186, 20.11.; user probe 55: 'Vulkan at 4x: distant streets show thin gaps /
++ * lines you can see through'): seam closing for upscaled rendering. Driver 1 / Driver 2 draw the ground and big faces as
++ * pieces of different subdivision (near 2 x 2 / 4 x 4 tiles beside 1-quad ones, Driver 2's mixed TileNxN levels, LQ's
++ * split facades): a split edge's midpoint is projected and rounded on its own, so the neighbour's straight edge and the
++ * two half edges meet only to within the rounding (a T-junction). At native 1x that sliver is under a pixel and the PS1
++ * fill rules hide it; at an internal scale S it is up to S/2 pixels wide and shows what lies behind (Driver 1 never clears
++ * the frame in play: the previous frame / sky) = the thin see-through lines. PSX_C547_SEAM=<px> (internal pixels, e.g.
++ * 0.75; default 0 = off; only when S > 1, so 1x / software stay bit-exact) moves each edge of an OPAQUE polygon triangle
++ * outward by that much (each corner by the sum of its two edges' outward normals, |offset| <= 2 px) and extrapolates the
++ * affine UVs to the moved corners, so shared edges overlap by a fraction of a pixel instead of leaving a gap.
++ * Semi-transparent prims (a double blend on the overlap), rectangles / sprites and lines are left alone. Host-only
++ * (an upscaling enhancement; the PS1 draws at 1x). */
++static float s_c547_px = -1.0f;
++static float c547_native(void) {
++    if (s_c547_px < 0.0f) {
++        const char *e = getenv("PSX_C547_SEAM");
++        float v = (e && *e) ? (float)atof(e) : 0.0f;
++        s_c547_px = (v > 0.0f && v <= 4.0f) ? v : 0.0f;
++    }
++    return (s_c547_px > 0.0f && s_scale > 1) ? s_c547_px / (float)s_scale : 0.0f;
++}
++/* corner offsets (native px) moving every edge of triangle (x, y) outward by about e; 0 = degenerate (unchanged) */
++static int c547_offsets(const float *x, const float *y, float e, float o[3][2]) {
++    float area2 = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
++    if (fabsf(area2) < 0.01f) return 0;
++    float sgn = area2 > 0.0f ? 1.0f : -1.0f;
++    float n[3][2];                                   /* edge k = corner k -> k+1, outward unit normal */
++    for (int k = 0; k < 3; k++) {
++        int j = (k + 1) % 3;
++        float dx = x[j] - x[k], dy = y[j] - y[k], len = sqrtf(dx * dx + dy * dy);
++        if (len < 1e-4f) return 0;
++        n[k][0] = sgn * dy / len; n[k][1] = -sgn * dx / len;
++    }
++    for (int k = 0; k < 3; k++) {                    /* corner k touches edges k and k-1 */
++        int p = (k + 2) % 3;
++        o[k][0] = e * (n[k][0] + n[p][0]); o[k][1] = e * (n[k][1] + n[p][1]);
++    }
++    return 1;
++}
++
+ static void tri3(float ax,float ay,const float ca[3],
+                  float bx,float by,const float cb_[3],
+                  float cx,float cy,const float cc[3]) {
+@@ -3545,6 +3585,19 @@
+     ensure_room(3);
+     push_vert(ax, ay, ca); push_vert(bx, by, cb_); push_vert(cx, cy, cc);
+ }
++/* C547: a GP0 polygon triangle (flat / gouraud): seam-closed when opaque (rects and lines keep tri3) */
++static void tri3p(float ax,float ay,const float ca[3],
++                  float bx,float by,const float cb_[3],
++                  float cx,float cy,const float cc[3]) {
++    float e = s_semi_en ? 0.0f : c547_native();
++    if (e > 0.0f) {
++        float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy }, o[3][2];
++        if (c547_offsets(x, y, e, o)) {
++            ax += o[0][0]; ay += o[0][1]; bx += o[1][0]; by += o[1][1]; cx += o[2][0]; cy += o[2][1];
++        }
++    }
++    tri3(ax, ay, ca, bx, by, cb_, cx, cy, cc);
++}
+ static void quad(float x0,float y0,float x1,float y1,float x2,float y2,float x3,float y3,
+                  const float c[3]) {
+     /* (x0,y0)-(x1,y1)-(x2,y2)-(x3,y3) as two tris */
+@@ -3596,13 +3649,13 @@
+ static void vkb_draw_flat_triangle(int x0,int y0,int x1,int y1,int x2,int y2,uint16_t c){
+     geo_prim_begin();
+     float col[3]; col555(c, col);
+-    tri3(PCX(0,x0),PCY(0,y0),col, PCX(1,x1),PCY(1,y1),col, PCX(2,x2),PCY(2,y2),col);
++    tri3p(PCX(0,x0),PCY(0,y0),col, PCX(1,x1),PCY(1,y1),col, PCX(2,x2),PCY(2,y2),col);
+     precise_consumed();
+ }
+ static void vkb_draw_gouraud_triangle(int x0,int y0,uint16_t c0,int x1,int y1,uint16_t c1,int x2,int y2,uint16_t c2){
+     geo_prim_begin();
+     float a[3],b[3],cc[3]; col555(c0,a); col555(c1,b); col555(c2,cc);
+-    tri3(PCX(0,x0),PCY(0,y0),a, PCX(1,x1),PCY(1,y1),b, PCX(2,x2),PCY(2,y2),cc);
++    tri3p(PCX(0,x0),PCY(0,y0),a, PCX(1,x1),PCY(1,y1),b, PCX(2,x2),PCY(2,y2),cc);
+     precise_consumed();
+ }
+ /* Full-screen-overlay wide pass (pause gray-filter / load fade): draw a flat
+@@ -3858,6 +3911,7 @@
+     if (!s_ready) return;
+     int lim_buf[4];
+     int uv_buf[6];
++    const int poly = (lim == NULL);       /* C547: GP0 polygons only (rect prims bring their own lim) */
+     if (!lim) {
+         /* Poly path: exact sampled bounds from the ORIGINAL uvs, then the
+          * center-sampling mirror compensation (rect prims arrive with their
+@@ -3915,10 +3969,32 @@
+         if (xs[i] < bx0) bx0 = xs[i]; if (xs[i] > bx1) bx1 = xs[i];
+         if (ys[i] < by0) by0 = ys[i]; if (ys[i] > by1) by1 = ys[i];
+     }
++    /* C547: seam closing (see c547_native): opaque polygon triangles grow by a fraction of a pixel, UVs follow */
++    float e547 = (poly && semi < 0) ? c547_native() : 0.0f;
++    int grown = 0;
++    if (e547 > 0.0f) {
++        float *v0 = s_tmap[s_tbase + s_tcount].v, *v1 = s_tmap[s_tbase + s_tcount + 1].v, *v2 = s_tmap[s_tbase + s_tcount + 2].v;
++        float x[3] = { v0[0], v1[0], v2[0] }, y[3] = { v0[1], v1[1], v2[1] }, o[3][2];
++        if (c547_offsets(x, y, e547, o)) {
++            float dx1 = x[1] - x[0], dy1 = y[1] - y[0], dx2 = x[2] - x[0], dy2 = y[2] - y[0];
++            float det = dx1 * dy2 - dx2 * dy1;           /* affine UV gradients of the triangle */
++            float du1 = v1[2] - v0[2], du2 = v2[2] - v0[2], dv1 = v1[3] - v0[3], dv2 = v2[3] - v0[3];
++            float udx = (du1 * dy2 - du2 * dy1) / det, udy = (du2 * dx1 - du1 * dx2) / det;
++            float vdx = (dv1 * dy2 - dv2 * dy1) / det, vdy = (dv2 * dx1 - dv1 * dx2) / det;
++            float *vv[3] = { v0, v1, v2 };
++            for (int i = 0; i < 3; i++) {
++                vv[i][0] += o[i][0]; vv[i][1] += o[i][1];
++                vv[i][2] += udx * o[i][0] + udy * o[i][1];
++                vv[i][3] += vdx * o[i][0] + vdy * o[i][1];
++            }
++            grown = 1;
++        }
++    }
+     s_tcount += 3;
+     /* A sub-pixel-corrected vertex lies in [int, int+1) of the integer position
+      * it was rounded from, so widen the readback rect by one pixel. */
+     if (s_pc_valid) { bx1 += 1; by1 += 1; }
++    if (grown) { bx0 -= 1; by0 -= 1; bx1 += 1; by1 += 1; }
+     /* mark dirty for later readback/pack (clamped to draw area) */
+     if (bx0 < s_da_x1) bx0 = s_da_x1; if (by0 < s_da_y1) by0 = s_da_y1;
+     if (bx1 > s_da_x2) bx1 = s_da_x2; if (by1 > s_da_y2) by1 = s_da_y2;

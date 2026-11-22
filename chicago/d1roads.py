@@ -54,6 +54,58 @@ MAX_WIDTH = int(__import__("os").environ.get("CHI_ROAD_MAXW", "3"))   # cells ac
 BOX_MAX = int(__import__("os").environ.get("CHI_JUNC_BOX_MAX", "4"))   # junction box cells per side
 
 
+# C234 / C235 (Infrastructure #59, 07.11., Strategy via #60): Driver 2 never sends traffic over a lifting-bridge leaf (its
+# straights over a leaf have AILanes cleared; REDRIVER2 event.c / civ_ai.c), so Driver 1 traffic and cops must not get a
+# road there either (they drove into a raised bridge). CHI_C234_BRIDGEROADS=1 (Chicago only; default off) leaves out every
+# road group whose centre line crosses a leaf: REDRIVER2 event.c LiftingBridges[] (p0 / p1 / p2 along the axis, axis 1 =
+# x, 0 = z) at each crossing position on the other axis (the table driver_chicago.c C235 uses), +- LEAF_HALF across.
+BRIDGE_ROADS_OFF = __import__("os").environ.get("CHI_C234_BRIDGEROADS") == "1" and     __import__("os").environ.get("CHI_CITY", "CHICAGO").upper() == "CHICAGO"
+LIFTING_BRIDGES = [((-182784, -168448), 1, (-227328, -162304, -141824, -121344, -100864, -80384, -59904)),
+                   ((-312832, -298496), 1, (324096,)), ((-311808, -297472), 1, (247296,)),
+                   ((-256512, -242176), 1, (247296,)), ((-262656, -248320), 1, (324096,)),
+                   ((170496, 184832), 0, (-271360,)), ((-12800, 1536), 0, (-162304, -102912, -82432, -61952, -39936)),
+                   ((-6656, 7680), 0, (4137, 27648, 128000))]
+LEAF_HALF = 1024
+
+# C261 (Infrastructure #69, 08.11.): Driver 1's road map from the roads Driver 2 sends traffic on. CHI_C261_ROADS=1 (default
+# off): (1) a straight without an AI driving lane (civ_ai.h ROAD_IS_AI_LANE, not a parking lane) gets no Driver 1 road (Driver 2
+# never drives / pings in there: closed streets, car parks, raised bridge leaves); (2) a road group whose centre line is not
+# axis-aligned (its two ends drift more than SLANT_MAX road-map cells across the axis it was given) gets no Driver 1 road:
+# Driver 1 roads are axis rectangles, so such a group (Las Vegas' 45-degree boulevards) became a strip along x through the
+# blocks (the Vegas snapshot 08.11.: a cop on such a strip 10k units from any lane). Driver 2's own traffic (C129) and cops
+# (C261 runtime) drive those roads on Driver 2's lanes; the Driver 1 map only keeps what it can draw right.
+C261_ROADS = __import__("os").environ.get("CHI_C261_ROADS") == "1"
+SLANT_MAX = float(__import__("os").environ.get("CHI_C261_SLANT", "1.0"))
+
+
+def over_leaf(a, b):
+    """does the segment a-b (Driver 2 x, z) pass over a lifting-bridge leaf rectangle?"""
+    for (p0, p2), axis, crossings in LIFTING_BRIDGES:
+        for c in crossings:
+            if axis == 1:
+                x0, x1, z0, z1 = p0, p2, c - LEAF_HALF, c + LEAF_HALF
+            else:
+                x0, x1, z0, z1 = c - LEAF_HALF, c + LEAF_HALF, p0, p2
+            # Liang-Barsky clip of the segment against the rectangle
+            t0, t1, dx, dz = 0.0, 1.0, b[0] - a[0], b[1] - a[1]
+            ok = True
+            for pp, qq in ((-dx, a[0] - x0), (dx, x1 - a[0]), (-dz, a[1] - z0), (dz, z1 - a[1])):
+                if pp == 0:
+                    if qq < 0:
+                        ok = False; break
+                else:
+                    r = qq / pp
+                    if pp < 0:
+                        t0 = max(t0, r)
+                    else:
+                        t1 = min(t1, r)
+                    if t0 > t1:
+                        ok = False; break
+            if ok:
+                return True
+    return False
+
+
 def sin4k(a):
     return math.sin(a * 2 * math.pi / 4096)
 
@@ -79,7 +131,7 @@ def build(d2_path: str, rw: int, rh: int, water=None) -> dict:
     lev = Lev.parse(open(d2_path, "rb").read())
     L = {l.type: l.data for sec in (lev.loadtime, lev.inmem) for l in sec.lumps}
     # straights: Midx, Midz, length, bing, angle, Conn[4], NumLanes, LaneDirs, AILanes, packing
-    ST = [dict(x=r[0], z=r[1], len=r[2], ang=r[4] % 4096, conn=r[5:9], lanes=r[9] & 0xF, ldirs=r[10], ai=r[11])
+    ST = [dict(x=r[0], z=r[1], len=r[2], ang=r[4] % 4096, conn=r[5:9], lanes=r[9] & 0xF, nl=r[9], ldirs=r[10], ai=r[11])
           for r in _recs(L[40], 28, "<iiHhh4hBBBB")]
     # curves: Midx, Midz, start, end, Conn[4], gradient, height, NumLanes, LaneDirs, inside, AILanes
     CV = [dict(x=r[0], z=r[1], start=r[2] % 4096, end=r[3] % 4096, inside=r[12], lanes=r[10] & 0xF)
@@ -118,11 +170,21 @@ def build(d2_path: str, rw: int, rh: int, water=None) -> dict:
         along_pos = cos4k(st["ang"]) > 0 if z else sin4k(st["ang"]) > 0
         return ("z" if z else "x") + ("+" if along_pos == (al > 0) else "-")
 
+    def ai_drive(st):
+        w = (st["lanes"] & 15) * 2
+        return any(st["ai"] >> (k // 2) & 1 and not ((st["nl"] & 0x40 and k == 0) or (st["nl"] & 0x80 and k == w - 1))
+                   for k in range(w))
+
+    no_ai = {i for i, s in enumerate(ST) if C261_ROADS and not ai_drive(s)}
     for i, s in enumerate(ST):
+        if i in no_ai:
+            continue
         for v in s["conn"]:
             if v == -1 or _sid(v)[0] != "S":
                 continue
             j = _sid(v)[1]
+            if j in no_ai:
+                continue
             da = abs(s["ang"] - ST[j]["ang"]) % 2048
             if min(da, 2048 - da) > SAME_DIR:
                 continue
@@ -132,7 +194,8 @@ def build(d2_path: str, rw: int, rh: int, water=None) -> dict:
                 par[f(i)] = f(j)
     groups = defaultdict(list)
     for i in range(len(ST)):
-        groups[f(i)].append(i)
+        if i not in no_ai:
+            groups[f(i)].append(i)
     G = []
     for mem in groups.values():
         s0 = ST[mem[0]]
@@ -206,6 +269,20 @@ def build(d2_path: str, rw: int, rh: int, water=None) -> dict:
             return sum(p in water for p in pts) / len(pts)
         dry = [gi for gi in dry if wet_share(G[gi]) < WATER_MAX]
         wet = len(G) - len(dry)
+    slanted = 0
+    if C261_ROADS:
+        def drift(g):
+            a, b = cell_of(*g["lo"]), cell_of(*g["hi"])
+            k = 0 if g["axis"] == "z" else 1          # z roads run along rows: their column must hold
+            return abs(a[k] - b[k])
+        n0 = len(dry)
+        dry = [gi for gi in dry if drift(G[gi]) <= SLANT_MAX]
+        slanted = n0 - len(dry)
+        print("C261 roads: straights without an AI lane %d, slanted groups left out %d" % (len(no_ai), slanted))
+    if BRIDGE_ROADS_OFF:
+        n0 = len(dry)
+        dry = [gi for gi in dry if not over_leaf(G[gi]["lo"], G[gi]["hi"])]
+        print("C234 roads over a lifting-bridge leaf left out:", n0 - len(dry))
     # Driver 1 cities have (almost) no dead ends (Miami 0, NY 5): a traffic car at a road end
     # without a junction (or at a junction left with one road) stops for good. Such roads are
     # banned and the 420 refilled from the next-longest ones until none is left.

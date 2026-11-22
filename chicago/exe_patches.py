@@ -208,7 +208,7 @@ REG = {n: k for k, n in enumerate("zero at v0 v1 a0 a1 a2 a3 t0 t1 t2 t3 t4 t5 t
                                     "s0 s1 s2 s3 s4 s5 s6 s7 t8 t9 k0 k1 gp sp fp ra".split())}
 _IOP = {"addiu": 9, "slti": 10, "sltiu": 11, "andi": 12, "ori": 13, "xori": 14, "lw": 0x23, "lbu": 0x24, "lhu": 0x25, "sw": 0x2B,
         "lh": 0x21, "sh": 0x29, "sb": 0x28, "lb": 0x20}
-_RFN = {"addu": 0x21, "subu": 0x23, "slt": 0x2A, "sltu": 0x2B, "xor": 0x26, "and": 0x24, "or": 0x25}
+_RFN = {"addu": 0x21, "subu": 0x23, "slt": 0x2A, "sltu": 0x2B, "xor": 0x26, "and": 0x24, "or": 0x25, "nor": 0x27}   # nor: #177 C484
 
 
 def asm(base, lines, end=None):
@@ -243,6 +243,8 @@ def asm(base, lines, end=None):
             w = (r(a[0]) << 21) | (r(a[1]) << 16) | 0x1A
         elif op == "mflo":
             w = (r(a[0]) << 11) | 0x12
+        elif op == "mfhi":
+            w = (r(a[0]) << 11) | 0x10
         elif op in ("bgez", "bltz", "bgtz"):
             t = labels[a[-1]] if a[-1] in labels else int(a[-1], 16)
             off = (t - pc - 4) >> 2
@@ -1390,7 +1392,7 @@ def near_sub_patches(exe_path):
 # two groups are exclusive, NEAR_SUB stays an opt-in experiment). CHI_C67=0 = off.
 C67_NEAR = int(os.environ.get("CHI_C67_NEAR", "350"))
 C67_PX = int(os.environ.get("CHI_C67_PX", "96"))          # round 2: a quad this big on screen is always split (0 = off)
-C67_FINE = int(os.environ.get("CHI_C67_FINE", "0"))       # D2: 150; 0 keeps fps_drop_2 at its baseline (16.10.)
+C67_FINE = int(os.environ.get("CHI_C67_FINE", "1"))       # D2: 150; #149 (15.11., C432): 1 = an all-behind quad (minZ 0, diff 0) goes to 4 x 4, whose piece drop removes it; otherwise = 0 (fps_drop_2 baseline; 64 cost 4 %)
 
 
 def _c67_code():
@@ -1447,12 +1449,23 @@ C70_NEAR = int(os.environ.get("CHI_C70_NEAR", "32"))
 C70_CULL = int(os.environ.get("CHI_C70_CULL", "0"))      # TEST ONLY (16.10.: culled railings): 1 = draw only NCLIP > 0 (Driver 2), -1 = only < 0, 0 = off
 
 
+# #149 (15.11., C432): PCAVE moved to its own cave C70_CAVE = the dead Driver 1 function 0x8005FECC..0x8005FF70 (41
+# words; no caller: refscan 0x8005FECC..0x8005FF70 = only its own jump table 0x80010F40 (referenced from inside the
+# range), Ghidra xrefs 0, neighbours 0x8005FF70.. live + seeded) - the C67 cave holds LQ only (105 words, full). The
+# routine no longer clobbers s1 (the piece's avg sz / 2, read again at 0x80030D78 for the screen-bounds test): the four
+# corner indices are walked by shifting t3 with a sentinel bit. Driver 2 (tile.c drawMesh) drops a piece at
+# avg z <= 5 / back face; corners behind the camera (GTE SZ 0, saturated SXY) are dropped here (beyond D2).
+C70_CAVE, C70_CAVE_END = 0x8005FECC, 0x8005FF70
+
+
 def _c70_code():
     return ["PCAVE:", "sra s1, s1, 3", "slti at, s1, 0x20", "bne at, zero, PRET", "lw t3, 0x1110(gp)", "nop",
-            "beq t3, zero, PRET", "lw t3, -4(t1)", "addiu s1, zero, 0",
-            "PL:", ".word 0x%08x" % ((17 << 21) | (11 << 16) | (1 << 11) | 6), "andi at, at, 0x3e", "sll at, at, 2", "addu at, at, v1", "lw at, 0xe8(at)",
-            "addiu s1, s1, 5", "slti at, at, %d" % C70_NEAR, "bne at, zero, PRET", "nop",
-            "slti at, s1, 20", "bne at, zero, PL", "nop",
+            "beq t3, zero, PRET", "lw t3, -4(t1)", "nop",
+            "sll t3, t3, 11", "srl t3, t3, 11", "lui at, 0x20", "or t3, t3, at",      # index bits 0..20 + sentinel bit 21
+            "PL:", "andi at, t3, 0x3e", "sll at, at, 2", "addu at, at, v1", "lw at, 0xe8(at)",
+            "srl t3, t3, 5", "slti at, at, %d" % C70_NEAR, "bne at, zero, PRET", "nop",
+            "sltiu at, t3, 4", "beq at, zero, PL", "nop",
+            "jr ra", "move at, zero",
             "PRET:", "jr ra", "nop"]
 
 
@@ -1509,7 +1522,11 @@ def c42e_patches(exe_path):
         "PBA:", "sw v0, 0x40(a1)", "addiu v0, zero, 0x208",
         "PZ:", "sw v0, 0x44(a1)", "addiu v0, zero, 0x5a", "sw v0, 0x48(a1)",
         # R33: the player / special box choice lives in BOXCAVE (c42m, LoadCosmetics' dead space)
-        "j %#x" % C42B_CAVE, "nop"], 0x80067DB4), "C42E: car-car box")
+        "j %#x" % C42B_CAVE, "nop"] + ([
+        # C232 (#58 07.11.): box half HEIGHT per model (CBOX's exit comes here with v0 = the model byte, loaded in its
+        # jump's delay slot): YH[model & 7] (int16, zero block 0x80093980, plugin) replaces Driver 1's fixed 90 when set
+        "YHB:", "move at, gp", "andi v0, v0, 7", "sll v0, v0, 1", "addu at, at, v0", "lh v0, %d(at)" % C232_YH_GP, "nop",
+        "beq v0, zero, YHE", "nop", "sw v0, 0x48(a1)", "YHE:"] if C232_ON and C150_ON else []), 0x80067DB4), "C42E: car-car box")
     # broad phase margin 90 + PBS >> 16
     # C40 lever 1 (24.10.): the margin from each car's OWN matrix pad (car + 0x16 = -0xB6(a2), written by the plugin: the
     # player's / the special's reach, 0 = Driver 1) instead of PBS high half for every car (every traffic pair ran the SAT).
@@ -1529,11 +1546,12 @@ def c42e_patches(exe_path):
     out += rewrite(exe_path, 0x80040020, asm(0x80040020, [
         "lw v1, 0x40(s2)", "lw v0, 0x48(s2)", "lw a1, 0x18(s2)",
         "addiu v1, v1, 0x800", "sra v1, v1, 12", "sw v1, 0x30(a0)", "addu a1, a1, v1", "sw a1, 0x18(s2)",
-        "lw a1, 0x20(s2)", "addiu v0, v0, 0x800", "sra v0, v0, 12", "sw v0, 0x38(a0)", "addu a1, a1, v0", "sw a1, 0x20(s2)",
+        "lw a1, 0x20(s2)", "addiu v0, v0, 0x800", "sra v0, v0, 12", "sw v0, 0x38(a0)", "addu a1, a1, v0", "sw a1, 0x20(s2)"]
+        + (["and t5, t5, t4", "jal %#x" % C168_SBOX, "nop", "sw v0, 0x44(a0)", "sw a1, 0x48(a0)"] if C168_ON else [
         "lbu v1, 0x12e(s2)", "and t5, t5, t4", "addiu v0, zero, 0x208", "xori v1, v1, 1",
         "bne v1, zero, S1", "addiu a1, zero, 0xa9", "addiu a1, zero, 0x8a",
         "S1:", "beq t5, zero, S2", "nop", "move a1, t5", "move v0, t6",
-        "S2:", "sw v0, 0x44(a0)", "sw a1, 0x48(a0)"], 0x8004008C), "C42E: scenery box")
+        "S2:", "sw v0, 0x44(a0)", "sw a1, 0x48(a0)"]), 0x8004008C), "C42E: scenery box")
     return [o for o in out if o[1] != o[2]]
 
 
@@ -1638,9 +1656,19 @@ def c42d_patches(exe_path):
     out += rewrite(exe_path, 0x8003EA88, asm(0x8003EA88, ["move t9, ra", "jal %#x" % DCAVE1, "lbu v0, 0(v1)",
                                                         "move ra, t9"], 0x8003EAA8),   # DentCar keeps ra in a register only
                    "C42D: DentCar shift via DCAVE")
-    c1 = asm(DCAVE1, ["lw at, %d(gp)" % LTAB_GP, "sltu a1, zero, t7", "beq at, zero, D1", "addiu a2, a1, 6",
-                      "j %#x" % DCAVE2, "nop", "D1:", "jr ra", "sllv v0, v0, a2"], DCAVE1 + 52)
-    if os.environ.get("CHI_Q45B_EXE", "0") == "1":   # Q45 B +64 (23.10.; withdrawn: Polish packs D2's u+128 twins, normal rule)
+    q45b = os.environ.get("CHI_Q45B_EXE", "0") == "1"
+    if q45b:
+        c1 = asm(DCAVE1, ["lw at, %d(gp)" % LTAB_GP, "sltu a1, zero, t7", "beq at, zero, D1", "addiu a2, a1, 6",
+                          "j %#x" % DCAVE2, "nop", "D1:", "jr ra", "sllv v0, v0, a2"], DCAVE1 + 52)
+    else:
+        # C177 / C176 (Infrastructure #8 01.11.): a Driver 2 pack as the player in a Driver 1 city gets Driver 2's rule while
+        # the AI keeps Driver 1's: AI cars (t7 != 0) take the table only with RULEB != 0 (Driver 2 cities); RULEB 0 + LTAB
+        # (plugin, D1 city + D2 pack) = the player's row 0 only, AI shift 7 / cap 1 as Driver 1. LTAB 0 = Driver 1 as before;
+        # DCAVE2 reloads LTAB itself (at holds RULEB on the AI path). 13 words = the whole DCAVE1 cave.
+        c1 = asm(DCAVE1, ["lw at, %d(gp)" % LTAB_GP, "sltu a1, zero, t7", "beq at, zero, D1", "addiu a2, a1, 6",
+                          "lw at, %d(gp)" % RULEB_GP, "beq a1, zero, P", "nop", "beq at, zero, D1", "nop",
+                          "P:", "j %#x" % DCAVE2, "nop", "D1:", "jr ra", "sllv v0, v0, a2"], DCAVE1 + 52)
+    if q45b:   # Q45 B +64 (23.10.; withdrawn: Polish packs D2's u+128 twins, normal rule)
         # Q45 B (user 23.10.): the special (AI row 5) keeps its damage copies 64 rows below the clean textures (split slot,
         # Polish SPECDMG) -> shift 5 instead of 6 for row 5 (+64 where Driver 2 has +128); rows 0-4 unchanged. Row 5 is all
         # 3 (no shift) unless the level ships .spd.bin rows (plugin spd_write_row5), so nothing changes without them.
@@ -1648,9 +1676,9 @@ def c42d_patches(exe_path):
                           "addu at, at, a1", "addu at, at, a0", "lbu a1, 0(at)", "subu a2, zero, a2", "addiu a2, a2, 6",
                           "or v0, a1, v0", "xor v0, a1, v0", "jr ra", "sllv v0, v0, a2"], DCAVE2 + 56)
     else:
-        c2 = asm(DCAVE2, ["subu a1, zero, a1", "and a1, a1, s0", "sll a1, a1, 8", "addu at, at, a1", "addu at, at, a0",
-                          "lbu a1, 0(at)", "addiu a2, zero, 6", "or v0, a1, v0", "xor v0, a1, v0", "jr ra",
-                          "sllv v0, v0, a2"], DCAVE2 + 56)
+        c2 = asm(DCAVE2, ["lw at, %d(gp)" % LTAB_GP, "subu a1, zero, a1", "and a1, a1, s0", "sll a1, a1, 8",
+                          "addu at, at, a1", "addu at, at, a0", "lbu a1, 0(at)", "addiu a2, zero, 6", "or v0, a1, v0",
+                          "xor v0, a1, v0", "jr ra", "sllv v0, v0, a2"], DCAVE2 + 56)
     out += [(DCAVE1 + 4 * k, word(DCAVE1 + 4 * k), w, "C42D: DCAVE1 %d" % k) for k, w in enumerate(c1)]
     out += [(DCAVE2 + 4 * k, word(DCAVE2 + 4 * k), w, "C42D: DCAVE2 %d" % k) for k, w in enumerate(c2)]
     return [o for o in out if o[1] != o[2]]
@@ -1898,7 +1926,8 @@ def c42l_patches(exe_path):
     for a in (0x80046104, 0x8004611C):
         if word(a) != asm(a, ["addiu v0, zero, 0xf"])[0]:
             raise RuntimeError("C42L: unexpected z site %08X" % a)
-    new = ["lw v1, 0xe0(gp)", "lw t1, %d(gp)" % C42L_COPW_GP, "mflo t0", "sra v0, t1, 16", "addiu v0, v0, -0xa4",
+    copw = ("jal %#x" % c170_labels()["COPCV"]) if C157B_ON else ("lw t1, %d(gp)" % C42L_COPW_GP)   # C157b: player COPP
+    new = ["lw v1, 0xe0(gp)", copw, "mflo t0", "sra v0, t1, 16", "addiu v0, v0, -0xa4",
            "sh v0, 0x1a(sp)", "beq v1, zero, 0x800460f8", "sh t0, 0x18(sp)", "addiu a0, zero, 0x32", "lw v0, 0x10c(gp)", "nop"]
     out = rewrite(exe_path, 0x800460D4, asm(0x800460D4, new), "C42L: cop light y / z word")
     for a in (0x80046104, 0x8004611C):
@@ -1995,11 +2024,7 @@ def c67_patches(exe_path):
     if img[NEAR_SUB_CAVE - base: NEAR_SUB_CAVE - base + 13] != b"SetGraphDebug":
         raise RuntimeError("C67 cave: unexpected bytes at %08X" % NEAR_SUB_CAVE)
     lines = _c67_code()
-    c70 = os.environ.get("CHI_C70_DROP") == "1"           # PCAVE piece drop: experiment (the cull does the job)
-    if c70:
-        lines = lines + _c70_code()
-        if img[0x80011A98 - base: 0x80011A98 - base + 11] != b"GPU timeout":
-            raise RuntimeError("C70: unexpected bytes at 80011A98")
+    c70 = os.environ.get("CHI_C70_DROP", "1") != "0"      # PCAVE piece drop (#149: own cave C70_CAVE; default ON, =0 off)
     words = asm(NEAR_SUB_CAVE, lines)
     # the cave may run into the GPU-timeout text (0x80011A98, printed only on a GPU timeout) and 'LoadImage2' (no
     # reference); 0x80011AD8 on are sprintf's digit tables
@@ -2013,7 +2038,12 @@ def c67_patches(exe_path):
         if word(pc) != old:
             raise RuntimeError("unexpected word at %08X" % pc)
     if c70:
-        pc_ = _c67_labels(lines)["PCAVE"]
+        if word(C70_CAVE) != 0x27BDFFE0 or word(C70_CAVE_END - 8) != 0x03E00008:
+            raise RuntimeError("C70: unexpected words in the cave %08X" % C70_CAVE)
+        cw = asm(C70_CAVE, _c70_code())
+        assert C70_CAVE + 4 * len(cw) <= C70_CAVE_END, len(cw)
+        pc_ = C70_CAVE
+        out += [(C70_CAVE + 4 * k, word(C70_CAVE + 4 * k), w, "C70 PCAVE %d" % k) for k, w in enumerate(cw)]
         inl = [(0x80030CC0, 0x001188C3, "move s4, ra"), (0x80030CC4, 0x24010020, "jal 0x%08x" % pc_),
                (0x80030CC8, 0x02210822, "nop"), (0x80030CCC, 0x0420007B, "bne at, zero, 0x80030ebc"),
                (0x80030CD0, 0x00000000, "move ra, s4")]
@@ -2037,8 +2067,8 @@ def _c67_labels(lines):
 
 def c67_seeds():
     out = [NEAR_SUB_CAVE]
-    if os.environ.get("CHI_C70_DROP") == "1":
-        out.append(_c67_labels(_c67_code() + _c70_code())["PCAVE"])
+    if os.environ.get("CHI_C70_DROP", "1") != "0":
+        out.append(C70_CAVE)
     return out
 
 
@@ -2410,7 +2440,8 @@ def c88_patches(exe_path):
         new = asm(0x8006C9FC, ["lw v1, 0x716c(gp)", "lw t0, 0x7170(gp)", "lw t1, 0x7174(gp)", "lw t2, %d(gp)" % C88_LOWG_GP,
                                "or v1, v1, t0", "lw t0, %d(gp)" % C88_INFM_GP, "or v1, v1, t1", "lw t1, %d(gp)" % C88_NGHT_GP,
                                "or v1, v1, t2", "lw t2, %d(gp)" % C88_SPD2_GP, "or v1, v1, t0", "or v1, v1, t1",
-                               "or v1, v1, t2", "nop", "bne v1, zero, 0x8006ca80"])
+                               "or v1, v1, t2"] + (["j %#x" % c170_labels()["SCCV"], "lw t0, %d(gp)" % (C171_NOCL - _GP)]
+                                                   if C171_ON else ["nop", "bne v1, zero, 0x8006ca80"]))
         out += [(0x8006C9FC + 4 * k, olds[k], new[k], "C88: high scores off with any cheat %d" % k)
                 for k in range(15) if olds[k] != new[k]]
     return out
@@ -2728,8 +2759,8 @@ def c88_replay_patches(img, base, word):
     a = asm(C88_PACK_A, ["lw t0, %d(gp)" % C88_LOWG_GP, "lw t2, %d(gp)" % C88_NGHT_GP, "lw t3, %d(gp)" % C88_SPD2_GP,
                          "lw t1, %d(gp)" % C88_INFM_GP, "sltu t0, zero, t0", "sltu t2, zero, t2", "sltu t3, zero, t3",
                          "sll t2, t2, 2", "sll t3, t3, 3", "or t0, t0, t2", "or t0, t0, t3", "sll t0, t0, 4",
-                         "j %#x" % C106_PACKX, "andi t1, t1, 0x120"])
-    b = asm(C88_PACK_B, ["lw t4, %d(gp)" % C88_HDR_GP, "or t0, t0, t1", "andi t5, t4, 0x3f0", "xor t4, t4, t5",
+                         "j %#x" % (c170_labels()["NCPK"] if C171_ON else C106_PACKX), "andi t1, t1, 0x120"])
+    b = asm(C88_PACK_B, ["lw t4, %d(gp)" % C88_HDR_GP, "or t0, t0, t1", "andi t5, t4, %#x" % (0x7f0 if C171_ON else 0x3f0), "xor t4, t4, t5",
                          "or t4, t4, t0", "sw t4, %d(gp)" % C88_HDR_GP, "j 0x80024f24", "sw s0, 0x18(sp)",
                          # C91 FEATHER tail of the car-car block (entered from S1 FTHR1)
                          "and t2, t2, v0", "sltu v1, zero, t9", "j 0x8001ca50", "and a2, a2, v1"])
@@ -2747,7 +2778,8 @@ def c88_replay_patches(img, base, word):
     for k, w_ in enumerate(px + ux):
         a_ = C106_PACKX + 4 * k
         if word(a_) != 0: raise RuntimeError("C106: %08X not free" % a_)
-    out = [(C106_PACKX + 4 * k, 0, w_, "C106: HELL pack/unpack cave %d" % k) for k, w_ in enumerate(px + ux)] + out
+    if not C171_ON:                                    # C171's NCPK / NCUN replace them (C175 reuses the space)
+        out = [(C106_PACKX + 4 * k, 0, w_, "C106: HELL pack/unpack cave %d" % k) for k, w_ in enumerate(px + ux)] + out
     out += [(0x80024F1C, word(0x80024F1C), asm(0x80024F1C, ["j %#x" % C88_PACK_A])[0], "C88 replay: 0x80024F1C -> pack"),
             (0x80024F20, word(0x80024F20), asm(0x80024F20, ["addiu sp, sp, -0x40"])[0], "C88 replay: prologue (delay)")]
     # UNPACK (0x80024868..0x80024934, 52 words; the jal 0x80024F1C at 0x80024938 stays)
@@ -2775,7 +2807,7 @@ def c88_replay_patches(img, base, word):
     assert len(un) == 52, len(un)
     out += [(0x80024868 + 4 * k, word(0x80024868 + 4 * k), w, "C88 replay: unpack %d" % k)
             for k, w in enumerate(un) if word(0x80024868 + 4 * k) != w]
-    out.append((0x80024938, word(0x80024938), asm(0x80024938, ["jal %#x" % C106_UNPX])[0], "C106: unpack -> HELL, then the pack"))
+    out.append((0x80024938, word(0x80024938), asm(0x80024938, ["jal %#x" % (c170_labels()["NCUN"] if C171_ON else C106_UNPX)])[0], "C106/C171: unpack -> HELL (NOCL), then the pack"))
     # DEMO reset (0x80024D0C..0x80024D48, 16 words; v0 is dead after it)
     if word(0x80024D0C) != asm(0x80024D0C, ["lui v0, 0xa"])[0] or word(0x80024D48) != asm(0x80024D48, ["sw a0, 0x6de4(at)"])[0]:
         raise RuntimeError("C88 replay: unexpected demo reset")
@@ -2787,8 +2819,9 @@ def c88_replay_patches(img, base, word):
     dx = asm(C106_DEMOX, ["sw zero, 0x7170(gp)", "j %#x" % (0x80024D0C + 4 * 10), "sw zero, %d(gp)" % C99_HELL_GP])
     for k in range(3):
         if word(C106_DEMOX + 4 * k) != 0: raise RuntimeError("C106: demo cave %08X not free" % (C106_DEMOX + 4 * k))
-    de[8] = asm(0x80024D0C + 4 * 8, ["j %#x" % C106_DEMOX])[0]             # was sw zero, 0x7170(gp) (now in the cave)
-    out += [(C106_DEMOX + 4 * k, 0, w_, "C106: demo reset HELL %d" % k) for k, w_ in enumerate(dx)]
+    de[8] = asm(0x80024D0C + 4 * 8, ["j %#x" % (c170_labels()["NCDM"] if C171_ON else C106_DEMOX)])[0]             # was sw zero, 0x7170(gp) (now in the cave)
+    if not C171_ON:                                    # C171's NCDM replaces it
+        out += [(C106_DEMOX + 4 * k, 0, w_, "C106: demo reset HELL %d" % k) for k, w_ in enumerate(dx)]
     out += [(0x80024D0C + 4 * k, word(0x80024D0C + 4 * k), w, "C88 replay: demo reset %d" % k)
             for k, w in enumerate(de) if word(0x80024D0C + 4 * k) != w]
     return out
@@ -2882,6 +2915,25 @@ C122_CAVE, C122_CAVE_END = 0x8008A4D0, 0x8008A6A0         # MAPC (the zero run a
 C122_MAPW = 0x8001188C                                    # 10 words: the MDEC strings the C60 table used before C120
 C122_MAPK, C122_MAPK_END = 0x8008A440, 0x8008A464         # 9 words: zero padding after the C113 cave
 C122_K = int(os.environ.get("CHI_C122_K", "49"))     # D1 0x80058278 (CITY 0/5) and D2 WorldToFullscreenMap: + 49
+# #172 (18.11.) map screen / minimap rows, all default OFF (exe build switches; the plugin's runtime CHI_C483 / C511 / C494):
+C483_EXE = os.environ.get("CHI_C483_EXE") == "1"     # C483: Driver 2 map screen layout words from the plugin (MAPC D2 branch)
+C511_EXE = os.environ.get("CHI_C511_EXE") == "1"     # C511: static map frames draw no tiles + off-screen tiles not decoded
+C494_EXE = os.environ.get("CHI_C494_EXE") == "1"     # C494: minimap zoom word MZ (Q8, 0 = Driver 1) in both minimap matrices
+# #177 (18.11.) C484: sprite (tree) shadows' OT bias from a plugin word (0 = Driver 1 +0x100 slots; D2 cities: Driver 2's +28 x 1.32)
+C484_EXE = os.environ.get("CHI_C484_EXE") == "1"
+C484_SHB = 0x800937A8        # zero-block word (plugin-written every vblank, cleared at boot = 0 = Driver 1): OT byte delta
+# zero-block words (plugin-written every vblank; 0x80093610..1C = the 4 words after C102's SHD table, 0x8009362C..34 = C122's
+# old pan words MAPSX / MAPSY / MAPVB, unused since C153's fit layout)
+C494_MZ = 0x80093610
+C483_MK = 0x80093614
+C483_MFP, C483_ML50, C483_MST = 0x8009362C, 0x80093630, 0x80093634
+C511_MDRW = 0x8008A530       # MAPC cave tail (C483's MAPC ends 0x8008A530; C150's CBOX starts 0x8008A5E4): 14 words
+C511_DCAC = 0x8008A568       # same tail: 17 words (LoadMapTile's decoded-tile cache path)
+C483_TGTC, C483_MKT = 0x8008A5AC, 0x8009361C   # C483: target-marker cave (12 words, MAPC tail) + its zero-block word
+C511_CACHE = 0x80093618      # zero-block word: the plugin's decoded-tile cache (idx x 512 B) while the map screen is open, 0 = off
+C511_MCUL, C511_MCUL_END = 0x8005FF38, 0x8005FF70     # the dead function's tail after C70's PCAVE (14 words; refscan: only its
+                                                      # own dead jump table 0x80010F40 points at 0x8005FF34)
+C494_MZF, C494_MZF_END = 0x80074F6C, 0x80074FA0       # the dead libgpu function's tail after C181S4's caves (13 words)
 
 
 def c122_patches(exe_path):
@@ -2969,8 +3021,22 @@ def c122_patches(exe_path):
             "subu t8, t8, t7", "sw t8, 0x18(sp)", "subu v1, v1, v0", "sw v1, 0x1c(sp)",
             "move t1, t9", "move t2, t9",
             "j 0x80057c5c", "sll v0, v0, 1"]
+    if C483_EXE:
+        # C483 (Infrastructure #172, 18.11.): the Driver 2 map screen layout comes from the plugin (host-only, M8: the same
+        # arithmetic in guest code): x origin MFP (fp), y term ML50 (l50), the marker words MK (sp18 | sp1C << 16), the tile
+        # steps MST (x | y << 16: Driver 2's 320-wide view on Driver 1's 512 = 51 x 32, or C153's fit).
+        g = lambda a: a - 0x80096770
+        mapc = mapc[:mapc.index("D2:") + 1] + [
+            "lw v0, %d(gp)" % g(C483_MFP), "lw v1, %d(gp)" % g(C483_ML50),
+            "lh at, %d(gp)" % g(C483_MK), "lw t2, %d(gp)" % g(C483_MST),
+            "sw at, 0x18(sp)", "lh at, %d(gp)" % (g(C483_MK) + 2),
+            "srl t1, t2, 16", "sw at, 0x1c(sp)", "andi t2, t2, 0xff", "sw v1, 0x40(sp)",
+            "j 0x80057c5c", "sll v0, v0, 1"]
     mapw = ["lw at, %d(gp)" % C122_MAPD2_GP, "nop", "bne at, zero, TEST", "nop",
             "beq a0, v0, SKIP", "nop", "TEST:", "j 0x80056318", "nop", "SKIP:", "j 0x8005632c", "nop"]
+    if C511_EXE:     # C511: the D2 path goes through MCUL (the full map's off-screen tiles: no decode / upload)
+        mapw = ["lw at, %d(gp)" % C122_MAPD2_GP, "nop", "bne at, zero, TEST", "nop",
+                "beq a0, v0, SKIP", "nop", "TEST:", "j %#x" % C511_MCUL, "nop", "SKIP:", "j 0x8005632c", "nop"]
     mapk = ["lui v0, 9", "lhu v0, 0x7538(v0)", "lw at, %d(gp)" % C122_MAPD2_GP, "nop", "beq at, zero, KR", "nop",
             "andi v0, v0, 0x0fff", "KR:", "jr ra", "nop"]
     out = []
@@ -3277,7 +3343,16 @@ def c155a_seeds():
 # civilians) take CBXT[model] = {half x, half z, centre z} (int16 x 4 per entry, zero block 0x80093770.., plugin from the
 # city's car_cbx(_night).bin; 0 = Driver 1's box), a chasing car (D1 chose 162) x 14/16 with Driver 2's z; the centre moves
 # cz along the car's z axis (column 2, as R34's SPBO). PS1: pure exe + a 48-byte table per city / time. CHI_C150=0 = off.
-C150_CAVE, C150_CAVE_END = 0x8008A5E4, 0x8008A6A0   # behind C122's MAPC (shorter since C153); K147 after CBOX
+C150_CAVE, C150_CAVE_END = 0x8008A5E4, 0x8008A6A0
+# C232 (Infrastructure #58 07.11., user: Rio bus without collision): Driver 1's car-car box has a fixed half height of 90
+# (0x80067D80) around each car's ORIGIN; a scaled Driver 2 bus rests with its origin 234 above a low Driver 2 car's (wheel
+# y -331 vs -97), so the 3D test 0x80067838 rejected every pair on the y axis (|dy| 234 > 90 + 90) and the car drove into
+# the bus. Driver 2's initOBox uses each model's own colBox height. Here: YH = 8 int16 (zero block 0x80093980 = gp-0x2DF0,
+# cleared at boot = Driver 1's 90 everywhere), model & 7 index (0 = the player's / left own car, 1-4 traffic, 5 special);
+# the plugin fills it from the cosmetics rows' wheel y (rest height). The code sits in c42e's padding 0x80067D90..B0
+# (9 words, after its 'j BOXCAVE'); CBOX's exit jumps there. PS1: pure exe + a 16-byte table per level. CHI_C232_EXE=0 off.
+C232_ON = os.environ.get("CHI_C232_EXE", "1") != "0"
+C232_YH, C232_YH_GP = 0x80093980, 0x80093980 - 0x80096770   # behind C122's MAPC (shorter since C153); K147 after CBOX
 C150_ON = os.environ.get("CHI_C150", "1") != "0"
 C150_CBXT, C150_CBXT_GP = 0x80093770, -0x3000
 
@@ -3302,7 +3377,7 @@ def c150_patches(exe_path):
            "OFS:", "beq v0, zero, OUT", "addiu t4, a1, 0x10", "addiu t3, a1, 0x20",
            "L:", "lw t2, 0(t4)", "lw at, 0x20(t4)", "mult t2, v0", "mflo t2", "sra t2, t2, 12", "addu at, at, t2",
            "sw at, 0x20(t4)", "addiu t4, t4, 8", "bne t4, t3, L", "nop",
-           "OUT:", "j 0x80067db4", "nop",
+           "OUT:"] + (["j 0x80067d90", "lbu v0, 2(t5)"] if C232_ON else ["j 0x80067db4", "nop"]) + [   # C232: YHB in c42e's tail
            "PL:", "beq zero, zero, OFS", "lh v0, %d(gp)" % (g + 4)]
     cw = asm(C150_CAVE, src)
     assert C150_CAVE + 4 * len(cw) <= C150_CAVE_END
@@ -3413,6 +3488,304 @@ def c162_patches(exe_path):
                 (site + 4, old[1], new[1], "C162: stilts reset only for wheel y -245")]
     return out
 
+# --- C164 / C165: per-model angular response (Driver 2's twistRateY / Z) (Infrastructure #6 31.10.) ---------------------
+# FUN_8001F490 (from StepOneCar 0x8001EE74 only) = Driver 2's ConvertTorqueToAngularAcceleration with Driver 1's fixed
+# inertia: aacc[i] = aacc[i] * 110 + ((m[i][2] * (m.col2 . aacc) >> 12) * 440 - avel[i] * 128 + 0x800 >> 12), i.e. twistY 110,
+# twistZ 550 for every car. Driver 2 reads twistRateY / Z per model (car_cosmetics; cars 224 / 1120, buses 50 / 250, Mini
+# 420 / 800). The function is rewritten in place (72 words): twistY = 110 + TWST[model].dy, twistZ - twistY = 440 +
+# TWST[model].dz (int16 pairs, model byte car +2 & 7; player = model 0). TWST = 32 B in the zero block 0x800937B0..CF
+# (plugin-written in Driver 2 cities; zero = Driver 1's constants exactly, so an all-zero table / D1 city = bit-exact
+# Driver 1). PS1-native (the table is data). CHI_C165_EXE=0: off.
+C165_ON = os.environ.get("CHI_C165_EXE", "1") != "0"
+C165_TWST_GP = 0x800937B0 - 0x80096770          # -0x2FC0
+
+
+def c165_patches(exe_path):
+    if not C165_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    fn, end = 0x8001F490, 0x8001F5B0
+    if word(fn) != asm(fn, ["lh v1, 8(a0)"])[0] or word(0x8001F4F4) != asm(0x8001F4F4, ["sll v0, v1, 3"])[0] \
+            or word(0x8001F5A8) != asm(0x8001F5A8, ["jr ra"])[0]:
+        raise RuntimeError("C165: FUN_8001F490 not Driver 1's")
+    g = C165_TWST_GP
+    src = ["lbu t5, 2(a0)", "lh v1, 8(a0)", "lw v0, 0x50(a1)", "andi t5, t5, 7",
+           "mult v1, v0", "sll t5, t5, 2", "addu t5, t5, gp",
+           "lh t6, %d(t5)" % g, "lh t5, %d(t5)" % (g + 2),
+           "lh v1, 0xe(a0)", "mflo t2", "lw v0, 0x54(a1)", "addiu t6, t6, 110",
+           "mult v1, v0", "lh v1, 0x14(a0)", "mflo t1", "lw v0, 0x58(a1)", "addiu t5, t5, 440",
+           "mult v1, v0",
+           "addiu t0, zero, 2", "addiu t3, zero, 1", "addiu a2, a1, 8", "addiu a3, a0, 8", "addiu a0, a0, 0xc",
+           "addu v0, t2, t1", "mflo v1", "addu t1, v0, v1", "addiu v1, t1, 0x800", "sra v1, v1, 0xc",
+           "mult v1, t5", "nop", "mflo t1",                                   # t1 = (m.col2 . aacc) * (twistZ - twistY)
+           "LOOP:",
+           "lh v0, 8(a0)", "nop", "mult v0, t1",
+           "lw v0, 0x50(a2)", "lw t7, 0x40(a2)", "mflo t4", "sll t7, t7, 7", "subu t4, t4, t7",
+           "mult v0, t6",                                                     # aacc[i] * twistY
+           "addiu t4, t4, 0x800", "sra t4, t4, 0xc", "mflo v1", "addu v1, v1, t4", "sw v1, 0x50(a2)",
+           "lw v0, 0x60(a1)", "nop", "bne v0, t3, SKIP", "nop",
+           "lw v0, 0x40(a2)", "nop", "bgez v0, POS", "nop", "addiu v0, v0, 7",
+           "POS:", "sra v0, v0, 3", "subu v0, v1, v0", "sw v0, 0x50(a2)",
+           "SKIP:", "addiu a0, a0, -6", "lw v0, 0x50(a2)", "addiu t0, t0, -1", "sw v0, 0x68(a3)",
+           "lw v0, 0x30(a2)", "addiu a2, a2, -4", "sw v0, 0x58(a3)",
+           "bgez t0, LOOP", "addiu a3, a3, -4",
+           "jr ra", "nop"]
+    code = asm(fn, src)
+    n = (end - fn) // 4
+    if len(code) > n:
+        raise RuntimeError("C165: %d words > %d" % (len(code), n))
+    code += [0] * (n - len(code))
+    return [(fn + 4 * k, word(fn + 4 * k), w, "C165: per-model twist (FUN_8001F490 word %d)" % k)
+            for k, w in enumerate(code) if word(fn + 4 * k) != w]
+
+
+# --- C168: per-model car-vs-building box for AI cars (Infrastructure #6 01.11.; Polish 'C168 hitbox audit') --------------
+# Driver 1's scenery test FUN_8003FF0C used one box for every AI car: half x 169 (138 for a chasing cop, car +0x12E == 1) x
+# half z 520 (the player: PBS / PBZ since C42E). Driver 2 buses / limos / fire engines (half length 800-1060) clipped
+# 280-540 into walls, the Havana Mini (277) stopped ~240 short. SBOX (cave after C167's, same zero run): AI models 1-4 ->
+# CBXT[model] (0x80093770, half x / half z = Driver 2 colBox x 1.32, plugin-written in Driver 2 cities), model 5 (the
+# special) -> SPBX / SPBZ (0x800933AC / B0); a chasing cop keeps Driver 1's narrowing (x 13 / 16 ~ 138 / 169); zero words
+# (Driver 1 cities, older plugins) = Driver 1's box exactly. PS1-native (the tables are data). CHI_C168_EXE=0: off.
+C168_ON = os.environ.get("CHI_C168_EXE", "1") != "0"
+# C183 (Infrastructure #9 02.11.): the C167 / C168 / C170 caves first sat in 0x80086900..0x80086BC0 = Driver 1's Survival /
+# Trail Blazer high-score tables (0x800868EC / 0x800869DC, built as KUSEG 'lui 8' by 0x8006E494 / E6AC / E8B0 and copied
+# whole by the memcard save / Hi-Scores load): a ranked score or a card load overwrote cave code. Moved into a dead libc
+# printf family in .text, 0x8007B638..0x8007B9F8 (no call / jump / pointer / jump-table reference in any mirror from the
+# exe or the FRONTEND / MCARD / IVIEW / CRED overlays; its jump table 0x80011E40 unused; scratch c181c/refscan.py). The old
+# ranges stay in C183_OLD for the plugin's card sanitizer (driver_chicago.c score_sanitize).
+C183_BASE, C183_END = 0x8007B638, 0x8007B9F8
+C183_OLD = {"C167": 0x80086900, "C168": 0x800869A0, "C170": 0x80086A60}
+C168_SBOX, C168_SBOX_END = 0x8007B6E0, 0x8007B7A0
+
+
+def c168_code():
+    g = lambda a: a - 0x80096770
+    return ["SBOX:",
+            "lbu v1, 0x12e(s2)", "addiu v0, zero, 0x208", "xori v1, v1, 1",
+            "bne v1, zero, SA", "addiu a1, zero, 0xa9", "addiu a1, zero, 0x8a",
+            "SA:", "beq t5, zero, SB", "nop", "move a1, t5", "jr ra", "move v0, t6",
+            "SB:", "lbu t7, 0(s2)", "lbu t8, 2(s2)", "beq t7, zero, SR", "addiu t9, t8, -1",
+            "sltiu t9, t9, 4", "beq t9, zero, S5", "sll t9, t8, 3",
+            "addu t9, t9, gp", "lh t7, %d(t9)" % g(0x80093770), "lh t8, %d(t9)" % g(0x80093772),
+            "j SC", "nop",
+            "S5:", "addiu t9, t8, -5", "bne t9, zero, SR", "nop",
+            "lh t7, %d(gp)" % g(0x800933AC), "lh t8, %d(gp)" % g(0x800933B0),
+            "SC:", "blez t7, SR", "nop", "blez t8, SR", "nop",
+            "move v0, t8", "bne v1, zero, SR", "move a1, t7",
+            "sll t9, t7, 3", "sll a1, t7, 2", "addu a1, a1, t9", "addu a1, a1, t7", "sra a1, a1, 4",
+            "SR:", "jr ra", "nop"]
+
+
+def c183_check(word):
+    """C183: the cave block must still be the original dead printf code (its first / last words)."""
+    if word(C183_BASE) != 0xAFA40000 or word(0x8007B9F0) != 0x03E00008:
+        raise RuntimeError("C183: unexpected words at %08X / 8007B9F0: %08X %08X" % (C183_BASE, word(C183_BASE), word(0x8007B9F0)))
+
+
+# C183 audit (Infrastructure #9 02.11., scratch c181c/refscan.py): the AI car draw FUN_80014A8C collects the distances of up
+# to 25 near cars (< 27000) into a 25-word scratch array 0x8009784C (insertion sort, draw order); entries 13..24 =
+# 0x80097880..0x800978AF hold project gp words (D2_PLANES, SEA_LEVEL, CHICAGO_FLAG, S4, C3, LOOK_CITY, MAP_CLUT, DROWN_RANGE
+# ...), overwritten whenever 14+ cars are near (dense traffic, Nightmare chasers). The array moves to 0x80093B60..0x80093BC4
+# (zero block, zero in every RAM dump, far above the deepest interrupt-stack use 0x80093FC0; cleared at boot / after FMVs,
+# fine for scratch): its two base loads (s7 at 0x80014ABC, t5 at 0x80014BB4; every access is relative to them).
+# CHI_C183_ARRAY=0: Driver 1's place.
+C183_ARRAY = 0x80093B60
+
+
+def c183_patches(exe_path):
+    if os.environ.get("CHI_C183_ARRAY") == "0":
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    out = []
+    for pc, reg in ((0x80014ABC, "s7"), (0x80014BB4, "t5")):
+        old = asm(pc, ["addiu %s, v0, 0x784c" % reg])[0]
+        if word(pc) != old or word(pc - 8 if pc == 0x80014ABC else pc - 8) != asm(pc - 8, ["lui v0, 9"])[0]:
+            raise RuntimeError("C183: unexpected words at %08X" % pc)
+        out.append((pc, old, asm(pc, ["addiu %s, v0, %#x" % (reg, C183_ARRAY & 0xFFFF)])[0], "C183: near-car distance array -> %08X" % C183_ARRAY))
+    return out
+
+
+def c168_patches(exe_path):
+    if not C168_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    c183_check(word)
+    code = asm(C168_SBOX, c168_code())
+    assert C168_SBOX + 4 * len(code) <= C168_SBOX_END, len(code)
+    return [(C168_SBOX + 4 * k, word(C168_SBOX + 4 * k), w, "C168 scenery box cave %d" % k) for k, w in enumerate(code)]
+
+
+# --- C167: menu move sound for the cheats screen and the car list's page turns (Infrastructure #6 31.10.) ----------------
+# Driver 1's menu cursor sound = FUN_8004D6B0(0, 0, 0, *0x80096C94, 0x1000) (FRONTEND row handler 0x801C26E4 on a move,
+# SPU key-on 0x01010 pitch 0x800). Driver 1's cheats screen (FRONTEND 0x801C7200 / 0x801C72B8, its own down / up code)
+# never plays it, and the plugin's car-list page turn is no cursor move. Cave (zero run 0x800868DC..0x80086BC4: no lui
+# reference, zero in 300 RAM dumps of every mode; seeded): MSNDC = the sound, then a0 = cursor 0x801D2E48 (replaces the
+# cheats screen's 'lw a0, 0x2e48(s0)' at both sites: jal MSNDC); MSNDF = the sound when the flag word MSNDW 0x800937D0
+# (zero block, plugin-set) is set (cleared), then j 0x801C19C4 (the Day/Night loop's per-frame call 0x801C4B70: jal MSNDF).
+# The FRONTEND words are written by the plugin at runtime (only over Driver 1's words; host-only, M8: FRONTEND disc patch).
+C167_ON = os.environ.get("CHI_C167_EXE", "1") != "0"
+C167_CAVE, C167_CAVE_END = 0x8007B638, 0x8007B6E0   # C183: was 0x80086900 (score table)
+C167_FLAG = 0x800937D0
+
+
+def c167_code():
+    snd = ["addiu sp, sp, -24", "sw ra, 20(sp)", "move a0, zero", "move a1, zero", "move a2, zero",
+           "lui v0, 9", "lw a3, 0x6c94(v0)", "addiu v0, zero, 0x1000", "sw v0, 16(sp)",
+           "jal 0x8004d6b0", "nop"]
+    return (["MSNDC:"] + snd + ["lui a0, 0x1d", "lw a0, 0x2e48(a0)", "lw ra, 20(sp)", "nop", "jr ra", "addiu sp, sp, 24",
+             "MSNDF:", "lui v0, 0x8009", "lw v1, 0x37d0(v0)", "nop", "beq v1, zero, MGO", "nop", "sw zero, 0x37d0(v0)"]
+            + snd + ["lw ra, 20(sp)", "nop", "addiu sp, sp, 24",
+                     "MGO:", "j 0x801c19c4", "nop"])
+
+
+def c167_patches(exe_path):
+    if not C167_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    c183_check(word)
+    code = asm(C167_CAVE, c167_code())
+    assert C167_CAVE + 4 * len(code) <= C167_CAVE_END, len(code)
+    return [(C167_CAVE + 4 * k, word(C167_CAVE + 4 * k), w, "C167 menu sound cave %d" % k) for k, w in enumerate(code)]
+
+
+# --- C170 LOW POLY / C171 NOCLIP cheats (Infrastructure #7 01.11.) ------------------------------------------------------
+# Words (zero block, plugin cheats menu page 3; zero = Driver 1 bit-exact): LOWP 0x800937D4, NOCL 0x800937D8.
+# C170 LOW POLY: the car draw FUN_8003A698 takes Driver 1's far-car branch (0x8003AB44: the model's low model through
+# FUN_8002E230, no wheels / shadow / damage smoke, as Driver 1 draws a distant car) for every car whose low model pointer
+# (LOWM) is set: 0x8003AAE8 'beqz s2, 0x8003abac' -> j LPCV. Car 0x17 and cars without a low model keep the normal path;
+# the player (s2 = 0) keeps PlayerCarFX (lights / exhaust) and the cockpit view (0x80096874 == 1) stays the normal path.
+# C171 NOCLIP: CheckScenaryCollisions (0x8004AD94) already skips the player (a0 = 0) when 0x80096798 != 0; the test
+# becomes 0x80096798 | NOCL (0x8004ADEC..0x8004AE00 rewritten in place, same exit). Cars, road height, water stay.
+# NOCL is replay header bit 10 (pack / unpack / attract-demo reset caves next to C106's, which they replace) and turns
+# high scores off like Driver 1's cheats (score check tail -> SCCV). All caves in C168's zero run after SBOX (seeded).
+C170_ON = os.environ.get("CHI_C170_EXE", "1") != "0"
+C171_ON = os.environ.get("CHI_C171_EXE", "1") != "0"
+C170_LOWP, C171_NOCL = 0x800937D4, 0x800937D8
+C170_CAVE, C170_CAVE_END = 0x8007B7A0, 0x8007B9F8   # C183: was 0x80086A60 (score table)
+_GP = 0x80096770
+
+
+def c170_code(lowm):
+    g = lambda a: "%d(gp)" % (a - _GP)
+    return ["LPCV:",
+            "lw v1, " + g(C170_LOWP), "beq s2, v0, LPN", "nop",           # v0 = 0x17 (delay slot of the j)
+            "beq v1, zero, LPN", "sll v1, s3, 2",
+            "lui at, %#x" % (lowm >> 16), "addu at, at, v1", "lw v1, %#x(at)" % (lowm & 0xFFFF), "nop",
+            "beq v1, zero, LPN", "nop",
+            "bne s2, zero, LPLOW", "nop",
+            "lw v1, " + g(0x80096874), "addiu at, zero, 1", "beq v1, at, LPN", "nop",
+            "move a0, s1", "jal 0x8003b994", "move a1, s2",
+            "LPLOW:", "j 0x8003ab44", "lui v0, 0xa",
+            "LPN:", "bne s2, zero, LPAI", "nop", "j 0x8003abac", "nop",
+            "LPAI:", "j 0x8003aaf0", "addiu v0, zero, 0x17"]
+
+
+def c171_code():
+    g = lambda a: "%d(gp)" % (a - _GP)
+    return ["NCPK:",                                                          # pack: HELL bit 9 + NOCL bit 10 -> t1
+            "lw t6, %d(gp)" % C99_HELL_GP, "lw t7, " + g(C171_NOCL), "sltu t6, zero, t6", "sll t6, t6, 9",
+            "sltu t7, zero, t7", "sll t7, t7, 10", "or t6, t6, t7", "j %#x" % C88_PACK_B, "or t1, t1, t6",
+            "NCUN:",                                                          # unpack: header -> HELL / NOCL, then the pack
+            "lw v1, %d(gp)" % C88_HDR_GP, "nop", "andi v0, v1, 0x400", "sw v0, " + g(C171_NOCL),
+            "andi v1, v1, 0x200", "j 0x80024f1c", "sw v1, %d(gp)" % C99_HELL_GP,
+            "NCDM:",                                                          # attract-demo reset
+            "sw zero, 0x7170(gp)", "sw zero, " + g(C171_NOCL), "j %#x" % (0x80024D0C + 4 * 10), "sw zero, %d(gp)" % C99_HELL_GP,
+            "SCCV:",                                                          # high scores: | NOCL (t0 loaded in the j's delay slot)
+            "nop", "or v1, v1, t0", "beq v1, zero, SCGO", "addiu a0, sp, 0x10", "j 0x8006ca80", "nop",
+            "SCGO:", "j 0x8006ca3c", "nop"]
+
+
+C157B_ON = os.environ.get("CHI_C157B_EXE", "1") != "0"
+C157B_COPF, C157B_COPP = 0x800937DC, 0x800937E0
+
+
+def c157b_code():
+    g = lambda a: "%d(gp)" % (a - _GP)
+    return ["COPCV:",                                                         # cop light bar word: the player's COPP if set
+            "lw t1, %d(gp)" % C42L_COPW_GP, "lw t2, " + g(C157B_COPP), "bne s6, zero, CR", "nop",
+            "beq t2, zero, CR", "nop", "move t1, t2",
+            "CR:", "jr ra", "nop"]
+
+
+# C174 (Infrastructure #7 01.11.) weather skies: SKYO (0x800937E4, plugin: 0x100 | sky, 0 = Driver 1's choice) replaces LoadSky's
+# computed sky number (gp+0xD7C) right before it is used; FILP (0x800937E8, plugin: guest address of a per-sky fill colour table
+# {r, g, b, 0} from the package's sky map, 0 = Driver 1's 13-entry table 0x8008AA58) moves the dome fill table for LoadSky
+# (0x8004EED8 lui / addiu -> jal SKYCV) and DrawSkyDome's rain re-tint (0x800502D8 -> jal FILCV). The moved table's first 13
+# entries are Driver 1's values (checked at package time): skies 0..12 stay bit-exact; skies >= 13 get their zenith colour
+# instead of the bytes after the old table. CHI_C174_EXE=0: off.
+C174_ON = os.environ.get("CHI_C174_EXE", "1") != "0"
+C174_SKYO, C174_FILP = 0x800937E4, 0x800937E8
+
+
+def c174_code():
+    g = lambda a: "%d(gp)" % (a - _GP)
+    return ["SKYCV:",
+            "lw v0, " + g(C174_SKYO), "nop", "beq v0, zero, SK1", "andi v0, v0, 0xff", "sw v0, 0xd7c(gp)",
+            "SK1:", "lw v1, " + g(C174_FILP), "nop", "bne v1, zero, SK2", "nop", "lui v1, 0x8009", "addiu v1, v1, -0x55a8",
+            "SK2:", "jr ra", "nop",
+            "FILCV:",
+            "lw v0, " + g(C174_FILP), "nop", "bne v0, zero, FL2", "nop", "lui v0, 0x8009", "addiu v0, v0, -0x55a8",
+            "FL2:", "jr ra", "nop"]
+
+
+def c170_labels():
+    lab, pc = {}, C170_CAVE
+    for ln in (c170_code(0) if C170_ON else []) + (c171_code() if C171_ON else []) + (c157b_code() if C157B_ON else [])             + (c174_code() if C174_ON else []):
+        if ln.endswith(":"): lab[ln[:-1]] = pc
+        else: pc += 4
+    return lab
+
+
+def c170_seeds():
+    lab = c170_labels()
+    return [lab[k] for k in ("LPCV", "NCPK", "NCUN", "NCDM", "SCCV", "COPCV", "SKYCV", "FILCV") if k in lab]
+
+
+def c170_patches(exe_path):
+    if not (C170_ON or C171_ON or C157B_ON or C174_ON):
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    lowm = 0x800A1AE0 if os.environ.get("CHI_C42M") == "0" else C42M_LOWM
+    src = (c170_code(lowm) if C170_ON else []) + (c171_code() if C171_ON else []) + (c157b_code() if C157B_ON else [])         + (c174_code() if C174_ON else [])
+    code = asm(C170_CAVE, src)
+    assert C170_CAVE + 4 * len(code) <= C170_CAVE_END, len(code)
+    c183_check(word)
+    out = [(C170_CAVE + 4 * k, word(C170_CAVE + 4 * k), w, "C170/C171 cave %d" % k) for k, w in enumerate(code)]
+    lab = c170_labels()
+    if C170_ON:
+        old = asm(0x8003AAE8, ["beq s2, zero, 0x8003abac", "addiu v0, zero, 0x17"])
+        if [word(0x8003AAE8), word(0x8003AAEC)] != old:
+            raise RuntimeError("C170: unexpected car draw words at 0x8003AAE8")
+        out.append((0x8003AAE8, old[0], asm(0x8003AAE8, ["j %#x" % lab["LPCV"]])[0], "C170: car draw -> LPCV"))
+    if C171_ON:
+        old = asm(0x8004ADEC, ["nop", "bne t7, zero, 0x8004ae0c", "lui v0, 0xc", "lui v0, 9", "lw v0, 0x6798(v0)", "nop"])
+        new = asm(0x8004ADEC, ["lw at, %d(gp)" % (C171_NOCL - _GP), "bne t7, zero, 0x8004ae0c", "lui v0, 0xc",
+                               "lw v0, 0x28(gp)", "nop", "or v0, v0, at"])
+        for k in range(len(old)):
+            if word(0x8004ADEC + 4 * k) != old[k]:
+                raise RuntimeError("C171: unexpected word at %08X" % (0x8004ADEC + 4 * k))
+        out += [(0x8004ADEC + 4 * k, old[k], new[k], "C171: noclip player scenery test %d" % k) for k in range(len(old)) if old[k] != new[k]]
+    if C157B_ON:   # player cop car flag 0x80096840 starts from COPF (0x8002360C: 'move a3, zero')
+        old = asm(0x80023610, ["move a3, zero"])[0]
+        if word(0x80023610) != old:
+            raise RuntimeError("C157b: unexpected word at 0x80023610")
+        out.append((0x80023610, old, asm(0x80023610, ["lw a3, %d(gp)" % (C157B_COPF - _GP)])[0], "C157b: 0x80096840 from COPF"))
+    if C174_ON:
+        o1 = asm(0x8004EED8, ["lui v1, 9", "addiu v1, v1, -0x55a8"])
+        o2 = asm(0x800502D8, ["addiu v0, v0, -0x55a8"])[0]
+        if [word(0x8004EED8), word(0x8004EEDC)] != o1 or word(0x800502D8) != o2:
+            raise RuntimeError("C174: unexpected LoadSky / DrawSkyDome words")
+        n1 = asm(0x8004EED8, ["jal %#x" % lab["SKYCV"], "nop"])
+        out += [(0x8004EED8, o1[0], n1[0], "C174: LoadSky sky / fill table -> SKYCV"), (0x8004EEDC, o1[1], n1[1], "C174: (delay)")]
+        out.append((0x800502D8, o2, asm(0x800502D8, ["jal %#x" % lab["FILCV"]])[0], "C174: DrawSkyDome fill table -> FILCV"))
+    return out
+
+
 def c147a_patches(exe_path):
     if not C147_ON:
         return []
@@ -3446,6 +3819,414 @@ def c147a_patches(exe_path):
 C109_TIMEOUT = [(0x80076508, 0x3C02000F, 0x3C020001, "C109: libgpu GPU-timeout iteration limit 0xF0000 -> 0x10000")]
 
 
+# --- C175 thunder (Infrastructure #7 01.11.; user: Driver 2's thunder in every rain map, timed to Driver 1's lightning) -------
+# Driver 2 (REDRIVER2 debris.c): every lightning frame RequestThunder() arms ThunderTimer = distance >> 8, DoThunder() counts it
+# down and plays SFX bank sample 8 (VOICES2 lump 1, 7,488 B at 5000 Hz). Here the plugin keeps that timer (lightning counter
+# 0x80096AAC < 0 = a burst; host, M8: guest) and sets THPLAY (0x800937F0); FUN_8002360C's rain-only call of Driver 1's
+# lightning FUN_8004A654 (0x80023CC8) -> THCV (12 words in C106's pack / unpack caves, dead since C171's NCPK / NCUN; seeded):
+# THPLAY = the pitch (plugin: 3072..5119 as Driver 2) -> clear it and Driver 1's one-shot FUN_8004D6B0(-1 = a free channel,
+# bank 0, sample 31, the SFX volume 0x80096C94, that pitch) plays the thunder (the plugin's sample in bank 0 entry 31; ra kept in THRA 0x800937F4); then on
+# to the lightning (THPLAY cleared in the jump's delay slot). THPLAY 0 = classic
+# Driver 1 + one jump. A first version kept the timer in two 'free' zero runs (0x80086874 / 0x8008EA6C) that are lookup-table
+# data: the boot crashed (FAIL-FAST dispatch 0x30303030). CHI_C175_EXE=0: off.
+C175_ON = os.environ.get("CHI_C175_EXE", "1") != "0"
+C175_CAVE, C175_CAVE_END = 0x80094798, 0x800947C8   # after C102's cave (ends 0x80094798); 0x800947C8 is data
+C175_THPLAY, C175_THRA = 0x800937F0, 0x800937F4
+
+
+def c175_patches(exe_path):
+    if not C175_ON or not C171_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    g = lambda a: "%d(gp)" % (a - 0x80096770)
+    code = asm(C175_CAVE, ["lw v0, " + g(C175_THPLAY), "lw a3, 0x524(gp)", "beq v0, zero, G", "sw ra, " + g(C175_THRA),
+                           "sw v0, 16(sp)", "addiu a0, zero, -1", "move a1, zero", "jal 0x8004d6b0", "addiu a2, zero, 31",
+                           "lw ra, " + g(C175_THRA),
+                           "G:", "j 0x8004a654", "sw zero, " + g(C175_THPLAY)])
+    assert C175_CAVE + 4 * len(code) <= C175_CAVE_END, len(code)
+    out = []
+    for k, w in enumerate(code):
+        if word(C175_CAVE + 4 * k) != 0:
+            raise RuntimeError("C175: cave word %08X not zero" % (C175_CAVE + 4 * k))
+        out.append((C175_CAVE + 4 * k, 0, w, "C175 thunder cave %d" % k))
+    old = asm(0x80023CC8, ["jal 0x8004a654"])[0]
+    if word(0x80023CC8) != old:
+        raise RuntimeError("C175: unexpected word at 0x80023CC8")
+    out.append((0x80023CC8, old, asm(0x80023CC8, ["jal %#x" % C175_CAVE])[0], "C175: rain lightning -> THCV"))
+    return out
+
+
+# C180 PING PONG (Infrastructure #8 01.11., user: car-car hits sling the cars apart). GlobalTimeStep's car-car response
+# 0x8001C96C..0x8001C9F8 (36 words: impulse = depth x 0xC000 + closing x 9 / 4, cap 0x96000, x normal >> 3 x (fp >> 3) >> 6)
+# is rewritten in place without its load-delay nops: x / z impulse with ((fp >> 3) x (16 + PPM)) >> 4, PPM (0x800937F8, zero
+# block, plugin = the cheat's factor - 16 in 1/16) -> PPM 0 = Driver 1 exactly (x 16 >> 4); the VERTICAL part keeps Driver 1's
+# fp >> 3 (a scaled one pushed cars through the road: runner c180_pingpong 3x / 4x); the yaw kick follows the impulse.
+# a0 / a1 now end shifted (dead after the block: the decompile has no later use of the raw products).
+# Both cars, every pair (player / traffic / cops / specials). Replay / score bits: plugin (host, M8 list: no exe space).
+C180_ON = os.environ.get("CHI_C180_EXE", "1") != "0"
+C180_PPM = 0x800937F8
+C180_ORIG = ["sll v0, s2, 3", "addu v0, v0, s2", "bgez v0, 0x8001c980", "nop", "addiu v0, v0, 3", "sra v0, v0, 2",
+             "addu fp, fp, v0", "lui v0, 9", "ori v0, v0, 0x6000", "slt v0, v0, fp", "beq v0, zero, 0x8001c9a4", "nop",
+             "lui fp, 9", "ori fp, fp, 0x6000", "lw v0, 0x50(sp)", "sra v1, fp, 3", "sra v0, v0, 3", "mult v0, v1",
+             "lw v0, 0x54(sp)", "mflo a1", "sra v0, v0, 3", "nop", "mult v0, v1", "lw v0, 0x58(sp)", "mflo a0",
+             "sra v0, v0, 3", "nop", "mult v0, v1", "addiu t2, zero, 1", "move a2, t2", "sra v0, a1, 6",
+             "sw v0, 0x50(sp)", "sra v0, a0, 6", "sw v0, 0x54(sp)", "mflo v1", "sra v0, v1, 6"]
+
+
+def c180_patches(exe_path):
+    if not C180_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    at0 = 0x8001C96C
+    old = asm(at0, C180_ORIG)
+    assert len(old) == 36
+    for k, w in enumerate(old):
+        if word(at0 + 4 * k) != w:
+            raise RuntimeError("C180: unexpected word at %08X" % (at0 + 4 * k))
+    g = "%d(gp)" % (C180_PPM - 0x80096770)
+    new = asm(at0, ["sll v0, s2, 3", "addu v0, v0, s2", "bgez v0, L1", "lui at, 9", "addiu v0, v0, 3",
+                    "L1:", "sra v0, v0, 2", "addu fp, fp, v0", "lw v1, " + g, "ori at, at, 0x6000", "slt v0, at, fp",
+                    "beq v0, zero, L2", "addiu v1, v1, 16", "move fp, at",
+                    "L2:", "sra at, fp, 3", "mult at, v1", "lw v0, 0x50(sp)", "mflo v1"]
+                   + (["jal %#x" % (C197_FLCV if C197_ON else C193_FLCV), "sra v0, v0, 3"] if C193_ON
+                      else ["sra v0, v0, 3", "sra v1, v1, 4"]) +
+                   ["mult v0, v1", "lw v0, 0x54(sp)", "mflo a1", "sra v0, v0, 3", "sra a1, a1, 6", "mult v0, at",
+                    "sw a1, 0x50(sp)", "lw v0, 0x58(sp)", "mflo a0", "sra v0, v0, 3", "sra a0, a0, 6", "mult v0, v1",
+                    "sw a0, 0x54(sp)", "addiu t2, zero, 1", "move a2, t2", "mflo v1", "sra v0, v1, 6"])
+    assert len(new) == 36, len(new)
+    out = [(at0 + 4 * k, old[k], new[k], "C180: ping pong impulse %d" % k) for k in range(36) if old[k] != new[k]]
+    if C193_ON and not (C252_ON and C197_ON):   # C252: FLCV is dead with C197 (FLCV2 / 3 called): its words hold the C190 table
+        if word(C190_CAVE) != 0x3C020009 or word(C190_CAVE_END - 4) != 0x27BD0018:
+            raise RuntimeError("C193: cave 0x80076794 is not the dead libc function any more")
+        fl = asm(C193_FLCV, c193_code())
+        assert C193_FLCV + 4 * len(fl) <= C190_CAVE_END
+        out += [(C193_FLCV + 4 * k, word(C193_FLCV + 4 * k), w, "C193 sling floor %d" % k) for k, w in enumerate(fl)]
+    return out
+
+
+# C193 (Infrastructure #16 03.11., user probe 25: 'Ping pong must sling on ANY contact, any side / angle'): Driver 1's car-car
+# impulse is depth x 0xC000 + closing speed x 9 / 4, so a side swipe / slow touch gives a small impulse and 2x of small stays
+# small. FLCV (8 words at the end of the C190 cave, after its table) gives the HORIZONTAL part a floor while Ping pong is on:
+# S = (U x (16 + PPM)) >> 4, then S = max(S, PPF) unsigned (PPF 0x80093808, zero block, plugin = the floor while PPM != 0;
+# 0 = no floor: S unsigned < 0 never, Driver 1 exact; a negative S (separating) keeps its value). The vertical part and the
+# yaw kick use Driver 1's U / the floored S as before. 'mflo v1; sra v0, 3; sra v1, 4; mult v0, v1' became 'mflo v1; jal FLCV;
+# sra v0, 3 (delay); mult v0, v1' (t2 / a2 are written later in the block: free here; GlobalTimeStep saves ra). CHI_C193_EXE=0.
+C193_ON = os.environ.get("CHI_C193_EXE", "1") != "0"   # default on since the shared window 03.11. (candidate 28)
+C193_PPF = 0x80093808
+C193_FLCV = 0x80076870
+
+
+def c193_code():
+    return ["lw t2, %d(gp)" % (C193_PPF - 0x80096770), "sra v1, v1, 4", "sltu a2, v1, t2", "subu t2, t2, v1",
+            "subu a2, zero, a2", "and t2, t2, a2", "jr ra", "addu v1, v1, t2"]
+
+
+# C197 (Infrastructure #18 03.11., user probe 29: 'Ping pong 10 times stronger', no falling through roads / buildings / out of
+# the world). Guest only (PS1-native; no host word): (1) FLCV2 (cave = the rest of the dead printf block after C181S4's SWIN,
+# 0x8007B998.., free per the C183 / C181S4 audit) replaces C193's FLCV as the C180 block's call: v1 in = U x (16 + PPM), out =
+# the horizontal sling S. PPM 0 -> v1 >> 4 = Driver 1 exact; a negative S (separating) keeps C180's value; else S = K x
+# (v1 >> 4) (K 10: 10x the 2x cheat), at least FLOOR (10x C193's 0x18000) and at most CAP (the per-contact velocity change
+# 8 S x normal is bounded: no in-frame flight far past the post-physics speed cap = anti-tunnelling for car-car pairs).
+# PPF (C193's host word) is no longer read. (2) FUN_80014F28 (once per frame after physics: CheckScenaryCollisions for AI
+# cars, Driver 1: only records with byte +2 == 1 or +5 set) checks EVERY AI car in use while PPM != 0, so a flung traffic car
+# hits buildings / walls instead of passing into them (in place: its load-delay nops). CHI_C197_EXE=0 = off (default on since the
+# shared window 03.11.); CHI_C197_K / _FLOOR / _CAP tune the constants.
+C197_ON = os.environ.get("CHI_C197_EXE", "1") != "0"   # default on since the shared window 03.11. (candidate 30)
+C197_FLCV, C197_END = 0x8007B998, 0x8007B9F0
+# C252 (Infrastructure #64 08.11., user probe 44: 'PING PONG ULTRA = ping pong at double intensity', 'ULTRA SPEED = super speed at
+# double speed', both mutually exclusive with their base cheat in game memory). Exe group c252 (CHI_C252_EXE):
+# (1) FLCV3 replaces FLCV2 (23 words: 0x8007B998..0x8007B9F4, the dead printf block's tail incl. its final jr ra / delay slot,
+#     free per the C183 / C181S4 audit: 24 words): PPM bit 0x20 = ULTRA (the menu writes PPM 0x30 = U x (16 + 48) >> 4 = 4U,
+#     2 x PING PONG's 2U) and the floor / cap shift left by that bit -> S = 2 x PING PONG's S exactly (K x 4U in [2F, 2C]).
+#     PPM without bit 0x20 (0, PING PONG 16): shift 0 = FLCV2 bit for bit (FLOOR / CAP have zero low halves: lui only).
+# (2) C190 table rows ULTRA (PPM mask 0x20, header bit 17) and ULTRA SPEED (SPD2 mask 2, bit 18): saved replays / Quick
+#     Replay / the attract-demo reset carry them like every cheat (C190). The table grows into C193's FLCV words (dead while
+#     C197 calls FLCV2 / 3; not written then). PS1-native (guest code + the menu's words).
+C252_ON = os.environ.get("CHI_C252_EXE", "1") != "0"   # default ON since the shared window #64 08.11. (tested: emu_flcv, c190_replay ppu, c180_pingpong PP 48)
+C252_END = 0x8007B9F8
+C197_K = int(os.environ.get("CHI_C197_K", "10"), 0)
+C197_FLOOR = int(os.environ.get("CHI_C197_FLOOR", "0xF0000"), 0)
+C197_CAP = int(os.environ.get("CHI_C197_CAP", "0x180000"), 0)
+C197_AI = os.environ.get("CHI_C197_AI", "1") != "0"         # part (2): test switch (0 = Driver 1's AI scenery rule)
+C197_WALLS = os.environ.get("CHI_C197_WALLS", "1") != "0"   # part (3): test switch
+
+
+# C278 (Infrastructure #84 09.11., user probe 45: 'Ping Pong: at some angles a touch is a normal crash'): FLCV3 keeps C180's
+# plain 2x value for a SEPARATING contact (U < 0: the closing term outweighs the depth term) - a touch whose contact normal
+# points along the cars' parting motion (runner c278_angles, Miami, cars at 45 / 225 / 315 deg: 0.38-0.58 M vs 1.2-1.5 M) got no
+# sling. CHI_C278_EXE=1: the C180 block's call goes to PRE (cave C84B = the free tail of C237's cave, libapi card error texts
+# after C237's 30 words) first: with Ping pong on, a GENTLY separating contact (-0x200000 <= U (16 + PPM) < 0, i.e. the parting
+# speed is below the sling the floor gives) counts as 0 -> FLCV3's floor -> it slings like any touch; a pair already flying
+# apart (after its sling, in the next substeps) keeps C180's value (no compounding: in-frame flights stay within C197's bound).
+# Ping pong off (PPM 0): untouched = Driver 1 exact. PS1-native.
+C278_ON = os.environ.get("CHI_C278_EXE", "1") != "0"     # default ON since the shared window #84 10.11. (runner c278_angles)
+C84B_CAVE, C84B_END = 0x80011D48, 0x80011D98             # C237 uses 0x80011CD0..0x80011D47 (30 words)
+C278_SHIFT = int(os.environ.get("CHI_C278_SHIFT", "25"))   # gentle = U (16 + PPM) >= -(1 << SHIFT)
+
+
+def c278_code():
+    g = "%d(gp)" % (C180_PPM - 0x80096770)
+    return ["PRE:", "lw t2, " + g, "sra a2, v1, %d" % C278_SHIFT,
+            "beq t2, zero, GO", "addiu a2, a2, 1",                    # Ping pong off: FLCV3 as before; a2 = 0 iff gentle
+            "bne a2, zero, GO", "nop",
+            "move v1, zero",                                           # gently separating: 0 -> the floor
+            "GO:", "j %#x" % C197_FLCV, "nop"]
+
+
+def c278_apply(out, exe_path):
+    """C278: the C180 block's jal FLCV (0x8001C9B0) -> jal PRE; PRE in cave C84B."""
+    if not C278_ON:
+        return out
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if len(c237_code()) * 4 + C237_CAVE > C84B_CAVE:
+        raise RuntimeError("C278: C237's cave grew into C84B")
+    if img[0x80011D5C - base: 0x80011D5C - base + 12] != b"alid offset ":
+        raise RuntimeError("C278: cave C84B texts not found")
+    jal = asm(0x8001C9B0, ["jal %#x" % C84B_CAVE])[0]
+    res = []
+    for pc, old, new, note in out:
+        if pc == 0x8001C9B0:
+            if new != asm(0x8001C9B0, ["jal %#x" % C197_FLCV])[0]:
+                raise RuntimeError("C278: 0x8001C9B0 is not the jal FLCV")
+            res.append((pc, old, jal, note + " -> C278 PRE"))
+        else:
+            res.append((pc, old, new, note))
+    cw = asm(C84B_CAVE, c278_code())
+    assert C84B_CAVE + 4 * len(cw) <= C84B_END
+    res += [(C84B_CAVE + 4 * k, word(C84B_CAVE + 4 * k), w, "C278 PRE %d" % k) for k, w in enumerate(cw)]
+    return res
+
+
+def c252_code():
+    g = "%d(gp)" % (C180_PPM - 0x80096770)
+    assert C197_FLOOR & 0xFFFF == 0 and C197_CAP & 0xFFFF == 0 and 0x80000 <= C197_FLOOR < 0x100000, "FLCV3 needs lui-only constants"
+    return ["lw t2, " + g, "sra v1, v1, 4",
+            "beq t2, zero, R", "addiu a2, zero, %d" % C197_K,          # Ping pong off: Driver 1
+            "bltz v1, R", "andi t2, t2, 0x20",                         # separating: C180's value; t2 = ULTRA bit
+            "mult v1, a2", "srl t2, t2, 5",                            # t2 = 0 / 1
+            "lui a2, %#x" % (C197_FLOOR >> 16), "sllv a2, a2, t2",     # floor << ULTRA
+            "mflo v1",
+            "slt t2, v1, a2", "beq t2, zero, C", "srl t2, a2, 20",     # delay: the ULTRA bit again (floor < 2^20 <= 2 x floor)
+            "move v1, a2",                                             # floor
+            "C:", "lui a2, %#x" % (C197_CAP >> 16), "sllv a2, a2, t2", # cap << ULTRA
+            "slt t2, a2, v1", "beq t2, zero, R", "nop",
+            "move v1, a2",                                             # cap
+            "R:", "jr ra", "nop"]
+
+
+def c197_code():
+    if C252_ON:
+        return c252_code()
+    g = "%d(gp)" % (C180_PPM - 0x80096770)
+    return ["lw t2, " + g, "sra v1, v1, 4",
+            "beq t2, zero, R", "addiu a2, zero, %d" % C197_K,          # Ping pong off: Driver 1
+            "bltz v1, R", "nop",                                       # separating: C180's value
+            "mult v1, a2", "lui t2, %#x" % (C197_FLOOR >> 16), "ori t2, t2, %#x" % (C197_FLOOR & 0xFFFF),
+            "mflo v1",                                                 # v0 is live (the jal's delay slot set it): t2 / a2 only
+            "slt a2, v1, t2", "beq a2, zero, C", "nop",
+            "move v1, t2",                                             # floor
+            "C:", "lui t2, %#x" % (C197_CAP >> 16), "ori t2, t2, %#x" % (C197_CAP & 0xFFFF),
+            "slt a2, t2, v1", "beq a2, zero, R", "nop",
+            "move v1, t2",                                             # cap
+            "R:", "jr ra", "nop"]
+
+
+def c197_patches(exe_path):
+    if not C197_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    code = asm(C197_FLCV, c197_code())
+    assert C197_FLCV + 4 * len(code) <= (C252_END if C252_ON else C197_END), len(code)
+    if word(0x8007B9F0) != 0x03E00008:
+        raise RuntimeError("C197: cave 0x8007B998 is not in the dead printf block any more")
+    out = [(C197_FLCV + 4 * k, word(C197_FLCV + 4 * k), w, "C197 FLCV2 %d" % k) for k, w in enumerate(code)]
+    at0 = 0x80014F54
+    orig = asm(at0, ["lbu v0, -4(s0)", "nop", "beq v0, zero, 0x80014f90", "nop", "lbu v0, -3(s0)", "nop",
+                     "beq v0, s3, 0x80014f84", "nop", "lbu v0, 0(s0)", "nop", "beq v0, zero, 0x80014f90", "nop"])
+    for k, w in enumerate(orig):
+        if word(at0 + 4 * k) != w:
+            raise RuntimeError("C197: unexpected word at %08X" % (at0 + 4 * k))
+    new = asm(at0, ["lbu v0, -4(s0)", "lw v1, %d(gp)" % (C180_PPM - 0x80096770), "beq v0, zero, 0x80014f90",
+                    "lbu v0, -3(s0)", "bne v1, zero, 0x80014f84", "nop",
+                    "beq v0, s3, 0x80014f84", "nop", "lbu v0, 0(s0)", "nop", "beq v0, zero, 0x80014f90", "nop"])
+    if C197_AI:
+        out += rewrite(exe_path, at0, new, "C197 AI scenery while Ping pong")
+    # (3) GlobalTimeStep's in-step CheckScenaryCollisions(0) (subframes 1 / 3, second RK step: Driver 1 only in missions
+    # 100..103 and the Interview car park) also runs while PPM != 0: the player meets walls 3x a frame at sling speeds.
+    # '(m & ~3) == 100' is now '(m >> 2) == 25' (srl: the same set) to free the word for 'or PPM'. PPM 0 = Driver 1.
+    at1 = 0x8001C160
+    orig = asm(at1, ["lw v1, 0x7004(v0)", "addiu v0, zero, -4", "and v1, v1, v0", "addiu v0, zero, 0x64",
+                     "beq v1, v0, 0x8001c188", "nop", "lw v0, 0x890(gp)", "nop", "beq v0, zero, 0x8001c190", "nop"])
+    for k, w in enumerate(orig):
+        if word(at1 + 4 * k) != w:
+            raise RuntimeError("C197: unexpected word at %08X" % (at1 + 4 * k))
+    new = asm(at1, ["lw v1, 0x7004(v0)", "addiu v0, zero, 25", "srl v1, v1, 2", "beq v1, v0, 0x8001c188",
+                    "lw v1, %d(gp)" % (C180_PPM - 0x80096770), "lw v0, 0x890(gp)", "nop", "or v0, v0, v1",
+                    "beq v0, zero, 0x8001c190", "nop"])
+    if C197_WALLS:
+        out += rewrite(exe_path, at1, new, "C197 player walls in-step while Ping pong")
+    return out
+
+
+# C190 (Infrastructure #16 03.11., user probe 25: 'every cheat in the replays, also future ones'): ONE cheat table drives the
+# replay header bits. Quick Replay keeps the cheat words in RAM (runner c190_replay: every word equal); a SAVED replay only has
+# the header word 0x80097644, which C88 / C91 / C106 / C171 filled bit by bit (C180's bit 11 host-side, LOW POLY nowhere).
+# Now: pack (0x80024F1C, every game / replay start), unpack (load block, a memcard replay) and the attract-demo reset loop over
+# C190_CHEATS = (word, mask, header bit); pack: bit = (word & mask) != 0; unpack: word = (word & ~mask) | (bit ? mask : 0)
+# (the mask is the on-value: plugin cheat words are 1, INFM 0x20 / FEATHER 0x100 share a word, PING PONG = 16); demo: word &= ~mask.
+# Layout kept (bits 4-11 as before, 12-15 = the level variant, plugin), new cheats take bits 16.. (one table row each).
+# Cave = a dead libc function 0x80076794..0x80076890 (no reference in any mirror / overlay: scratch c181c/refscan.py, 63 words);
+# the old pack / unpack caves (C88 pack A / B, C106, C171 NCPK / NCUN / NCDM) are left in place, unreachable.
+# Table entry = s16 gp offset, u8 log2(mask), u8 bit. PS1-native. CHI_C190_EXE=0: the old per-cheat code.
+C190_ON = os.environ.get("CHI_C190_EXE", "1") != "0"   # default on since the shared window 03.11. (candidate 28)
+C190_CAVE, C190_CAVE_END = 0x80076794, 0x80076890
+C190_CHEATS = [  # (name, word, mask, header bit) - a new cheat = one row here (bit 16 + n), nothing else in the replay path
+    ("LOW GRAVITY", 0x8009D8E8, 0x1, 4), ("INFINITE MASS", 0x800933C4, 0x20, 5), ("NIGHTMARE", 0x800933C8, 0x1, 6),
+    ("SUPER SPEED", 0x800933CC, 0x1, 7), ("FEATHER", 0x800933C4, 0x100, 8), ("HELL", 0x8009342C, 0x1, 9),
+    ("NOCLIP", 0x800937D8, 0x1, 10), ("PING PONG", 0x800937F8, 0x10, 11), ("LOW POLY", 0x800937D4, 0x1, 16)]
+if C252_ON:   # C252 (see C252_ON above): ULTRA variants
+    C190_CHEATS += [("PING PONG ULTRA", 0x800937F8, 0x20, 17), ("ULTRA SPEED", 0x800933CC, 0x2, 18)]
+if os.environ.get("CHI_C286_EXE", "1") != "0":   # C286 (#84): TANK / ONE HIT share DMGX 0x80093990 (bits 0 / 1)
+    C190_CHEATS += [("TANK", 0x80093990, 0x1, 19), ("ONE HIT", 0x80093990, 0x2, 20)]
+
+
+def c190_code(taddr=0):
+    hdr = "%d(gp)" % C88_HDR_GP
+    tab = "C190T"
+    hi, lo = (taddr + 0x8000) >> 16 & 0xFFFF, taddr & 0xFFFF
+    return ["C190PK:",                                                     # pack (from 0x80024F1C; sp already adjusted)
+            "lui t3, %#x" % hi, "addiu t3, t3, %#x" % lo, "lw t4, " + hdr, "addiu t9, zero, 1",
+            "PL:", "lh t1, 0(t3)", "lbu t2, 2(t3)", "beq t1, zero, PD", "lbu t5, 3(t3)",
+            "addu t1, t1, gp", "lw t1, 0(t1)", "sllv t2, t9, t2", "sllv t5, t9, t5", "or t4, t4, t5", "and t1, t1, t2",
+            "bne t1, zero, PL", "addiu t3, t3, 4", "beq zero, zero, PL", "xor t4, t4, t5",
+            "PD:", "sw t4, " + hdr, "j 0x80024f24", "sw s0, 0x18(sp)",
+            "C190DM:",                                                     # attract-demo reset (jal from 0x80024D2C)
+            "sw zero, 0x7170(gp)", "beq zero, zero, UC", "move t4, zero",
+            "C190UN:",                                                     # unpack (jal from the load block)
+            "lw t4, " + hdr,
+            "UC:", "lui t3, %#x" % hi, "addiu t3, t3, %#x" % lo, "addiu t9, zero, 1",
+            "UL:", "lh t1, 0(t3)", "lbu t2, 2(t3)", "beq t1, zero, UD", "lbu t5, 3(t3)",
+            "addu t1, t1, gp", "lw t7, 0(t1)", "sllv t2, t9, t2", "sllv t5, t9, t5", "or t7, t7, t2", "and t5, t5, t4",
+            "bne t5, zero, UST", "addiu t3, t3, 4", "xor t7, t7, t2",
+            "UST:", "beq zero, zero, UL", "sw t7, 0(t1)",
+            "UD:", "jr ra", "nop",
+            tab + ":"]
+
+
+def c190_table():
+    out = []
+    for _n, a, m, b in C190_CHEATS:
+        off = a - 0x80096770
+        assert -0x8000 <= off < 0x8000 and off != 0 and m & (m - 1) == 0 and 0 <= b < 32 and not 12 <= b <= 15
+        out.append((off & 0xFFFF) | ((m.bit_length() - 1) << 16) | (b << 24))
+    bits = [b for *_x, b in C190_CHEATS]
+    assert len(bits) == len(set(bits))
+    return out + [0]
+
+
+def c190_labels():
+    lab, pc = {}, C190_CAVE
+    for ln in c190_code():
+        if ln.endswith(":"): lab[ln[:-1]] = pc
+        else: pc += 4
+    return lab
+
+
+def c190_seeds():
+    lab = c190_labels()
+    return [lab["C190PK"], lab["C190DM"], lab["C190UN"]]
+
+
+def c190_apply(out, exe_path):
+    """C190 sites replace the C88 / C171 words at the same addresses (their 'old' stays the original word)."""
+    if not C190_ON:
+        return out
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if word(C190_CAVE) != 0x3C020009 or word(C190_CAVE_END - 4) != 0x27BD0018:
+        raise RuntimeError("C190: cave 0x80076794 is not the dead libc function any more")
+    lab = c190_labels()
+    code = asm(C190_CAVE, c190_code(lab["C190T"]))
+    tab = c190_table()
+    assert C190_CAVE + 4 * (len(code) + len(tab)) <= (C190_CAVE_END if C252_ON and C197_ON else C193_FLCV),         len(code) + len(tab)   # C193's FLCV follows the table (C252: FLCV is dead, the table may use its words)
+    sites = {0x80024F1C: asm(0x80024F1C, ["j %#x" % lab["C190PK"]])[0],
+             0x80024904: asm(0x80024904, ["jal %#x" % lab["C190UN"]])[0],
+             0x80024938: asm(0x80024938, ["jal 0x80024f1c"])[0],
+             0x80024D2C: asm(0x80024D2C, ["jal %#x" % lab["C190DM"]])[0]}
+    for a in range(0x80024908, 0x80024924, 4):
+        sites[a] = 0
+    res, seen = [], set()
+    for pc, old, new, note in out:
+        if pc in sites:
+            seen.add(pc)
+            if sites[pc] != old:
+                res.append((pc, old, sites[pc], note + " -> C190"))
+            continue
+        res.append((pc, old, new, note))
+    for pc in sorted(set(sites) - seen):                      # not patched before (C88 off): from the original word
+        if word(pc) != sites[pc]:
+            res.append((pc, word(pc), sites[pc], "C190 site"))
+    res += [(C190_CAVE + 4 * k, word(C190_CAVE + 4 * k), w, "C190 replay cheat loop %d" % k) for k, w in enumerate(code)]
+    t0 = C190_CAVE + 4 * len(code)
+    res += [(t0 + 4 * k, word(t0 + 4 * k), w, "C190 cheat table %d" % k) for k, w in enumerate(tab)]
+    return res
+
+
+# C196 (Infrastructure #17 03.11.): off the map / at the map's top edge the region spool read garbage over the top of RAM
+# (FAIL-FAST 0xB0, ra 0x80077AC8: #16's Miami Noclip run at z 594349, C135's flung wreck at z 593k). Two Driver 1 gaps (D2 has
+# them too, REDRIVER2 map.c): (1) ControlMap 0x80039D94 turns the player's cell into the region index with no bounds check
+# (off the map: index past the spool-info table -> CheckLoadAreaData / UnpackRegion read garbage); (2) CheckUnpackNewRegions
+# 0x80039978 tests 'region_z != 0' for the NORTH neighbour too (and region_x < regions_across for the east one), so near the
+# top row's north side (Miami: z > 579000, still on the map) it unpacks region + regions_across = past the table.
+# Fix, PS1-native, in place in the dead div-by-zero / overflow break checks (region size is never 0 / -1):
+#   ControlMap: cell z / x clamped to 0..cells_down-1 / 0..cells_across-1 (branch-free; on the map = identity, so classic
+#   Driver 1 and replays stay bit-exact); hi / lo hazards kept (2 instructions after mflo / mfhi before a mult / div).
+#   CheckUnpackNewRegions: a neighbour index >= num_regions (0x80097304, unsigned) takes the 'offset 0xFFFF' path (empty
+#   region, no spool); the lookup moves into the loop's dead break words 0x80039B80.. (j there and back, intra-function).
+# CHI_C196_EXE=0: off.
+C196_ON = os.environ.get("CHI_C196_EXE", "1") != "0"   # default on since the shared window 03.11. 18:57
+C196_CRC = {(0x80039DF4, 0x80039EA4): 0x57C8C828, (0x80039B78, 0x80039B9C): 0x8BCE5091, (0x80039C1C, 0x80039C44): 0x41A19540}
+
+
+def c196_code():
+    clamp = lambda r, g: ["lw t5, %s(gp)" % g, "sra t6, %s, 31" % r, "and t6, t6, %s" % r, "subu %s, %s, t6" % (r, r),
+                          "addiu t5, t5, -1", "slt t6, t5, %s" % r, "subu t6, zero, t6", "subu t7, t5, %s" % r,
+                          "and t7, t7, t6", "addu %s, %s, t7" % (r, r)]
+    cm = asm(0x80039DF4, clamp("a3", "0x2b8") +                                 # cell z (a3) -> 0..cells_down-1
+             ["div a3, a0", "lw a2, 0x2b4(gp)", "lw v0, 0xc8(v0)", "lw v1, 0xc28(gp)", "mflo t0", "nop",
+              "addu v0, v0, v1", "div a2, a0", "nop", "mflo a2", "nop", "nop", "mult v0, a1", "sra v0, v0, 31",
+              "mfhi t4", "sra a1, t4, 6", "subu a1, a1, v0"] +
+             clamp("a1", "0x2b4") +                                             # cell x (a1) -> 0..cells_across-1
+             ["div a1, a0"], 0x80039EA0)
+    cm.append(0x00004812)                                                       # 0x80039EA0 mflo t1 (unchanged)
+    cu1 = asm(0x80039B78, ["beq zero, zero, 0x80039b9c", "nop",                 # skip the region lookup tail below
+                           "lhu v1, 0(a0)", "ori v0, zero, 0xffff", "bne v1, v0, 0x80039c44", "nop",
+                           "j 0x80039ca4", "sw s0, 0(s4)", "nop"])
+    cu2 = asm(0x80039C1C, ["lw v0, %d(gp)" % (0x80097304 - 0x80096770), "lui v1, 9", "sltu v0, s0, v0",
+                           "beq v0, zero, 0x80039c3c", "lw v1, 0x72ac(v1)", "sll v0, s0, 1", "j 0x80039b80",
+                           "addu a0, v0, v1", "j 0x80039ca4", "sw s0, 0(s4)"])
+    assert len(cm) == 44 and len(cu1) == 9 and len(cu2) == 10
+    return [(0x80039DF4, cm), (0x80039B78, cu1), (0x80039C1C, cu2)]
+
+
+def c196_patches(exe_path):
+    if not C196_ON:
+        return []
+    import zlib
+    img, base = load_exe(exe_path)
+    for (lo, hi), crc in C196_CRC.items():
+        if zlib.crc32(img[lo - base:hi - base]) != crc:
+            raise RuntimeError("C196: Driver 1's code at %08X..%08X changed" % (lo, hi))
+    out = []
+    for at0, words in c196_code():
+        out += rewrite(exe_path, at0, words, "C196 off-map region clamp %08X" % at0)
+    return out
+
+
 def c109_patches(exe_path):
     img, base = load_exe(exe_path)
     for pc, old, _n, _d in C109_TIMEOUT:
@@ -3454,10 +4235,80 @@ def c109_patches(exe_path):
     return list(C109_TIMEOUT)
 
 
+# C544 (Infrastructure #185, 20.11., user probe-55 crash 013950-hoststall: New York, region 39, Rio bus pack): Driver 1's
+# CheckLoadAreaData (0x80033F9C, from ControlMap) reads spoolinfo_offsets[current_region] without Driver 2's guard (REDRIVER2
+# spool.c CheckLoadAreaData: 'if (spoolinfo_offsets[current_region] == 0xffff) return;'). In a region without data the record
+# pointer is RegionSpoolInfo + 0xFFFF: its area byte (0xFF -> & 0x3F = 63) becomes LoadedArea, AreaData[63] (NY has 5 areas)
+# queues one ~217-sector area spool into model_spool_buffer that runs over all 4 region slots, and the next draw's PVS decode
+# (FUN_8003A270) runs away over ~1 MB (incl. libetc's IRQ chain node 0x800CFFCC) -> FAIL-FAST. Same 13 words, re-ordered:
+# current_region via gp, a signed copy of the offset in at, 'beq at, t1(-1), epilogue 0x800341F4' (ra already saved); every
+# load keeps its delay slot. Regions with data: Driver 1's exact path (record offsets < 0x8000 in every level). PS1-native.
+# CHI_C544_EXE=1 (default OFF until a regenerate window; before it the page 0x80033000 runs interpreted).
+C544_EXE = os.environ.get("CHI_C544_EXE") == "1"
+C544_AT = 0x80033FA0
+C544_OLD = ["move a3, zero", "lui v0, 9", "lw v0, 0x732c(v0)", "lw v1, 0xb3c(gp)", "addiu t1, zero, -1", "sw ra, 0x10(sp)",
+            "sll v0, v0, 1", "addu v0, v0, v1", "lhu v1, 0(v0)", "lw v0, 0xae4(gp)", "lui a2, 9", "lw a2, 0x7324(a2)", "nop"]
+C544_NEW = ["move a3, zero", "lw v0, %d(gp)" % (0x8009732C - 0x80096770), "lui a2, 9", "lw v1, 0xb3c(gp)",
+            "addiu t1, zero, -1", "sw ra, 0x10(sp)", "sll v0, v0, 1", "addu v0, v0, v1", "lhu v1, 0(v0)", "lh at, 0(v0)",
+            "lw a2, 0x7324(a2)", "beq at, t1, 0x800341f4", "lw v0, 0xae4(gp)"]
+
+
+def c544_code_words():
+    """[(pc, old, new, note)] for the changed words (also the runner's CHI_C544_POKE test aid)"""
+    old, new = asm(C544_AT, C544_OLD), asm(C544_AT, C544_NEW)
+    assert len(old) == len(new) == 13
+    return [(C544_AT + 4 * k, o, n, "C544 CheckLoadAreaData empty-region guard %d" % k)
+            for k, (o, n) in enumerate(zip(old, new)) if o != n]
+
+
+def c544_patches(exe_path):
+    if not C544_EXE:
+        return []
+    img, base = load_exe(exe_path)
+    for pc, o, _n, _d in c544_code_words():
+        if struct.unpack_from("<I", img, pc - base)[0] != o:
+            raise RuntimeError("C544: unexpected word at %08X" % pc)
+    return c544_code_words()
+
+
 def all_patches(exe_path):
     if "all" in os.environ.get("CHI_EXCLUDE_PATCHES", "").split(","):
         return []                                  # bisection: no engine patches at all
-    return c149_apply(_all_patches(exe_path))
+    return _c465_intr_clear_guard(c386_apply(c278_apply(c190_apply(c149_apply(_all_patches(exe_path)), exe_path), exe_path),
+                                             exe_path))
+
+
+# --- C465 (Infrastructure #167, 17.11.; #164 audit) guards: no patch output changes -------------------------------------------
+# intr.c's setup clears 0x80093310.. (memclr 0x80077898, at boot and after every FMV via 0x8006D56C): 0x41A words, or 0x1BC
+# (-> 0x80093A00) with C181S4. An initial value seeded into that range is gone before the game runs, so its 'exe without the
+# plugin' fallback is false. Known + accepted: C148's LSZ (0x80093750..5B; the plugin's DrawCar entry hook writes the drawn
+# car's sizes before every ShowCarlight, so lights never read the zeros; M8: the PS1 path needs a guest writer, NOTES host-only
+# list). Any other seed there raises.
+C465_INTR_CLEAR = 0x80093310
+C465_SEED_OK = {C148_LSZ, C148_LSZ + 4, C148_LSZ + 8}
+
+
+def _c465_intr_clear_guard(out):
+    end = C465_INTR_CLEAR + 4 * (0x1BC if C181S4_ON else 0x41A)
+    bad = [(pc, new, note) for pc, old, new, note in out
+           if C465_INTR_CLEAR <= pc < end and old == 0 and new != 0 and pc not in C465_SEED_OK]
+    if bad:
+        raise RuntimeError("C465: initial values inside intr.c's boot / FMV clear %08X..%08X are wiped before use: %s" % (
+            C465_INTR_CLEAR, end, ", ".join("%08X=%08X (%s)" % b for b in bad[:6])))
+    return out
+
+
+# C465 pack B (prepared for a regenerate window, NOT applied by any tool): C88's pack B 0x80010464.. (cave in a dead printf
+# string) is reached by 'j 0x80010484' from FTHR1 (car-car hit with INFINITE MASS / FEATHER) and by NCPK (CHI_C190_EXE=0), but
+# neither entry is in seeds/ghidra_funcs.txt: generated/ has psx_unknown_dispatch stubs there and the dirty interpreter runs
+# the live words (clean game-text miss, correct but not native). Window: append these two lines to seeds/ghidra_funcs.txt,
+# regenerate (--bios), rebuild; check generated/ has native entries for both, c190 exact 5/5.
+C465_PACKB_SEEDS = (C88_PACK_B, C88_PACK_B + 0x20)
+
+
+def c465_packb_seed_lines():
+    return ["# driver_personal C465 (#167): C88 replay pack B entry + FTHR1 / NCPK jump target (were interpreted, not native)"] + \
+        ["0x%08X" % a for a in C465_PACKB_SEEDS]
 
 
 def _all_patches(exe_path):
@@ -3474,7 +4325,411 @@ def _all_patches(exe_path):
             + c94_all(exe_path) + c113_patches(exe_path) + c114_patches(exe_path) + c109_patches(exe_path) + c122_patches(exe_path) + c133_patches(exe_path) + c132_patches(exe_path) + c143_patches(exe_path) + c144_patches(exe_path) + c148_patches(exe_path) + c129_patches(exe_path)
             + c154_patches(exe_path) + c155a_patches(exe_path)
             + c150_patches(exe_path) + c155b_patches(exe_path) + c147a_patches(exe_path)
-            + c157_patches(exe_path) + c162_patches(exe_path))
+            + c157_patches(exe_path) + c162_patches(exe_path) + c165_patches(exe_path) + c167_patches(exe_path) + c168_patches(exe_path)
+            + c170_patches(exe_path) + c175_patches(exe_path) + c180_patches(exe_path) + c183_patches(exe_path) + c181s4_patches(exe_path)
+            + c196_patches(exe_path) + c197_patches(exe_path) + c217_patches(exe_path) + c237_patches(exe_path) + c255_patches(exe_path)
+            + c249_patches(exe_path) + c255n_patches(exe_path) + c267_patches(exe_path) + c255bil_patches(exe_path)
+            + c289_c286_patches(exe_path) + c283_patches(exe_path) + c277_patches(exe_path) + c295p_patches(exe_path)
+            + c268x_patches(exe_path) + c263_patches(exe_path) + c239f_patches(exe_path) + c299_patches(exe_path)
+            + c300_patches(exe_path) + c303_patches(exe_path) + c344_patches(exe_path) + c386_patches(exe_path)
+            + c483t_patches(exe_path) + c511_patches(exe_path) + c494_patches(exe_path) + c484_patches(exe_path)
+            + c544_patches(exe_path) + c545e_patches(exe_path) + c546ot_patches(exe_path))
+
+
+# --- C237 Driver 2's cop pathing in the Driver 2 cities (Infrastructure #60 07.11.; NOTES 'C237') ----------------------------
+# Driver 1's pursuit handler 0x80065424 (state 4; s0 = cop slot, s1 = car, s3 = distance FindCost 0x800660D8, record saved at
+# 0x70(sp), slot = record byte +5) picks its steering target T (stack 0x10 / 0x18) from CarTail (close), the route look-ahead
+# 0x80064DEC, or nothing (s4 = 0 -> the cop stops: the player stands off Driver 1's road map). Driver 2's CopControl1 steers
+# to WibbleDownTheRoad (pathfind.c distance map) unless close (< 2800 = 3696 here). The plugin fills OVR[slot] = {valid, x, z}
+# (zero block 0x80093810.., 12 B per slot 0..24) with that point once per game frame and sets ENA (0x80093940) = 1 in a
+# Driver 2 city with CHI_C237; the cave, entered at 0x800659FC (`bnez s4, 0x80065A2C` -> `j C237`, its delay slot `lui v0, 0xc`
+# kept), takes T = OVR, s4 = 1, clears the close flag (slot + 0x7A0) and goes on at the smoothing 0x80065A2C (Driver 1's
+# targetHistory / zones / thrust = D2's CopControl1 tail); else the original two branches. ENA 0 (Driver 1 cities, CHI_C237=0)
+# = Driver 1's handler. Cave: the libapi memory-card error texts 0x80011CD0..0x80011D97 ("Access Denied. : file already open."
+# .. "system busy": printf'd to the TTY on card errors only; the jump table before them is untouched), seeded.
+# PS1-native (exe + RAM words); the distance map itself is host-side (M8: NOTES). CHI_C237_EXE=0: Driver 1's words.
+C237_ON = os.environ.get("CHI_C237_EXE", "1") != "0"
+C237_CAVE, C237_CAVE_END = 0x80011CD0, 0x80011D98
+C237_OVR, C237_ENA = 0x80093810, 0x80093940
+C237_SITE = 0x800659FC
+
+
+def c237_code():
+    g = lambda a: a - 0x80096770
+    return ["lw at, %d(gp)" % g(C237_ENA), "nop",
+            "beq at, zero, ORIG", "slti at, s3, 3696",
+            "bne at, zero, ORIG", "lw t0, 0x70(sp)", "nop",
+            "lbu t0, 5(t0)", "nop",
+            "sll t1, t0, 3", "sll t0, t0, 2", "addu t0, t0, t1", "addu t0, t0, gp",
+            "lw at, %d(t0)" % g(C237_OVR), "lw t1, %d(t0)" % g(C237_OVR + 4),
+            "beq at, zero, ORIG", "lw t2, %d(t0)" % g(C237_OVR + 8),
+            "sw t1, 0x10(sp)", "sw t2, 0x18(sp)", "sw zero, 0x7a0(s0)",
+            "j 0x80065a2c", "addiu s4, zero, 1",
+            "ORIG:", "bne s4, zero, SMOOTH", "nop", "j 0x80065a04", "nop",
+            "SMOOTH:", "j 0x80065a2c", "nop"]
+
+
+def c237_patches(exe_path):
+    if not C237_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if img[C237_CAVE - base: C237_CAVE - base + 34] != b"Access Denied. : file already open" or             img[0x80011D78 - base: 0x80011D78 - base + 28] != b"Access Denied. : system busy":
+        raise RuntimeError("C237: cave texts not found at %08X" % C237_CAVE)
+    if word(C237_SITE) != 0x1680000B or word(C237_SITE + 4) != 0x3C02000C:
+        raise RuntimeError("C237: pursuit handler words at %08X are not Driver 1's" % C237_SITE)
+    for a in range(C237_OVR, C237_ENA + 4, 4):
+        if word(a) != 0:
+            raise RuntimeError("C237: zero-block word %08X not free" % a)
+    cw = asm(C237_CAVE, c237_code())
+    assert C237_CAVE + 4 * len(cw) <= C237_CAVE_END, len(cw)
+    out = [(C237_CAVE + 4 * k, word(C237_CAVE + 4 * k), w, "C237 cave %d" % k) for k, w in enumerate(cw)]
+    out.append((C237_SITE, word(C237_SITE), asm(C237_SITE, ["j %#x" % C237_CAVE])[0], "C237: bnez s4 -> j cave"))
+    return out
+
+
+def c237_seeds():
+    return [C237_CAVE]
+
+
+# --- C239 FRONT: Driver 2's frontLClear / frontRClear in the pursuit zones (Infrastructure #91 10.11.; NOTES 'C239') ---------
+# Driver 2's CopControl1 (cop_ai.c): every 8 frames CellAtPositionEmpty(80) at 400 ahead -+ 150 to the side; a target that
+# would be steered to in the front zone goes to the side zone instead when that side's front corner is blocked (n < 1:
+# `n * -2 >= t || !frontLClear` -> zoneLeft; else `n * 2 >= t || !frontRClear` -> zoneRght), and in a side zone with BOTH
+# corners blocked the cop backs up (desiredSpeed -120 instead of 110). Driver 1's pursuit handler 0x80065424 has the same
+# zone code without the corner tests (0x80065B88..: front when 2|n| < t; side zone 0x80065DE8: desired 110 / -110). The
+# plugin (c237_pathfind.c, CHI_C239_FRONT) writes FCL[slot] (zero block 0x80093950.., one byte per cop slot 0..24: 0x80 =
+# valid, bit 0 left clear, bit 1 right clear; 0 = Driver 1) for every pursuing cop in a Driver 2 city. Sites: the two
+# front-zone branches 0x80065B90 / 0x80065BB4 (`bnez v0, 0x80065BEC`, delay `move a1, zero` kept) -> CR / CL, and the side
+# zone's first word 0x80065DE8 (`lw v0, 0x6F8(gp)`) -> `j CS` (delay nop kept; the word is re-run in the cave). CHK (a
+# subroutine: the handler saved ra at 0x6C(sp)) returns at != 0 = Driver 1's way (no valid flags, or the asked side clear).
+# FCL 0 everywhere (Driver 1 cities, CHI_C239_FRONT off, the plugin absent) = Driver 1's handler bit for bit. Caves: the
+# rest of the unreferenced library functions C283 (0x80078534..0x800785A4, 28 words) and BROW (0x80078440..0x80078468,
+# 10 words) use. PS1-native (exe + RAM bytes); the corner tests are host-side like the C237 map (M8). Default ON since the
+# #91 window (CHI_C239F_EXE=0: Driver 1's words).
+C239F_ON = os.environ.get("CHI_C239F_EXE", "1") == "1"   # default ON since the #91 window (inert while FCL = 0)
+C239F_FCL = 0x80093950
+C239F_A, C239F_A_END = 0x80078534, 0x800785A4
+C239F_B, C239F_B_END = 0x80078440, 0x80078468
+
+
+def c239f_code_a():
+    g = C239F_FCL - 0x80096770
+    return ["CHK:", "lw t0, 0x70(sp)", "nop", "lbu t0, 5(t0)", "nop", "addu t0, t0, gp", "lbu at, %d(t0)" % g, "nop",
+            "andi t0, at, 0x80", "xori t0, t0, 0x80", "and at, at, t1", "jr ra", "or at, at, t0",
+            "CR:", "jal CHK", "addiu t1, zero, 2", "bne at, zero, 0x80065bec", "nop", "j 0x80065b98", "nop",
+            "CL:", "jal CHK", "addiu t1, zero, 1", "bne at, zero, 0x80065bec", "nop", "j 0x80065bbc", "nop"]
+
+
+def c239f_code_b():
+    return ["jal %#x" % C239F_A, "addiu t1, zero, 3", "bne at, zero, ORIG", "lw v0, %d(gp)" % (0x80096E68 - 0x80096770),
+            "j 0x80065e1c", "addiu v1, zero, -120", "ORIG:", "j 0x80065df0", "nop"]
+
+
+def c239f_patches(exe_path):
+    if not C239F_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    exp = {0x80065B90: 0x14400016, 0x80065B94: 0x00002821, 0x80065BB4: 0x1440000D, 0x80065BB8: 0x00002821,
+           0x80065DE8: 0x8F8206F8, 0x80065DEC: 0x00000000}
+    for a, w in exp.items():
+        if word(a) != w:
+            raise RuntimeError("C239F: pursuit handler word %08X = %08X, not Driver 1's %08X" % (a, word(a), w))
+    for a in range(C239F_FCL, C239F_FCL + 28, 4):
+        if word(a) != 0:
+            raise RuntimeError("C239F: zero-block word %08X not free" % a)
+    ca, cb = asm(C239F_A, c239f_code_a()), asm(C239F_B, c239f_code_b())
+    assert C239F_A + 4 * len(ca) <= C239F_A_END and C239F_B + 4 * len(cb) <= C239F_B_END, (len(ca), len(cb))
+    out = [(C239F_A + 4 * k, word(C239F_A + 4 * k), w, "C239F cave A %d" % k) for k, w in enumerate(ca)]
+    out += [(C239F_B + 4 * k, word(C239F_B + 4 * k), w, "C239F cave B %d" % k) for k, w in enumerate(cb)]
+    cr, cl = C239F_A + 4 * 12, C239F_A + 4 * 18
+    out.append((0x80065B90, word(0x80065B90), asm(0x80065B90, ["bne v0, zero, %#x" % cr])[0], "C239F: front (n > 0) -> CR"))
+    out.append((0x80065BB4, word(0x80065BB4), asm(0x80065BB4, ["bne v0, zero, %#x" % cl])[0], "C239F: front (n <= 0) -> CL"))
+    out.append((0x80065DE8, word(0x80065DE8), asm(0x80065DE8, ["j %#x" % C239F_B])[0], "C239F: side zone -> CS"))
+    return out
+
+
+def c239f_seeds():
+    return [C239F_A, C239F_A + 4 * 12, C239F_A + 4 * 18, C239F_B]
+
+
+# --- C217 Extra draw: no object past the GTE's 16-bit range (Infrastructure #46 07.11.) -----------------------------------
+# User (probe 42): "with the far distance mod sprites pop into the picture ... in front of the camera". Driver 1 positions
+# every map object by loading its offset from the camera (32-bit) into the GTE's 16-bit IR1..3 (world_renderer
+# 0x80030824, draw_trees 0x8002C6DC, FUN_8002C564 for glows, FUN_8002680C): an offset past +-32767 on a world axis WRAPS by
+# 65536. Driver 1's 19 x 19 window (radius 9: |offset| <= 30000) never got there; Extra draw's 27 x 27 window (radius 13,
+# up to ~42000) does: NY drive, ~40 % of the objects world_renderer drew per frame were wrapped (runner c217_pop,
+# CHI_C217_LOG): most landed behind the camera (invisible), some near the camera plane = big pieces of buildings / trees
+# in front of the car for a frame. cull_objects (0x8002C5F0, the frustum test every map object, tree, light and car passes;
+# it already halves the offset for its own test) now also rejects an object whose x or z offset leaves -32768..32767 when
+# the zero-block mask XWRAP (0x800939C0) is set (plugin: Extra draw on). Driver 2 does the same: its PS1 map draw keeps
+# every object vector in 16 bits (DrawMapPSX far clip). Rewritten in place (38 words, no cave): the three plane checks
+# share one exit; the result is the same 0 / -1. Mask 0 (Driver 1, every city without Extra draw) = Driver 1's result.
+# PS1-native (exe code + a RAM word). CHI_C217_EXE=0: Driver 1's words.
+C217_ON = os.environ.get("CHI_C217_EXE", "1") != "0"
+C217_XWRAP, C217_XWRAP_GP = 0x800939C0, 0x800939C0 - 0x80096770
+
+
+def c217_code():
+    return [".word 0x8C880000", ".word 0x8C890004", ".word 0x8C8A0008",           # lw t0..t2 = object x, y, z
+            ".word 0x484BA800", ".word 0x484CB000", ".word 0x484DB800",           # cfc2 t3..t5 = camera (RFC GFC BFC)
+            ".word 0x010B5822", ".word 0x012C6022", ".word 0x014D6822",           # sub t3..t5 = offset (draw_trees uses them)
+            "sra a0, t3, 1", "sra a2, t4, 1", "sra a3, t5, 1",
+            ".word 0x48844800", ".word 0x48865000", ".word 0x48875800",           # mtc2 a0 / a2 / a3 -> IR1..3
+            "lui t8, 0xa", ".word 0x4A4BE012", "lw t8, 0x5e30(t8)",              # llir (frustum planes); plane limit
+            "lw t9, %d(gp)" % C217_XWRAP_GP,                                      # XWRAP: 0 = Driver 1
+            "addiu t6, a0, 0x4000", "addiu t7, a3, 0x4000", "or t6, t6, t7",
+            "srl t6, t6, 15", "and t6, t6, t9",                                   # != 0: |x| or |z| offset > 32767
+            "sra a1, a1, 1", "subu a1, t8, a1",                                   # limit - radius / 2
+            ".word 0x4804C800", ".word 0x4806D000",                               # mfc2 a0 / a2 = MAC1 / MAC2
+            "slt v0, a0, a1", "slt at, a2, a1", "or v0, v0, at",
+            ".word 0x4804D800", "or v0, v0, t6",                                  # mfc2 a0 = MAC3
+            "slt at, a0, a1", "or v0, v0, at",
+            "sltu v0, zero, v0", "jr ra", "subu v0, zero, v0"]                     # 0 = visible, -1 = culled
+
+
+def c217_words():
+    code = c217_code()
+    if C283_ON:     # C283 (#85): the XWRAP load first, so the cell loop's wrapper C283W can enter at +4 with t9 preset (same result)
+        k = code.index("lw t9, %d(gp)" % C217_XWRAP_GP)
+        code = [code[k]] + code[:k] + code[k + 1:]
+    words = asm(0x8002C5F0, code)
+    assert len(words) == 38, len(words)
+    return words
+
+
+def c217_patches(exe_path):
+    if not C217_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if word(0x8002C5F0) != 0x8C880000 or word(0x8002C684) != 0 or word(0x8002C680) != 0x03E00008:
+        raise RuntimeError("C217: cull_objects 0x8002C5F0 is not Driver 1's")
+    if word(C217_XWRAP) != 0:
+        raise RuntimeError("C217: XWRAP word not free")
+    return rewrite(exe_path, 0x8002C5F0, c217_words(), "C217: cull_objects + 16-bit range test")
+
+
+# --- C255 Driver 2 ground-tile depth bias (Infrastructure #66 08.11.; NOTES 'C255') ------------------------------------------
+# Driver 1's tile loop FUN_800270D4 puts every ground tile into the OT at (centre depth >> 3) + a fixed bias: road tiles (shape
+# 0x2000) idx0 +0x280 / idx1 +0x180, other tiles +0x180 / +0xC0 (idx2 +0x32), i.e. 3000-5000 depth units behind every object.
+# Driver 1's ground is one level, so that never shows; Driver 2's has decks / bridges over trenches and roads, and the objects
+# under them (trench walls, lower roadside models) then draw OVER the deck = 'seeing through the bridge' (user snapshot Chicago
+# 132212). Driver 2 (REDRIVER2 tile.c) sorts tiles at (Z >> 1) + 133 (grass / water 229) against objects at Z >> 1: the same
+# scale, a ~1000-unit bias. The block 0x80027340..0x800273B8 (31 words) now takes the four biases from a halfword table TB
+# (zero block 0x800939D0: road idx0, road idx1, other idx0, other idx1, each XOR Driver 1's value, so 0 = Driver 1) and clamps
+# the three indices independently (same result as Driver 1's chained clamp while idx0 >= idx1 >= idx2). The plugin writes TB in
+# the Driver 2 cities (CHI_C255_TILEOT). PS1-native (exe + RAM words; M8: the level-load code writes TB). CHI_C255_EXE=0: off (default on).
+C255_ON = os.environ.get("CHI_C255_EXE", "1") == "1"   # default ON since the #71 generate window (inert: TB 0 = Driver 1)
+C255_TB = 0x800939D0
+C255_TB_GP = C255_TB - 0x80096770
+
+
+def c255_code():
+    g = C255_TB_GP
+    return ["lhu t1, 0(a2)", "sra v0, a3, 3", "andi t1, t1, 0x2000", "beq t1, zero, NR", "lhu v1, %d(gp)" % g,
+            "lhu t1, %d(gp)" % (g + 2), "xori v1, v1, 0x280", "j TL", "xori t1, t1, 0x180",
+            "NR:", "lhu v1, %d(gp)" % (g + 4), "lhu t1, %d(gp)" % (g + 6), "xori v1, v1, 0x180", "xori t1, t1, 0xc0",
+            "TL:", "addu v1, v0, v1", "addu t1, v0, t1", "addiu v0, v0, 0x32",
+            "slti at, v1, 0x1000", "bne at, zero, C1", "sw v1, 0x10(sp)", "sw s4, 0x10(sp)",
+            "C1:", "slti at, t1, 0x1000", "bne at, zero, C2", "sw t1, 0x14(sp)", "sw s4, 0x14(sp)",
+            "C2:", "slti at, v0, 0x1000", "bne at, zero, C3", "sw v0, 0x18(sp)", "sw s4, 0x18(sp)", "C3:"]
+
+
+# C607 (Infrastructure #201, 22.11.; user probe 56 F19 'Havana low walls render wrong' + F15 grass through the tunnel ceiling):
+# Driver 2 sorts grass / water tile pieces at +229 instead of +133 (REDRIVER2 tile.c Tile1x1 / TileNxN 'grass should be under
+# pavements and other things'); C344 ported it for the near band only, so in the mid / far bands Driver 2's grass sat 127 slots
+# too far forward: low walls (BARRIER23IA / IB zBias 93 / 97 = +153 / +174 with C481) lost to the grass they stand on, and
+# grass over a tunnel beat the tunnel ceiling. CHI_C607_EXE=1 (default OFF): the same 31 words, the model's whole first word is
+# loaded (shape | flags2 << 16) and a tile with flags2 0x0400 (the converter's grass / water mark, CHI_C344_GRASS) adds
+# (flags2 & 0x0400) >> 3 = 128 slots (96 x 1.32 = 127) to its depth >> 3 for all three OT indices; Driver 1's tiles never carry
+# flags2 0x0400 (d1_*.lev: 0 tile models) -> Driver 1 exactly. PS1-native (guest code).
+C607_ON = os.environ.get("CHI_C607_EXE", "0") == "1"
+
+
+def c607_code():
+    g = C255_TB_GP
+    return ["lw at, 0(a2)", "sra v0, a3, 3", "andi t1, at, 0x2000", "beq t1, zero, NR", "lhu v1, %d(gp)" % g,
+            "lhu t1, %d(gp)" % (g + 2), "xori v1, v1, 0x280", "j TL", "xori t1, t1, 0x180",
+            "NR:", "lhu v1, %d(gp)" % (g + 4), "lhu t1, %d(gp)" % (g + 6), "xori v1, v1, 0x180", "xori t1, t1, 0xc0",
+            "TL:", "srl at, at, 19", "andi at, at, 0x80", "addu v0, v0, at",
+            "addu v1, v0, v1", "addu t1, v0, t1", "addiu v0, v0, 0x32",
+            "slti at, v1, 0x1000", "bne at, zero, C1", "sw v1, 0x10(sp)", "sw s4, 0x10(sp)",
+            "C1:", "slti at, t1, 0x1000", "bne at, zero, C2", "sw t1, 0x14(sp)", "sw s4, 0x14(sp)",
+            "C2:", "slti at, v0, 0x1000", "bne at, zero, C3", "sw v0, 0x18(sp)", "sw s4, 0x18(sp)", "C3:"]
+
+
+def c255_words():
+    words = asm(0x80027340, c607_code() if C607_ON else c255_code(), end=0x800273BC)
+    assert len(words) == 31, len(words)
+    return words
+
+
+def c255_patches(exe_path):
+    if not C255_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if word(0x80027340) != 0x94C20000 or word(0x80027354) != 0x24430280 or word(0x800273B8) != 0xAFB40018:
+        raise RuntimeError("C255: tile OT block 0x80027340 is not Driver 1's")
+    if any(word(C255_TB + k) for k in (0, 4)):
+        raise RuntimeError("C255: TB words not free")
+    return rewrite(exe_path, 0x80027340, c255_words(), "C255: tile OT bias table")
+
+
+# --- C255N near-band tiles by their size (Infrastructure #71 08.11.; NOTES 'C255–C257') --------------------------------------
+# Driver 1 picks a ground tile's routine from the depth of the tile's ORIGIN only (0x80027518: depth < 2000 -> the near routine
+# 0x800287A4 = 4 x 4 subdivided + near clip; else the mid routine 0x80027098 / 0x800269D4 = whole polygons). Driver 1's tiles all
+# have a radius of ~1100 (LA max 1166), so a near-band tile is any tile whose nearest polygon is < ~900 away. Driver 2's tiles are
+# up to 5512 wide (Chicago BIGPATH / BIGGRASS strips, Las Vegas / Rio 2756 single quads, radius 1948..2840): a tile whose origin
+# is 2000+ ahead still reaches under the camera, goes to the mid routine and its polygons crossing the near plane are dropped =
+# 'nothing drawn' wedges at the bottom screen corners (C255 sweep: Rio / Las Vegas / Havana; Driver 2 itself uses TileNxN(2)
+# for 2000..4000, REDRIVER2 tile.c DrawTILES). Fix: the band test admits depth < 0x2000 to cave NB; NB keeps Driver 1's rule
+# (depth < 2000 -> near) and, while the zero-block word NBM (0x800939D8) != 0, also sends a tile to the near routine when
+# depth < its bounding radius (model +8) + NBM (plugin: 900 in a Driver 2 city = Driver 1's own margin for a 1100 tile; 0 in
+# Driver 1 cities = Driver 1 exactly). Cave = libcd's CD_newmedia error texts 0x80012058..0x800120AB (printed only on a disc
+# format / path table read error), seeded. PS1-native (guest code + one RAM word). CHI_C255N_EXE=0: off (default on).
+C255N_ON = os.environ.get("CHI_C255N_EXE", "1") == "1"   # default ON since the #71 window (inert while NBM = 0)
+C255N_CAVE, C255N_END = 0x80012058, 0x800120AC
+C255N_NBM = 0x800939D8
+
+
+def c255n_code():
+    g = "%d(gp)" % (C255N_NBM - 0x80096770)
+    return ["slti at, a3, 0x7d0", "bne at, zero, NEAR", "lw v0, " + g,      # Driver 1's band (delay: NBM)
+            "nop", "beq v0, zero, MID", "lh at, 8(a2)",                     # NBM 0 = Driver 1; delay: tile radius
+            "nop", "addu v0, v0, at", "slt at, a3, v0", "beq at, zero, MID", "nop",
+            "NEAR:", "jal 0x800287a4", "move a1, a3",                       # the original call + its delay slot
+            "j 0x8002752c", "nop",
+            "MID:", "j 0x80027534", "nop"]
+
+
+def c255n_patches(exe_path):
+    if not C255N_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if (word(0x80027518), word(0x80027524), word(0x80027528)) != (0x28E207D0, 0x0C00A1E9, 0x00E02821):
+        raise RuntimeError("C255N: tile band test 0x80027518 is not Driver 1's: %08X %08X %08X"
+                           % (word(0x80027518), word(0x80027524), word(0x80027528)))
+    if img[0x80012058 - base: 0x80012058 - base + 12] != b"CD_newmedia:" or img[0x80012088 - base: 0x80012088 - base + 12] != b"CD_newmedia:":
+        raise RuntimeError("C255N: cave 0x80012058 is not the CD_newmedia texts")
+    words = asm(C255N_CAVE, c255n_code())
+    assert C255N_CAVE + 4 * len(words) <= C255N_END, len(words)
+    out = [(C255N_CAVE + 4 * k, word(C255N_CAVE + 4 * k), w, "C255N cave %d" % k) for k, w in enumerate(words)]
+    out.append((0x80027518, 0x28E207D0, asm(0x80027518, ["slti v0, a3, 0x2000"])[0], "C255N: band test admits the cave"))
+    out.append((0x80027524, 0x0C00A1E9, asm(0x80027524, ["j 0x%x" % C255N_CAVE])[0], "C255N: near call -> cave NB"))
+    out.append((0x80027528, 0x00E02821, 0, "C255N: (delay slot: a1 stays for the mid path)"))
+    return out
+
+
+def c255n_seeds():
+    return [C255N_CAVE]
+
+
+# --- C181 stage 4: own Survival score tables for the new maps (Infrastructure #9 02.11.; NOTES 'C181 stage 4') -------------
+# H = 0x80093A00 (zero block, above the project words; zero in every RAM dump): 'C181' + 5 tables x 0x3C (0 Newtown, 1 Chicago,
+# 2 Havana, 3 Las Vegas, 4 Rio) + byte sum. The intr setup's clear (0x80077898 memclr(0x80093310, 0x41A words), at boot and after
+# every FMV via 0x8006D56C) stops at 0x80093A00 (0x1BC words): H survives a session (the interrupt stack above keeps working,
+# it never needed zeroing). Caves: A = the C183 printf block tail 0x8007B8F8.. (SWIN), B = a dead libgpu function
+# 0x80074DA8..0x80074FA0 (no reference in any mirror / overlay: scratch c181c/refscan.py) for SWOUT, CAVS, CAVL, VGET, VCNT.
+# Sites in FRONTEND / MCARD are written by the plugin (host-only; M8: FRONTEND / MCARD disc patches). CHI_C181S4_EXE=0: none.
+C181S4_ON = os.environ.get("CHI_C181S4_EXE", "1") != "0"   # default on since probe candidate d2 cities 21 (Strategy 02.11.)
+C181S4_A, C181S4_A_END = 0x8007B8F8, 0x8007B9F8
+C181S4_B, C181S4_B_END = 0x80074DA8, 0x80074FA0
+
+H = 0x80093A00          # magic 'C181' (0x31383143), 5 tables x 0x3C (0 Newtown, 1 Chicago, 2 Havana, 3 Las Vegas, 4 Rio), sum
+H_TAB, H_SUM, H_END = H + 4, H + 0x130, H + 0x134
+SWPF, SWPA, VWF = 0x800937FC, 0x80093800, 0x80093804   # VWF: plugin set the viewer's 9-name table (rows 4..8 allowed)    # plugin: 1 + table of the selected new-map Survival (0 none); active swap
+LA_ROW = 0x80086964                    # Driver 1's Survival table row 2 (LA) = 0x800868EC + 2 x 0x3C
+MAGIC_HI, MAGIC_LO = 0x3138, 0x3143
+
+def xchg(tag):   # exchange LA's row with H table (t1 = 1 + index); keeps a0 / a1 / v0; uses t2..t9
+    return ["addiu t2, t1, -1", "sll t3, t2, 6", "sll t2, t2, 2", "subu t3, t3, t2",          # t3 = index x 0x3C
+            "lui t4, 0x8009", "addiu t4, t4, %#x" % (H_TAB & 0xFFFF), "addu t4, t4, t3",  # H table
+            "lui t5, 0x8008", "addiu t5, t5, %#x" % (LA_ROW & 0xFFFF), "addiu t6, t5, 0x3c",
+            "X%s:" % tag, "lw t7, 0(t5)", "lw t8, 0(t4)", "addiu t5, t5, 4", "sw t8, -4(t5)", "sw t7, 0(t4)",
+            "bne t5, t6, X%s" % tag, "addiu t4, t4, 4"]
+
+def hinit(tag):  # H magic missing -> empty tables + magic (keeps a0..a3 / v0)
+    return ["lui t4, 0x8009", "lw t2, %#x(t4)" % (H & 0xFFFF), "lui t3, %#x" % MAGIC_HI, "ori t3, t3, %#x" % MAGIC_LO,
+            "beq t2, t3, I%s" % tag, "addiu t5, t4, %#x" % (H_TAB & 0xFFFF), "sw t3, %#x(t4)" % (H & 0xFFFF),
+            "addiu t6, t4, %#x" % (H_SUM & 0xFFFF),
+            "Z%s:" % tag, "addiu t5, t5, 4", "bne t5, t6, Z%s" % tag, "sw zero, -4(t5)",
+            "I%s:" % tag]
+
+def swin():      # FRONTEND 0x801C4BFC 'jal 0x8006E418' (getter: a0 type, a1 row) -> jal SWIN
+    return (["SWIN:", "lui t0, 0x8009", "lw t1, %#x(t0)" % (SWPF & 0xFFFF), "addiu t2, zero, 0x13", "beq t1, zero, SWGO",
+             "nop", "bne a0, t2, SWGO", "addiu t2, zero, 2", "bne a1, t2, SWGO", "nop",
+             "sw t1, %#x(t0)" % (SWPA & 0xFFFF)] + hinit("S") + xchg("S") + ["SWGO:", "j 0x8006e418", "nop"])
+
+def swout():     # FRONTEND 0x801C4CE4 'lw ra, 0x28(sp)' -> 'j SWOUT' (its delay slot 0x801C4CE8 'lw s3' runs first)
+    return (["SWOUT:", "lui t0, 0x8009", "lw t1, %#x(t0)" % (SWPA & 0xFFFF), "nop", "beq t1, zero, SWBK", "nop",
+             "sw zero, %#x(t0)" % (SWPA & 0xFFFF)] + xchg("O") + ["SWBK:", "lw ra, 0x28(sp)", "j 0x801c4cec", "nop"])
+
+def caves():     # MCARD 0x800E8624 'j 0x800E8814' -> 'j CAVS' (a3 = dst + 0x5E0, the checksum word already stored)
+    s = (["CAVS:"] + hinit("C") +
+         ["addiu t5, t4, %#x" % (H_TAB & 0xFFFF), "addiu t6, t4, %#x" % (H_SUM & 0xFFFF), "move t2, zero",
+          "CS1:", "lbu t7, 0(t5)", "addiu t5, t5, 1", "bne t5, t6, CS1", "addu t2, t2, t7",
+          "sw t2, %#x(t4)" % (H_SUM & 0xFFFF), "addiu t5, t4, %#x" % (H & 0xFFFF), "addiu t6, t4, %#x" % (H_END & 0xFFFF),
+          "CS2:", "lw t7, 0(t5)", "addiu t5, t5, 4", "sw t7, 4(a3)", "bne t5, t6, CS2", "addiu a3, a3, 4",
+          "j 0x800e8814", "nop"])
+    return s
+
+def cavel():     # MCARD 0x800E9B54 'j 0x800E9C30' (Hi-Scores load; a2 = card data + 0x5E0) -> 'j CAVL'
+    return (["CAVL:", "lui t4, 0x8009", "addiu t3, a2, 4", "lw t1, 0(t3)", "lui t2, %#x" % MAGIC_HI, "ori t2, t2, %#x" % MAGIC_LO,
+             "bne t1, t2, CLR", "addiu t5, t3, 4", "addiu t6, t3, 0x130", "move t2, zero",
+             "CL1:", "lbu t7, 0(t5)", "addiu t5, t5, 1", "bne t5, t6, CL1", "addu t2, t2, t7",
+             "lw t7, 0(t6)", "nop", "bne t7, t2, CLR", "addiu t6, t3, 0x134",
+             "addiu t5, t4, %#x" % (H & 0xFFFF),
+             "CL2:", "lw t7, 0(t3)", "addiu t3, t3, 4", "sw t7, 0(t5)", "bne t3, t6, CL2", "addiu t5, t5, 4",
+             "j 0x800e9c30", "nop",
+             "CLR:", "lui t3, %#x" % MAGIC_HI, "ori t3, t3, %#x" % MAGIC_LO, "sw t3, %#x(t4)" % (H & 0xFFFF),
+             "addiu t5, t4, %#x" % (H_TAB & 0xFFFF), "addiu t6, t4, %#x" % (H_SUM & 0xFFFF),
+             "CL3:", "addiu t5, t5, 4", "bne t5, t6, CL3", "sw zero, -4(t5)",
+             "j 0x800e9c30", "nop"])
+
+
+
+def vget():      # FRONTEND High Scores viewer 0x801C7A70 'jal 0x8006E418' -> jal VGET: Survival rows 4..8 = the new tables
+    return ["VGET:", "addiu t0, zero, 0x13", "bne a0, t0, VGO", "slti t0, a1, 4", "bne t0, zero, VGO",
+            "addiu t1, a1, -4", "sll t2, t1, 6", "sll t1, t1, 2", "subu t2, t2, t1",
+            "lui v0, 0x8009", "addiu v0, v0, %#x" % (H_TAB & 0xFFFF), "jr ra", "addu v0, v0, t2",
+            "VGO:", "j 0x8006e418", "nop"]
+
+def vcnt():      # viewer redraw 0x801C798C 'addiu v0, zero, 4' -> 'jal VCNT' (its delay slot 'sw v0, 0x2f28(v1)' runs first)
+    return ["VCNT:", "lui t1, 0x8009", "lw t1, %#x(t1)" % (VWF & 0xFFFF), "addiu v0, zero, 4", "beq t1, zero, VC1",
+            "addiu t0, zero, 2", "bne s5, t0, VC1", "nop", "addiu v0, zero, 9",
+            "VC1:", "jr ra", "sw v0, 0x2f28(v1)"]
+
+
+def c181s4_patches(exe_path):
+    if not C181S4_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if word(C181S4_B) != 0x27BDFFD8 or word(0x80074F98) != 0x03E00008 or word(0x80074F9C) != 0x27BD0028:
+        raise RuntimeError("C181 stage 4: unexpected words in cave B %08X" % C181S4_B)
+    c183_check(word)
+    if word(0x8007789C) != 0x2405041A:
+        raise RuntimeError("C181 stage 4: clear length site 8007789C: %08X" % word(0x8007789C))
+    a = asm(C181S4_A, swin()); b = asm(C181S4_B, swout() + caves() + cavel() + vget() + vcnt())
+    assert C181S4_A + 4 * len(a) <= C181S4_A_END and C181S4_B + 4 * len(b) <= C181S4_B_END, (len(a), len(b))
+    out = [(C181S4_A + 4 * k, word(C181S4_A + 4 * k), w, "C181s4 cave A %d" % k) for k, w in enumerate(a)]
+    out += [(C181S4_B + 4 * k, word(C181S4_B + 4 * k), w, "C181s4 cave B %d" % k) for k, w in enumerate(b)]
+    out.append((0x8007789C, 0x2405041A, asm(0x8007789C, ["addiu a1, zero, 0x1bc"])[0], "C181s4: intr clear stops at H 0x80093A00"))
+    return out
+
+
+def c181s4_labels():
+    lab = {}
+    for base, src in ((C181S4_A, swin()), (C181S4_B, swout() + caves() + cavel() + vget() + vcnt())):
+        pc = base
+        for ln in src:
+            if ln.endswith(":"): lab[ln[:-1]] = pc
+            else: pc += 4
+    return lab
 
 
 def apply(exe_in, exe_out):
@@ -3486,6 +4741,12 @@ def apply(exe_in, exe_out):
         assert struct.unpack_from("<I", data, off)[0] == old
         struct.pack_into("<I", data, off, new)
     open(exe_out, "wb").write(bytes(data))
+    # C209 (Infrastructure #39): the shared recompiler input -> refresh the end-user text-reference table (c209_textref.inc,
+    # compiled into driver_chicago.c at the next rebuild); a private output (scratch exe) leaves the table alone
+    if os.path.abspath(exe_out) == os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..",
+                                                                  "disc", "SLUS_008.42")):
+        import c209_textref
+        print("# C209 text reference: %d words (md5 %s)" % c209_textref.write(exe_in, exe_out))
 
 
 def toml(exe_path, feature):
@@ -3525,6 +4786,1418 @@ def load_delay_hazards(exe_path):
     return out
 
 
+# --- C249 smashed objects fly again (Infrastructure #65 08.11.; NOTES 'C249') ----------------------------------------------
+# Driver 1's damaged-object ring 0x800B7F3C (8 x 0x18: cell object pointer, spin, velocity, saved x; damage_object
+# FUN_80043270 = Driver 2's damage_object) is stepped by FUN_80042BD0 (= MoveSmashable_object) and drawn by FUN_8004287C
+# (= DrawSmashable_sprites) only for pointers <= 0x01FFFFFF (Driver 1's cell objects in kuseg RAM). Since S4 the cell
+# objects live in mod memory (0x9F00xxxx): a hit cone / box / barrier was removed with sparks + debris but never flew,
+# spun and fell like Driver 1 / Driver 2 (user C249, probe 44). The limit becomes 0x9FFFFFFF (lui 0x1FF -> 0x9FFF; the
+# ori 0xFFFF stays): kuseg and mod-memory pointers pass. Every city (Driver 1's own smash animation is back too).
+# PS1 (M8): a PS1 build keeps the cell objects in RAM (no mod memory), where the original limit already holds.
+C249_ON = os.environ.get("CHI_C249_EXE", "1") != "0"
+
+
+def c249_patches(exe_path):
+    if not C249_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    out = []
+    for a, orig, new in ((0x80042BDC, 0x3C0801FF, 0x3C089FFF), (0x800428DC, 0x3C0201FF, 0x3C029FFF)):
+        if word(a) not in (orig, new) or word(a + 4) not in (0x3508FFFF, 0x3442FFFF):
+            raise RuntimeError("C249: smashed-object pointer limit at %08X is not Driver 1's" % a)
+        out += rewrite(exe_path, a, [new], "C249: smashed-object pointer limit")
+    return out
+
+
+# --- C267 Driver 2's gravity in the Driver 2 cities (Infrastructure #65 08.11.; user Q108; NOTES 'C267') ---------------------
+# StepOneCar 0x8001D7C4..E0 (every car: player, traffic, cops, the parked left car): acc y = LOW GRAVITY (0x8009D8E8) ?
+# -0x1555 : -0x2AAA (Driver 1's -10922). Driver 2 (REDRIVER2 wheelforces.c GRAVITY_FORCE) = -7456 in a world 1.32x smaller:
+# -9842 in ours. Patch (in place, 2 words): the load-delay nop 0x8001D7CC loads the zero-block word GD 0x800939E0
+# (gp - 0x2D90) into at, the normal branch 0x8001D7D8 becomes v0 = at - 0x2AAA. GD = 0 (boot, every Driver 1 city, CHI_C267
+# off) = Driver 1 exactly; the plugin writes 1080 (-> -9842) while a Driver 2 city runs. LOW GRAVITY keeps -0x1555. $at is
+# not read after 0x8001D7DC in StepOneCar (checked to 0x8001DA00). PS1-native (M8: the level-load code writes GD).
+C267_ON = os.environ.get("CHI_C267_EXE", "1") != "0"   # inert while GD = 0
+C267_GD = 0x800939E0
+
+
+def c267_patches(exe_path):
+    if not C267_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if word(0x8001D7CC) not in (0, 0x8F81D270) or word(0x8001D7D8) not in (0x2402D556, 0x2422D556) \
+            or word(0x8001D7E0) != 0xAE220034:
+        raise RuntimeError("C267: StepOneCar gravity block 0x8001D7CC is not Driver 1's")
+    return (rewrite(exe_path, 0x8001D7CC, asm(0x8001D7CC, ["lw at, -0x2d90(gp)"]), "C267: gravity delta GD")
+            + rewrite(exe_path, 0x8001D7D8, asm(0x8001D7D8, ["addiu v0, at, -0x2aaa"]), "C267: gravity -0x2AAA + GD"))
+
+
+# --- C255 / C241 near ground tiles: Driver 2's 4-corner (bilinear) 4 x 4 grid (Infrastructure #72 08.11.; NOTES 'C255-C257') ---
+# Driver 1's near tile routine 0x800287A4 (tiles < 2000 in front of the camera) builds the 4 x 4 sub-quads of tile polygon types
+# 0 / 1 with FUN_80027A4C, a PARALLELOGRAM grid: A + i (B - A) / 4 + j (D - A) / 4 from corners v0 / v1 / v3, uv likewise; the
+# fourth corner v2 is never read. Driver 1's own tiles are parallelograms; Driver 2's ground quads often are not (kerb corners,
+# crossings, pavement wedges: Rio models 214 / 215 v0 + v2 - v1 - v3 = 280 units, ~5 % of the placed 4 x 4 polygons in each
+# Driver 2 city), so the grid misses a TRIANGLE at the v2 corner while the tile is near = the 'edge wedges' of the C255 sweep
+# (#72: ray cast of the magenta pixels of Rio (119338, -97508) headings 1 / 3 onto the level's tiles: every hole pixel lies in
+# such a polygon outside its parallelogram). Driver 2 (TileNxN / SubdivNxM) interpolates all four corners. Driver 1 has a
+# 4-corner variant too (FUN_80029448, only for shape flags 0x42), but it never stores the vertex depths (stale SZ = nothing
+# drawn, C234 cause 1). Fix (D2 way, D1's own 29448 arithmetic): the entry of 80027A4C jumps to cave BSET, which stores the
+# per-row change of the along-row step, ((v2 - v3) >> 2 - (v1 - v0) >> 2) >> 2 for x / y / z and u0 + u2 - u1 - u3,
+# v0 + v2 - v1 - v3 (1/16 texel units) for uv, in the free frame slots 0x18 / 0x1A / 0x1C / 0x1E / 0x2C; the row advance
+# 0x80027C28 jumps to cave BROW, which adds them to the step slots 0 / 2 / 4 / 0x10 / 0x12 before Driver 1's own row update.
+# The zero-block word BIL (0x800939E4) = 0 (boot, every Driver 1 city) -> BSET stores zeros = Driver 1's grid exactly; the plugin
+# (CHI_C255_BIL) sets 1 in a Driver 2 city. Caves = two unreferenced library functions (refscan: no reference from the exe or the
+# overlays, never compiled before): BSET 0x8007B08C..0x8007B160, BROW 0x800783B0..0x80078468, seeded. PS1-native (guest code +
+# one RAM word; M8: the level-load code writes BIL). CHI_C255BIL_EXE=0: off.
+C255BIL_ON = os.environ.get("CHI_C255BIL_EXE", "1") == "1"   # default ON since the #72 window (inert while BIL = 0)
+C255BIL_GATE = 0x800939E4
+C255BIL_SET, C255BIL_SET_END = 0x8007B08C, 0x8007B160
+C255BIL_ROW, C255BIL_ROW_END = 0x800783B0, 0x80078468
+C255BIL_UV, C255BIL_UV_END = 0x800785A4, 0x8007865C                   # BSET's uv half + BOFF (a third such function)
+
+
+def c255bil_set_code():
+    g = "%d(gp)" % (C255BIL_GATE - 0x80096770)
+    xyz = []
+    for c in (0, 2, 4):                                  # x / y / z: ((C - D) >> 2 - (B - A) >> 2) >> 2 (FUN_80029448's rounding)
+        xyz += ["lh t5, %d(t3)" % c, "lh t6, %d(t4)" % c, "lh t7, %d(t2)" % c, "lh t8, %d(t1)" % c,
+                "subu t5, t5, t6", "sra t5, t5, 2", "subu t7, t7, t8", "sra t7, t7, 2",
+                "subu t5, t5, t7", "sra t5, t5, 2", "sh t5, %d(sp)" % (0x18 + c)]
+    return (["lw t0, " + g, "andi t1, a0, 0xff", "beq t0, zero, BOFF",
+             "sll t1, t1, 3",                             # delay: A offset
+             "addu t1, t1, a3",                           # A = v0
+             "srl t2, a0, 5", "andi t2, t2, 0x7f8", "addu t2, t2, a3",      # B = v1
+             "srl t3, a0, 13", "andi t3, t3, 0x7f8", "addu t3, t3, a3",     # C = v2
+             "srl t4, a0, 24", "sll t4, t4, 3", "addu t4, t4, a3"]          # D = v3
+            + xyz
+            + ["j BUV", "nop",
+               "BUV:", "andi t5, a1, 0xff", "srl t6, a1, 16", "andi t6, t6, 0xff",  # u0, u1
+               "andi t7, a2, 0xff", "srl t8, a2, 16", "andi t8, t8, 0xff",  # u2, u3
+               "addu t5, t5, t7", "subu t5, t5, t6", "subu t5, t5, t8", "sh t5, 0x1e(sp)",
+               "srl t5, a1, 8", "andi t5, t5, 0xff", "srl t6, a1, 24",      # v0, v1
+               "srl t7, a2, 8", "andi t7, t7, 0xff", "srl t8, a2, 24",      # v2, v3
+               "addu t5, t5, t7", "subu t5, t5, t6", "subu t5, t5, t8",
+               "sh t5, 0x2c(sp)", "j 0x80027a54", "andi v0, a1, 0xff",   # delay: Driver 1's 0x80027A50
+               "BOFF:", "sh zero, 0x18(sp)", "sh zero, 0x1a(sp)", "sh zero, 0x1c(sp)", "sh zero, 0x1e(sp)",
+               "sh zero, 0x2c(sp)",
+               "j 0x80027a54", "andi v0, a1, 0xff"])      # Driver 1's 0x80027A50 (moved: its slot holds the frame push)
+
+
+def c255bil_row_code():
+    add = []
+    for st, inc in ((0, 0x18), (2, 0x1A), (4, 0x1C), (0x10, 0x1E), (0x12, 0x2C)):
+        add += ["lhu v0, %d(sp)" % st, "lhu at, %d(sp)" % inc, "nop", "addu v0, v0, at", "sh v0, %d(sp)" % st]
+    return (add                                          # entered after 0x80027C2C 'lhu v1, 0xc(sp)' (the j's delay slot)
+            + ["lhu v0, 8(sp)", "nop", "addu t9, t9, v0", "addu t7, t7, v1",          # Driver 1's 0x80027C28..0x80027C48
+               "lhu v0, 0xa(sp)", "lhu v1, 0x16(sp)", "addu t8, t8, v0", "lhu v0, 0x14(sp)", "addu s1, s1, v1",
+               "j 0x80027c4c", "nop"])                   # 0x80027C4C beqz t5 / delay addu s2, s2, v0
+
+
+def c255bil_patches(exe_path):
+    if not C255BIL_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if (word(0x80027A4C), word(0x80027A50), word(0x80027C28), word(0x80027C2C), word(0x80027C4C)) != \
+            (0x27BDFFC0, 0x30A200FF, 0x97A20008, 0x97A3000C, 0x11A00022):
+        raise RuntimeError("C255BIL: FUN_80027A4C is not Driver 1's: %08X %08X %08X %08X %08X" % (
+            word(0x80027A4C), word(0x80027A50), word(0x80027C28), word(0x80027C2C), word(0x80027C4C)))
+    if word(C255BIL_SET) != 0x3C020009 or word(C255BIL_ROW) != 0x27BDFFE8:
+        raise RuntimeError("C255BIL: caves 0x8007B08C / 0x800783B0 are not the unreferenced library functions")
+    if word(C255BIL_UV) != 0x27BDFFE8:
+        raise RuntimeError("C255BIL: cave 0x800785A4 is not the unreferenced library function")
+    out = []
+    code = c255bil_set_code()
+    k = code.index("BUV:")
+    parts = [(C255BIL_SET, C255BIL_SET_END, code[:k], "BSET"), (C255BIL_UV, C255BIL_UV_END, code[k:], "BUV"),
+             (C255BIL_ROW, C255BIL_ROW_END, c255bil_row_code(), "BROW")]
+    for cave, end, lines, tag in parts:
+        # labels of the other part: BUV / BOFF live in the second cave (absolute addresses for the branches)
+        ext = []
+        if tag == "BSET":
+            boff = C255BIL_UV + 4 * [x for x in code[k:] if not x.endswith(":") or x in ("BOFF:",)].index("BOFF:")
+            lines = [x.replace("BOFF", "0x%x" % boff).replace("j BUV", "j 0x%x" % C255BIL_UV) for x in lines]
+        words = asm(cave, lines)
+        assert cave + 4 * len(words) <= end, (tag, len(words))
+        out += [(cave + 4 * k2, word(cave + 4 * k2), w, "C255BIL %s %d" % (tag, k2)) for k2, w in enumerate(words)]
+    out.append((0x80027A4C, 0x27BDFFC0, asm(0x80027A4C, ["j 0x%x" % C255BIL_SET])[0], "C255BIL: 4x4 grid entry -> BSET"))
+    out.append((0x80027A50, 0x30A200FF, asm(0x80027A50, ["addiu sp, sp, -0x40"])[0], "C255BIL: (delay: Driver 1's frame push)"))
+    out.append((0x80027C28, 0x97A20008, asm(0x80027C28, ["j 0x%x" % C255BIL_ROW])[0], "C255BIL: row advance -> BROW"))
+    return out
+
+
+def c255bil_seeds():
+    return [C255BIL_SET, C255BIL_UV, C255BIL_ROW]
+
+
+# --- C283 far buildings with Extra draw (Infrastructure #85 09.11.; user probe 45 "buildings disappear at certain angles";
+# NOTES 'C283') -----------------------------------------------------------------------------------------------------------------
+# Extra draw walks a 27 x 27 window (radius 13 cells, ~40000 units), but C217 culls every object whose x or z offset from the
+# camera leaves -32768..32767 (Driver 1 loads that offset into the GTE's 16-bit IR1..3). So buildings 33-40k away vanish when
+# they lie along a world axis and stay when they lie diagonally: offline (scratch i85/xwrap.py, m45 _xd levels, random road
+# poses x 32 headings) 24 % of the tall (> 2500) buildings in view and in the window are culled that way (Las Vegas 21 %).
+# Driver 2 (DrawMapPSX) keeps its map vectors in 16 bits too, but in Driver 2 units (x 1.32 = ~43000 of ours) with a 60000
+# far clip, so its whole PVS range draws. Fix (PS1-native, guest code + 1 zero-block word FARW 0x800939E8, plugin: 1 in a
+# Driver 2 city): (1) cull_objects' XWRAP load moved to its first word (same result); the cell loop's call 0x8002CDFC goes to
+# wrapper C283W, which for a plain building (shape / flags2 without sprite 0x4000, tile 0x400 / 0x80, light 4, special 8,
+# 0x00800000 / 0x20000000 / 0xC0000000 lists) enters cull_objects at +4 with t9 = 0 (no axis cut; the cull itself halves the
+# offset, valid to +-65535); everything else (trees, glows, lists whose drawers stay 16-bit) keeps C217's cut. (2) the world
+# renderer 0x800307FC: a building whose x or z offset leaves 16 bits takes WFAR: offset halved into IR, MVMVA, camera-space
+# position = MAC1..3 x 2 (32-bit TR; Driver 1 read the saturated IR) and the halved offset for the model-space camera vector
+# (group back-face planes: approximate, only faces turned > ~70 degrees can flip at that range). FARW = 0 (every Driver 1
+# city, every build without the plugin word): both hooks run Driver 1's / C217's path bit for bit. Caves: the unreferenced
+# library function 0x80078468..0x800785A4 (between #72's BROW and BUV; refscan i85/refscan.py: no reference from the exe or
+# the FRONTEND / MCARD / IVIEW / CRED / DTC overlays). CHI_C283_EXE=0: off (default ON since the #85 window).
+C283_ON = os.environ.get("CHI_C283_EXE", "1") == "1"   # default ON since the #85 window (inert while FARW = 0)
+C283_FARW = 0x800939E8
+C283_FARW_GP = C283_FARW - 0x80096770
+C283_CAVE, C283_CAVE_END = 0x80078468, 0x800785A4
+C283_CALL = 0x8002CDFC                 # cell loop: jal cull_objects (delay: move a0, s0; s1 = model, a1 = radius)
+C283_WR = 0x80030824                   # world renderer: mtc2 t0, IR1 (after the three offset subs)
+C283_MASK = 0xE080448C                 # not a plain building: 0xC0000000 | 0x20000000 | 0x00800000 | 0x4000 | 0x400 | 0x80 | 8 | 4
+# C546 (Infrastructure #186, 20.11.; user probe 55: the Las Vegas pyramid deforms with view / distance, worst far away): Driver 1
+# loads the 32-bit object -> camera offset into IR and reads the rotated result back from the SATURATED IR1..3 (lcir / MVMVA
+# lm=0): an object whose camera-space x / y / z leaves +-32767 is drawn with a clamped translation (wrong place / size; the
+# pyramid's 4 face models at 33-47k lateral / depth bent its silhouette), and the model-space camera vector for the group
+# back-face planes saturates the same way. Driver 2 (REDRIVER2 ASM/rndrasm.c Apply_InvCameraMatrixSetTrans, PSX branch:
+# gte_ldsv + gte_lcir + gte_stlvl = the 32-bit MAC) keeps the unsaturated value. CHI_C546_EXE=1 (default OFF): WFAR's test
+# becomes |x| + |z| >= C546_LIM 0x7000 (a rotated component can leave 16 bits only when |x| + |y| + |z| >= 0x8000; 4096 is left
+# for |y|) instead of 'x or z leaves 16 bits', so every such object takes C283's FAR path (offset halved, MVMVA, TR = MAC x 2: exact to one unit; the halved
+# model-space vector for the group planes). Objects nearer than that keep Driver 1's path bit for bit; FARW = 0 (Driver 1 cities)
+# unchanged. PS1-native (guest code in the C283 cave).
+C546_ON = os.environ.get("CHI_C546_EXE", "0") == "1"
+C546_LIM = int(os.environ.get("CHI_C546_LIM", "28672"))  # |x| + |z| limit (0x7000: leaves 4096 for |y|; the cave has 1 word left)
+
+
+def c283_code():
+    g = "%d(gp)" % C283_FARW_GP
+    w = ["C283W:", "lw t8, " + g, "lw t7, 0(s1)",                  # FARW; model shape | flags2 << 16
+         "beq t8, zero, PLAIN", "lui t8, 0x%x" % (C283_MASK >> 16),
+         "ori t8, t8, 0x%x" % (C283_MASK & 0xFFFF), "and t7, t7, t8",
+         "beq t7, zero, BLD", "nop",
+         "PLAIN:", "j 0x8002c5f0", "nop",                             # C217 cull (XWRAP from memory), returns to the cell loop
+         "BLD:", "j 0x8002c5f4", "addu t9, zero, zero"]               # cull_objects after its XWRAP load: no axis cut
+    f = ["WFAR:", "nop",                                             # load delay: at = FARW (loaded in the hook's delay slot)
+         "beq at, zero, NEAR", "srl t9, t3, 3"]                      # Driver 1's 0x80030830
+    if C546_ON:                                                      # C546: |x| + |y| + |z| >= 0x8000 -> FAR
+        f += ["sra t7, t0, 31", "xor t8, t0, t7", "subu t8, t8, t7",
+              "sra t7, t2, 31", "xor at, t2, t7", "subu at, at, t7", "addu t8, t8, at",
+              "sltiu t7, t8, %d" % C546_LIM, "beq t7, zero, FAR", "nop"]
+    else:
+        f += ["addiu t7, t0, 0x4000", "addiu t7, t7, 0x4000", "addiu t8, t2, 0x4000", "addiu t8, t8, 0x4000",
+              "or t7, t7, t8", "srl t7, t7, 16", "bne t7, zero, FAR", "nop"]
+    f += [
+         "NEAR:", ".word 0x48884800", ".word 0x48895000",           # mtc2 t0 / t1 -> IR1 / IR2 (Driver 1's 0x80030824 / 28)
+         ".word 0x488A5800",                                          # mtc2 t2 -> IR3 (0x8003082C)
+         "j 0x80030830", "nop",                                       # back at Driver 1's srl / andi t9 (2 words before the MVMVA)
+         "FAR:", "sra t0, t0, 1", "sra t1, t1, 1", "sra t2, t2, 1",
+         ".word 0x48884800", ".word 0x48895000", ".word 0x488A5800",
+         "andi t9, t9, 0x7e0", "lui a0, 0xa", ".word 0x4A4DE012",    # Driver 1's MVMVA (camera matrix x offset)
+         "addiu a0, a0, 0x668c", "addu a0, a0, t9",
+         "lw t4, 0(a0)", "lw t5, 4(a0)", "lw t6, 8(a0)", "lw t7, 0xc(a0)", "lw t8, 0x10(a0)",
+         ".word 0x4801C800", ".word 0x4803D000", ".word 0x4802D800",  # mfc2 at / v1 / v0 = MAC1..3 (32-bit, unsaturated)
+         "sll at, at, 1", "sll v1, v1, 1",
+         "j 0x80030868", "sll v0, v0, 1"]                             # Driver 1's ctc2 TR / rotation from 0x80030868 on
+    return w + f
+
+
+# --- C545E event models with more than 127 vertices (Infrastructure #186 20.11.; user probe 55: 'M7 Caine's compound trucks
+# stretch across the screen', snapshots 59 / 60) ---------------------------------------------------------------------------------
+# Driver 1's event model drawer FUN_8002E6B8 (DrawEvents 0x80031AE0 -> trains, M7's LORRY trucks via C240's records) keeps the
+# vertices' screen points at 0x1F800044 + 4 i and their depths (SZ >> 3, then rebased in place by the loop 0x8002EAA0) at
+# 0x1F800240 + 2 i: for more than 127 vertices the depth array runs over the screen points of vertices 127.. (Chicago's LORRY
+# has 144: the rebase loop wrote depths into them -> corners far off screen = the stretched truck boxes). Driver 2 draws per
+# polygon (REDRIVER2 draw.c / models: no shared point cache), so its event models may have more. CHI_C545E_EXE=1 (default OFF):
+# the depth array starts at max(0x240, 0x44 + 4 N) (N = model +0xC vertices; <= 158 fit the 1 KB scratchpad): N <= 127 = Driver
+# 1's 0x240 exactly, so every Driver 1 event model is drawn bit for bit (no city gate). Sites: 0x8002E6D4 'lui s5' -> j CAV (its
+# delay slot 'ori s5' is harmless, CAV sets s5); 0x8002E768 / 6C 'lui / ori a1, 0x1F800240' -> 'move a1, s5; nop' (the write
+# pointer of the same array; s5 is also what the handlers get via 0x1F80001C). Cave CAV = 10 words at 0x80093B34 (zero block
+# between C181S4's H end 0x80093B34 and C183's array 0x80093B60: refscan 0 inbound, zero in .orig and all 73 probe-55 RAM
+# dumps; the lower intr stack like R4 = needs C181S4). PS1-native (guest code).
+C545E_EXE = os.environ.get("CHI_C545E_EXE") == "1"
+C545E_CAV, C545E_END = 0x80093B34, 0x80093B5C   # 10 words; 0x80093B5C = C546OT's OTCS word
+
+
+def c545e_patches(exe_path):
+    if not C545E_EXE:
+        return []
+    if not C181S4_ON:
+        raise RuntimeError("C545E: cave 0x80093B34 needs C181S4 (the intr clear must stop at 0x80093A00)")
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    exp = {0x8002E6D4: asm(0x8002E6D4, ["lui s5, 0x1f80"])[0], 0x8002E6D8: asm(0x8002E6D8, ["ori s5, s5, 0x240"])[0],
+           0x8002E768: asm(0x8002E768, ["lui a1, 0x1f80"])[0], 0x8002E76C: asm(0x8002E76C, ["ori a1, a1, 0x240"])[0]}
+    for a, w in exp.items():
+        if word(a) != w:
+            raise RuntimeError("C545E: %08X is not Driver 1's event drawer word" % a)
+    cw = asm(C545E_CAV, ["lhu t9, 0xc(a0)", "lui s5, 0x1f80", "sll t9, t9, 2", "addiu t9, t9, 0x44",
+                         "sltiu at, t9, 0x240", "beq at, zero, BIG", "nop", "addiu t9, zero, 0x240",
+                         "BIG:", "j 0x8002e6dc", "or s5, s5, t9"], C545E_END)
+    out = [(C545E_CAV + 4 * k, word(C545E_CAV + 4 * k), w, "C545E cave %d" % k) for k, w in enumerate(cw)]
+    if any(o != 0 for _a, o, _w, _n in out):
+        raise RuntimeError("C545E: cave 0x80093B34 is not free")
+    out.append((0x8002E6D4, exp[0x8002E6D4], asm(0x8002E6D4, ["j %#x" % C545E_CAV])[0], "C545E: depth array base -> CAV"))
+    out.append((0x8002E768, exp[0x8002E768], asm(0x8002E768, ["addu a1, s5, zero"])[0], "C545E: depth write pointer = s5"))
+    out.append((0x8002E76C, exp[0x8002E76C], 0, "C545E: nop"))
+    return out
+
+
+# --- C546 the Las Vegas pyramid vanishes far away (Infrastructure #186 20.11.; NOTES '#186 C546 round 3') -------------------------
+# world_renderer 0x800307FC puts a model's SORTED polygons into OT slot v0 = min(depth / 2, 0x3ffc) (0x80030970) and builds its
+# UNSORTED groups as a private chain that the object's end (0x80030BCC..D8) stores into slot t9 = min(v0 + 0x1000, 0x3ffc)
+# (0x80030988), restoring the slot's old head it saved at the start (0x800309A0..A8). At camera depth >= 32760 both clamp to
+# 0x3ffc = the SAME slot, so that final store overwrites the slot head with the saved one and drops every sorted polygon linked
+# there meanwhile (OT write trace: the 46 pyramid prims linked into 0x...41FC by 0x800304BC, then unlinked by 0x80030BD8). Driver 1's
+# 19 x 19 window never reaches 32760; Driver 2's landmarks (the pyramid, model 788 x 4, listed in every cell its 27k sphere covers)
+# do -> the pyramid vanished face by face when it was straight ahead (REDRIVER2: no shared slot, ot + 8 + z >> 1). CHI_C546OT_EXE=1
+# (default OFF): the sorted clamp comes from OTCS 0x80093B5C (image value 0x3FFC = Driver 1 bit for bit; plugin CHI_C546=1 writes
+# 0x3FF8 in a Driver 2 city, so t9 > v0 always). Words: 0x80030964 (beqz delay nop) -> lw t7, OTCS(gp); 0x8003096C move v0, t7 ->
+# addiu v0, zero, 0x80 (t7 was 0x80 there); 0x80030970 addiu t7, 0x3ffc -> nop (the load delay). No cave. PS1-native.
+C546OT_EXE = os.environ.get("CHI_C546OT_EXE") == "1"
+C546_OTCS = 0x80093B5C
+
+
+def c546ot_patches(exe_path):
+    if not C546OT_EXE:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    g = C546_OTCS - 0x80096770
+    old = {0x80030964: 0, 0x8003096C: asm(0x8003096C, ["move v0, t7"])[0], 0x80030970: asm(0x80030970, ["addiu t7, zero, 0x3ffc"])[0]}
+    for a, w in old.items():
+        if word(a) != w:
+            raise RuntimeError("C546OT: %08X is not Driver 1's world renderer word" % a)
+    if word(C546_OTCS) != 0:
+        raise RuntimeError("C546OT: OTCS 0x80093B5C is not free")
+    return [(C546_OTCS, 0, 0x3FFC, "C546OT: OTCS image value = Driver 1's sorted OT clamp"),
+            (0x80030964, 0, asm(0x80030964, ["lw t7, %d(gp)" % g])[0], "C546OT: sorted OT clamp from OTCS"),
+            (0x8003096C, old[0x8003096C], asm(0x8003096C, ["addiu v0, zero, 0x80"])[0], "C546OT: min slot 0x80 (t7 is OTCS now)"),
+            (0x80030970, old[0x80030970], 0, "C546OT: nop (load delay)")]
+
+
+def c545e_seeds():
+    return [C545E_CAV] if C545E_EXE else []
+
+
+def c283_patches(exe_path):
+    if not C283_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if (word(C283_CALL), word(C283_CALL + 4), word(C283_WR), word(C283_WR + 4), word(0x80030830), word(0x80030868)) != \
+            (0x0C00B17C, 0x02002021, 0x48884800, 0x48895000, 0x000BC8C2, 0x48C12800):
+        raise RuntimeError("C283: cell loop call / world renderer are not Driver 1's")
+    if not _c306_cave_ok(word, C283_CAVE, C283_CAVE_END, 0x27BDFFE0) or word(C283_FARW) != 0:   # C306: R4 when relocated
+        raise RuntimeError("C283: cave 0x80078468 is not the unreferenced library function, or FARW is not free")
+    code = asm(C283_CAVE, c283_code())
+    assert C283_CAVE + 4 * len(code) <= C283_CAVE_END, len(code)
+    lab = C283_CAVE + 4 * [x for x in c283_code() if not x.endswith(":") or x == "WFAR:"].index("WFAR:")
+    out = [(C283_CAVE + 4 * k, word(C283_CAVE + 4 * k), w, "C283 cave %d" % k) for k, w in enumerate(code)]
+    out.append((C283_CALL, 0x0C00B17C, asm(C283_CALL, ["jal 0x%x" % C283_CAVE])[0], "C283: cell loop cull -> C283W"))
+    out.append((C283_WR, 0x48884800, asm(C283_WR, ["j 0x%x" % lab])[0], "C283: world renderer offset -> WFAR"))
+    out.append((C283_WR + 4, 0x48895000, asm(C283_WR + 4, ["lw at, %d(gp)" % C283_FARW_GP])[0], "C283: (delay) at = FARW"))
+    return out
+
+
+def c283_seeds():
+    code = c283_code()
+    return [C283_CAVE, C283_CAVE + 4 * [x for x in code if not x.endswith(":") or x == "WFAR:"].index("WFAR:")]
+
+
+# --- C277 Miami overpass decks drivable (Infrastructure #88 10.11.; user probe 45 review; NOTES 'C277 (#88)') ------------------
+# Driver 1's Miami overpasses are scenery: no ground under a car on the deck. Driver 1 itself answers one rectangle in code
+# (MapHeight / FindSurfaceD2: Frisco x -0x543A8..-0x50334, height -0x5DC). Same idea, from a table: both functions'
+# entries jump to cave glue (delay slot = their own 'addiu sp'); DQ looks the query point up in DECK's quad list (gate word
+# DECK 0x800939EC = guest pointer to {n, n x 64 B: minx, maxx, minz, maxz, ylim, ytop, x0 z0 x1 z1 x2 z2 x3 z3 x0 z0}; a hit
+# needs the point inside the convex quad (4 cross products >= 0) and its y >= ylim = top - 450 (query points and answers are
+# y UP in these two functions: top 1500, ylim 1050; Frisco's raised rectangle -1500 is a sunken one), so a car under the deck
+# keeps the street). Hit: MapHeight returns top; FindSurfaceD2 returns 0x1000 with a flat normal (0, 0x1000, 0), out =
+# (x, top, z), water flag 0x80096FFC = 0. Miss / DECK = 0 (every city but Pro Take a Ride Miami, every build without the
+# plugin word): Driver 1's word 1 is run in the cave and the function goes on at +8 = Driver 1 bit for bit (t0 / t1 / t9 are
+# dead at a C function's entry). Cave: the unreferenced library function 0x8007817C..0x800783B0 (right before #72's BROW;
+# refscan i85/refscan.py: no jump / pointer / lui-addiu reference from the exe or the FRONTEND / MCARD / IVIEW / CRED / DTC
+# overlays; Ghidra: no function, 0 xrefs). PS1-native; the plugin fills the table (assets/c277_decks.bin) and DECK.
+# CHI_C277_EXE=0: off.
+C277_ON = os.environ.get("CHI_C277_EXE", "1") == "1"   # default ON since the #88 window (inert while DECK = 0)
+C277_DECK = 0x800939EC
+C277_DECK_GP = C277_DECK - 0x80096770
+C277_CAVE, C277_CAVE_END = 0x8007817C, 0x800783B0
+C277_MH, C277_FS = 0x8001F5B0, 0x8001EEB4       # MapHeight / FindSurfaceD2
+C277_V2 = os.environ.get("CHI_C277_V2", "1") == "1"   # #88 round 2: CreateCar spawn skip + 3 nops less (default ON since the #88 window 3; =0 = window-1 code)
+C277_SPAWN_RA = 0x8001AFF4     # CreateCar FUN_8001AF2C's MapHeight call returns here: it fills only x / z (y = stack
+                               # garbage), so a civilian spawned 'on' a deck when the garbage was >= ylim (#88 round 2):
+                               # that query keeps Driver 1's street answer (AI roads never lie on a deck)
+
+
+def _c277_code_v1():
+    dq = ["DQ:", "lw t0, %d(gp)" % C277_DECK_GP, "nop",
+          "beq t0, zero, NONE", "lw t1, 4(a0)",
+          "nop", "slti t2, t1, 1000",
+          "bne t2, zero, NONE", "lw t3, 0(t0)",
+          "lw t4, 0(a0)", "lw t5, 8(a0)", "addiu t0, t0, 4",
+          "LOOP:", "blez t3, NONE", "addiu t3, t3, -1",
+          "lw t6, 0(t0)", "lw t7, 4(t0)", "slt t8, t4, t6", "bne t8, zero, NEXT", "slt t8, t7, t4",
+          "bne t8, zero, NEXT", "lw t6, 8(t0)",
+          "lw t7, 12(t0)", "slt t8, t5, t6", "bne t8, zero, NEXT", "slt t8, t7, t5",
+          "bne t8, zero, NEXT", "lw t6, 16(t0)",                      # ylim
+          "nop", "slt t8, t1, t6", "bne t8, zero, NEXT", "addiu v1, t0, 24",
+          "addiu v0, zero, 4",
+          "EDGE:", "lw t6, 0(v1)", "lw t7, 4(v1)", "lw t8, 8(v1)", "lw t2, 12(v1)",
+          "subu t8, t8, t6", "subu t6, t4, t6", "subu t2, t2, t7", "subu t7, t5, t7",   # ex, px, ez, pz
+          "mult t8, t7", "mflo t8", "nop", "nop", "mult t2, t6", "mflo t2",
+          "subu t8, t8, t2", "bltz t8, NEXT", "addiu v0, v0, -1",
+          "bne v0, zero, EDGE", "addiu v1, v1, 8",
+          "lw v0, 20(t0)", "jr ra", "nop",                            # top
+          "NEXT:", "beq zero, zero, LOOP", "addiu t0, t0, 64",
+          "NONE:", "jr ra", "addu v0, zero, zero"]
+    gm = ["GM:", "addu t9, ra, zero", "jal DQ", "nop", "addu ra, t9, zero",
+          "bne v0, zero, MHIT", "nop",
+          "j 0x%x" % (C277_MH + 8), "sw a0, 0x50(sp)",
+          "MHIT:", "jr ra", "addiu sp, sp, 0x50"]
+    gf = ["GF:", "addu t9, ra, zero", "jal DQ", "nop", "addu ra, t9, zero",
+          "bne v0, zero, FHIT", "nop",
+          "j 0x%x" % (C277_FS + 8), "addu t2, a0, zero",              # Driver 1's FindSurfaceD2 word 1 (move t2, a0)
+          "FHIT:", "lw t6, 0(a0)", "lw t7, 8(a0)", "sw zero, 0(a1)", "addiu t8, zero, 0x1000", "sw t8, 4(a1)",
+          "sw zero, 8(a1)", "sw t6, 0(a2)", "sw v0, 4(a2)", "sw t7, 8(a2)",
+          "sw zero, 0x88c(gp)",                                       # 0x80096FFC water flag off
+          "addiu sp, sp, 0x58", "jr ra", "addiu v0, zero, 0x1000"]
+    return dq + gm + gf
+
+
+
+
+# C343 (Infrastructure #110 11.11., user probe 48 155503: "the one that leads from the water up does not [drive]: the player needs
+# to drive up the bridge smoothly"): exe c277 v3 = sloped quads for the 6 ramps (model 78) up to the decks. Table (plugin, layout
+# v3 when it finds C277_V3_MARK): {n | nramp << 16, n x 72 B: minx, maxx, minz, maxz, K, top, x0 z0 .. x3 z3, x0 z0, nx | nz << 16,
+# ny}; the nramp ramp entries come first. A query below y 1000 walks only them (the flat decks need y >= 1000 as before); after the
+# 4 edge tests t8 = edge 3's cross product = |e3| x the distance from the quad's low edge, so height = top + hi32(t8 x K) (K = slope
+# x 2^32 / |e3|; 0 = flat deck) and the hit needs y >= height - 450 (the ylim test moved behind the edges). FindSurfaceD2 returns the
+# entry's normal (flat decks (0, 4096, 0)). Same 88 words as v2 (no new cave; #119: R4's tail is stack): DQ is no subroutine any
+# more, GF / GM enter it with t9 = 1 / 0 and its hit / miss ends branch to their returns. DQ = 0: Driver 1 bit for bit as before.
+# CHI_C277_V3 default ON since #110's window 11.11. (=0 = v2).
+C277_V3 = os.environ.get("CHI_C277_V3", "1") == "1"   # default ON since #110's window 11.11. (=0 = v2)
+C277_V3_MARK = (14, 0x000B5C02)           # cave word 14 = DQ's srl t3, t3, 16 (the plugin builds the v3 table only when it reads this)
+
+
+def _c277_code_v3():
+    gf = ["GF:", "beq zero, zero, DQ", "addiu t9, zero, 1"]                # FindSurfaceD2 (its 'addiu sp' ran in the entry's delay)
+    gm = ["GM:", "lui t8, 0x%x" % (C277_SPAWN_RA >> 16), "ori t8, t8, 0x%x" % (C277_SPAWN_RA & 0xFFFF),
+          "beq ra, t8, MMISS", "addu t9, zero, zero"]                     # MapHeight; CreateCar's query (y garbage): street
+    dq = ["DQ:", "lw t0, %d(gp)" % C277_DECK_GP, "lw t1, 4(a0)",     # query y (UP)
+          "beq t0, zero, NONE", "slti t2, t1, 1000",
+          "lw t3, 0(t0)",                                            # n | nramp << 16
+          "lw t4, 0(a0)",
+          "beq t2, zero, ALL", "lw t5, 8(a0)",
+          "srl t3, t3, 16",                                          # y < 1000: the leading ramp entries only
+          "ALL:", "andi t3, t3, 0xffff",
+          "addiu t0, t0, 4",
+          "LOOP:", "blez t3, NONE", "addiu t3, t3, -1",
+          "lw t6, 0(t0)", "lw t7, 4(t0)", "slt t8, t4, t6", "bne t8, zero, NEXT", "slt t8, t7, t4",
+          "bne t8, zero, NEXT", "lw t6, 8(t0)",
+          "lw t7, 12(t0)", "slt t8, t5, t6", "bne t8, zero, NEXT", "slt t8, t7, t5",
+          "bne t8, zero, NEXT", "addiu v1, t0, 24",
+          "addiu v0, zero, 4",
+          "EDGE:", "lw t6, 0(v1)", "lw t7, 4(v1)", "lw t8, 8(v1)", "lw t2, 12(v1)",
+          "subu t8, t8, t6", "subu t6, t4, t6", "subu t2, t2, t7", "subu t7, t5, t7",   # ex, px, ez, pz
+          "mult t8, t7", "mflo t8", "nop", "nop", "mult t2, t6", "mflo t2",
+          "subu t8, t8, t2", "bltz t8, NEXT", "addiu v0, v0, -1",
+          "bne v0, zero, EDGE", "addiu v1, v1, 8",
+          "lw t2, 16(t0)", "lw v0, 20(t0)",                          # K, height at the low edge (y UP)
+          "mult t8, t2", "mfhi t8",                                  # t8 = edge 3's cross product (|e3| x distance)
+          "addu v0, v0, t8",
+          "addiu t6, v0, -450", "slt t6, t1, t6",                    # y < height - 450: under the deck / ramp
+          "bne t6, zero, NEXT", "nop",
+          "bne t9, zero, FHIT", "lw t6, 0(a0)",                      # hit (delay: FHIT's first word, harmless for MapHeight)
+          "jr ra", "addiu sp, sp, 0x50",                             # MapHeight returns the height
+          "NEXT:", "beq zero, zero, LOOP", "addiu t0, t0, 72",
+          "NONE:", "bne t9, zero, FMISS", "addu t2, a0, zero",       # Driver 1's FindSurfaceD2 word 1 (t2 is dead in MapHeight)
+          "MMISS:", "j 0x%x" % (C277_MH + 8), "sw a0, 0x50(sp)",      # Driver 1's MapHeight word 1
+          "FMISS:", "j 0x%x" % (C277_FS + 8), "nop",
+          "FHIT:", "lw t7, 8(a0)",
+          "lh t8, 64(t0)", "lh t2, 66(t0)", "sw t8, 0(a1)",          # normal x
+          "lw t8, 68(t0)", "sw t2, 8(a1)", "sw t8, 4(a1)",           # normal z, y
+          "sw t6, 0(a2)", "sw v0, 4(a2)", "sw t7, 8(a2)",
+          "sw zero, 0x88c(gp)",                                      # 0x80096FFC water flag off
+          "addiu sp, sp, 0x58", "jr ra", "addiu v0, zero, 0x1000"]
+    return gf + gm + dq
+
+
+def c277_code():
+    if C277_V3:
+        return _c277_code_v3()
+    if not C277_V2:
+        return _c277_code_v1()   # as applied in disc exe eb1676d5 (#88 window 1)
+    dq = ["DQ:", "lw t0, %d(gp)" % C277_DECK_GP, "lw t1, 4(a0)",     # query y (UP: FindSurfaceD2's own sea test y < 220)
+          "beq t0, zero, NONE", "slti t2, t1, 1000",                 # every deck's ylim is >= 1000 up
+          "bne t2, zero, NONE", "lw t3, 0(t0)",                      # n
+          "lw t4, 0(a0)", "lw t5, 8(a0)", "addiu t0, t0, 4",
+          "LOOP:", "blez t3, NONE", "addiu t3, t3, -1",
+          "lw t6, 0(t0)", "lw t7, 4(t0)", "slt t8, t4, t6", "bne t8, zero, NEXT", "slt t8, t7, t4",
+          "bne t8, zero, NEXT", "lw t6, 8(t0)",
+          "lw t7, 12(t0)", "slt t8, t5, t6", "bne t8, zero, NEXT", "slt t8, t7, t5",
+          "bne t8, zero, NEXT", "lw t6, 16(t0)",                      # ylim
+          "addiu v1, t0, 24", "slt t8, t1, t6", "bne t8, zero, NEXT", "addiu v0, zero, 4",   # y < ylim: under the deck
+          "EDGE:", "lw t6, 0(v1)", "lw t7, 4(v1)", "lw t8, 8(v1)", "lw t2, 12(v1)",
+          "subu t8, t8, t6", "subu t6, t4, t6", "subu t2, t2, t7", "subu t7, t5, t7",   # ex, px, ez, pz
+          "mult t8, t7", "mflo t8", "nop", "nop", "mult t2, t6", "mflo t2",
+          "subu t8, t8, t2", "bltz t8, NEXT", "addiu v0, v0, -1",
+          "bne v0, zero, EDGE", "addiu v1, v1, 8",
+          "lw v0, 20(t0)", "jr ra", "nop",                            # top
+          "NEXT:", "beq zero, zero, LOOP", "addiu t0, t0, 64",
+          "NONE:", "jr ra", "addu v0, zero, zero"]
+    gm = ["GM:", "lui t8, 0x%x" % (C277_SPAWN_RA >> 16), "ori t8, t8, 0x%x" % (C277_SPAWN_RA & 0xFFFF),
+          "beq ra, t8, MMISS", "addu t9, ra, zero",                   # CreateCar's query (y = stack garbage): street
+          "jal DQ", "nop", "addu ra, t9, zero",
+          "bne v0, zero, MHIT", "nop",
+          "MMISS:", "j 0x%x" % (C277_MH + 8), "sw a0, 0x50(sp)",      # Driver 1's MapHeight word 1
+          "MHIT:", "jr ra", "addiu sp, sp, 0x50"]
+    gf = ["GF:", "addu t9, ra, zero", "jal DQ", "nop", "addu ra, t9, zero",
+          "bne v0, zero, FHIT", "nop",
+          "j 0x%x" % (C277_FS + 8), "addu t2, a0, zero",              # Driver 1's FindSurfaceD2 word 1 (move t2, a0)
+          "FHIT:", "lw t6, 0(a0)", "lw t7, 8(a0)", "sw zero, 0(a1)", "addiu t8, zero, 0x1000", "sw t8, 4(a1)",
+          "sw zero, 8(a1)", "sw t6, 0(a2)", "sw v0, 4(a2)", "sw t7, 8(a2)",
+          "sw zero, 0x88c(gp)",                                       # 0x80096FFC water flag off
+          "addiu sp, sp, 0x58", "jr ra", "addiu v0, zero, 0x1000"]
+    return dq + gm + gf
+
+
+def _c277_label(name):
+    code = c277_code()
+    return C277_CAVE + 4 * [x for x in code if not x.endswith(":") or x == name + ":"].index(name + ":")
+
+
+def c277_patches(exe_path):
+    if not C277_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if (word(C277_MH), word(C277_MH + 4), word(C277_FS), word(C277_FS + 4)) != (0x27BDFFB0, 0xAFA40050, 0x27BDFFA8, 0x00805021):
+        raise RuntimeError("C277: MapHeight / FindSurfaceD2 entries are not Driver 1's")
+    if not _c306_cave_ok(word, C277_CAVE, C277_CAVE_END, 0x27BDFFE0) or word(C277_DECK) != 0:   # C306: R4 when relocated
+        raise RuntimeError("C277: cave 0x8007817C is not the unreferenced library function, or DECK is not free")
+    code = asm(C277_CAVE, c277_code())
+    assert C277_CAVE + 4 * len(code) <= C277_CAVE_END, len(code)
+    out = [(C277_CAVE + 4 * k, word(C277_CAVE + 4 * k), w, "C277 cave %d" % k) for k, w in enumerate(code)]
+    gm, gf = _c277_label("GM"), _c277_label("GF")
+    out.append((C277_MH, 0x27BDFFB0, asm(C277_MH, ["j 0x%x" % gm])[0], "C277: MapHeight -> GM"))
+    out.append((C277_MH + 4, 0xAFA40050, 0x27BDFFB0, "C277: (delay) addiu sp, sp, -0x50"))
+    out.append((C277_FS, 0x27BDFFA8, asm(C277_FS, ["j 0x%x" % gf])[0], "C277: FindSurfaceD2 -> GF"))
+    out.append((C277_FS + 4, 0x00805021, 0x27BDFFA8, "C277: (delay) addiu sp, sp, -0x58"))
+    if C277_V3:                                                       # C343: the plugin's table-layout mark
+        assert code[C277_V3_MARK[0]] == C277_V3_MARK[1], hex(code[C277_V3_MARK[0]])
+    return out
+
+
+def c277_seeds():
+    return [C277_CAVE, _c277_label("GM"), _c277_label("GF")] if C277_ON else []
+
+
+# --- C295P / RIO-5 area pages re-uploaded in the Driver 2 cities (Infrastructure #88 10.11.; NOTES 'C277 / C295 (#88)') -------
+# The area-page callback 0x80033870 (17-sector page chunks) skips the whole upload (CLUT block 0x800338D4, texel chunks
+# 0x80033A5C: `beq s0, v0` = target slot == tpageloaded[page] - 1) when the page is already resident in that slot; Driver 2's
+# SendTPage has the same skip (spool.c 'slot != tpageloaded[tpage2send] - 1'). Both assume one content per page index; the
+# converter's per-area page contents (texrepack CHI_PER_AREA) give one index other contents in other areas, so a page that
+# stays resident kept the first area's texels / CLUTs (RIO-5: Rio night facades with area 6's bright CLUT in area 4). Fix: each
+# skip branch -> a cave that skips only while TPGW (zero block 0x800939C4) = 0; plugin TPGW = 1 in a Driver 2 city (CHI_C295P).
+# The CD read happened anyway; only the VRAM upload is added. TPGW 0 = Driver 1 bit for bit. Caves after C277's code in the
+# same unreferenced library function. PS1-native. CHI_C295P_EXE=0: off.
+C295P_ON = os.environ.get("CHI_C295P_EXE", "1") == "1"   # default ON since the #88 window (inert while TPGW = 0)
+C295P_TPGW = 0x800939C4
+C295P_CAVE = 0x800782E0
+C295P_A, C295P_B = 0x800338D4, 0x80033A5C
+
+
+def c295p_code():
+    g = "lw at, %d(gp)" % (C295P_TPGW - 0x80096770)
+    return ["PA:", g, "nop", "bne at, zero, PAGO", "nop", "bne s0, v0, PAGO", "nop", "j 0x80033ad8", "nop",   # skip
+            "PAGO:", "j 0x800338dc", "nop",
+            "PB:", g, "nop", "bne at, zero, PBGO", "nop", "bne s0, v0, PBGO", "nop", "j 0x80033a88", "nop",
+            "PBGO:", "j 0x80033a64", "nop"]
+
+
+def c295p_patches(exe_path):
+    if not C295P_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if (word(C295P_A), word(C295P_A + 4), word(C295P_B), word(C295P_B + 4)) != (0x12020080, 0x24A54000, 0x1202000A, 0x00A32821):
+        raise RuntimeError("C295P: area-page callback skips are not Driver 1's")
+    if not _c306_cave_ok(word, C295P_CAVE, C295P_END, None) or word(C295P_TPGW) != 0:   # C306: R3 when relocated
+        raise RuntimeError("C295P: cave function is not the unreferenced library function, or TPGW is not free")
+    assert C306_ON or C277_CAVE + 4 * len(asm(C277_CAVE, c277_code())) <= C295P_CAVE
+    code = asm(C295P_CAVE, c295p_code())
+    assert C295P_CAVE + 4 * len(code) <= C295P_END, len(code)
+    out = [(C295P_CAVE + 4 * k, word(C295P_CAVE + 4 * k), w, "C295P cave %d" % k) for k, w in enumerate(code)]
+    pb = C295P_CAVE + 4 * [x for x in c295p_code() if not x.endswith(":") or x == "PB:"].index("PB:")
+    out.append((C295P_A, 0x12020080, asm(C295P_A, ["j 0x%x" % C295P_CAVE])[0], "C295P: CLUT block skip -> PA"))
+    out.append((C295P_B, 0x1202000A, asm(C295P_B, ["j 0x%x" % pb])[0], "C295P: texel chunk skip -> PB"))
+    return out
+
+
+def c295p_seeds():
+    if not C295P_ON:
+        return []
+    return [C295P_CAVE, C295P_CAVE + 4 * [x for x in c295p_code() if not x.endswith(":") or x == "PB:"].index("PB:")]
+
+
+# --- C268X detonation fireball / flash / sound (Infrastructure #89 10.11.; NOTES '#89 round 4') ------------------------------
+# Driver 2's AddExplosion (BIG_BANG / HEY_MOMMA, bomberman.c; the U2 detonator and #90's bombs) draws a fireball, flashes the
+# screen and plays an explosion. Driver 1 has exactly that for its bomb car: draw FUN_800669B8 (called from 0x800258B8 while
+# 0x800970EC is set) = dome FUN_80066FF0((age & 31) << 7) at the midpoint of 0x800C6CD8 / 0x800C6CE8 (mesh built on first use,
+# 0x80096E74), flash FUN_800493CC(c, c, 7) with c = (9 - age) * 0x181818 for age < 8; sim FUN_80066224 = sound
+# FUN_8004D8B0(2, 0, 0, x, -y, z) at age 0 (channel 2 = the crash channel, also the car-object hits 0x80040430). Patch: the
+# skip 0x800258B0 -> nop and the call 0x800258B8 -> jal FX; FX tail-calls FUN_800669B8 while 0x800970EC is set (Driver 1's bomb
+# car bit for bit); else, while FXG (zero block 0x80093E00) != 0: sound when FXA (0x80093E04, the dome argument) = 0, the dome
+# with FXA, the flash with FXC (0x80093E08, 0 = none). The plugin (u2_events2.c u2e2_fx_tick) owns the age and writes the
+# arguments and 0x800C6CD8.. (only while 0x800970EC = 0). FXG = 0 (boot, every Driver 1 city, no detonation): FUN_80025748
+# runs Driver 1's path (the cave's taken branch only clobbers temporaries that are dead at 0x800258C0). Cave: the 32 words
+# after C295P's code in the same unreferenced library function. PS1-native (guest code; M8: the age / argument writes are
+# plugin-side like the rest of U2). CHI_C268X_EXE=0: off.
+C268X_ON = os.environ.get("CHI_C268X_EXE", "1") == "1"   # default ON since the #89 window (inert while FXG = 0)
+C268X_FXG, C268X_FXA, C268X_FXC = 0x80093E00, 0x80093E04, 0x80093E08
+C268X_CAVE = 0x80078330
+C268X_SKIP, C268X_CALL = 0x800258B0, 0x800258B8
+
+
+def c268x_code():
+    g = lambda a: "%d(gp)" % (a - 0x80096770)
+    return ["FX:", "lw at, " + g(C268X_FXG), "bne v0, zero, FXD1", "lui t2, 0x800c",    # Driver 1's bomb car: its own draw
+            "beq at, zero, FXR", "lw a3, 0x6cd8(t2)",                                   # gate 0: nothing (a3: dead temp)
+            "addiu sp, sp, -32", "sw ra, 28(sp)",
+            "lw at, " + g(C268X_FXA), "lw t4, 0x6cdc(t2)", "bne at, zero, FXD", "lw t5, 0x6ce0(t2)",
+            "sw t4, 16(sp)", "sw t5, 20(sp)", "addiu a0, zero, 2", "move a1, zero",     # age 0: FUN_8004D8B0(2, 0, 0, x, y, z)
+            "jal 0x8004d8b0", "move a2, zero",
+            "FXD:", "lw a0, " + g(C268X_FXA), "jal 0x80066ff0", "nop",                    # the dome
+            "lw ra, 28(sp)", "lw a0, " + g(C268X_FXC), "addiu sp, sp, 32", "move a1, a0",
+            "beq a0, zero, FXR", "addiu a2, zero, 7", "j 0x800493cc", "nop",            # the flash (tail call)
+            "FXR:", "jr ra", "nop",
+            "FXD1:", "j 0x800669b8", "nop"]
+
+
+def c268x_patches(exe_path):
+    if not C268X_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if (word(C268X_SKIP), word(C268X_SKIP + 4), word(C268X_CALL), word(C268X_CALL + 4)) != (0x10400003, 0, 0x0C019A6E, 0):
+        raise RuntimeError("C268X: the bomb-car draw call 0x800258B0..BC is not Driver 1's")
+    if not _c306_cave_ok(word, C268X_CAVE, C268X_END, None) or any(word(a) for a in (C268X_FXG, C268X_FXA, C268X_FXC)):
+        raise RuntimeError("C268X: cave function is not the unreferenced library function, or FXG / FXA / FXC are not free")
+    assert C306_ON or C295P_CAVE + 4 * len(asm(C295P_CAVE, c295p_code())) <= C268X_CAVE
+    code = asm(C268X_CAVE, c268x_code())
+    assert C268X_CAVE + 4 * len(code) <= C268X_END, len(code)
+    out = [(C268X_CAVE + 4 * k, word(C268X_CAVE + 4 * k), w, "C268X cave %d" % k) for k, w in enumerate(code)]
+    out.append((C268X_SKIP, 0x10400003, 0, "C268X: bomb-car draw skip -> nop (FX decides)"))
+    out.append((C268X_CALL, 0x0C019A6E, asm(C268X_CALL, ["jal 0x%x" % C268X_CAVE])[0], "C268X: jal FUN_800669B8 -> jal FX"))
+    return out
+
+
+def c268x_seeds():
+    return [C268X_CAVE] if C268X_ON else []
+
+
+# --- C289 / C286 (Infrastructure #84 09.11., user probe 45) -------------------------------------------------------------------
+# Cave C84 = libcd's CD_newmedia / CD_cachefile DEBUG texts 0x800120AC..0x8001213F ("sarching dir..", "\t%08x,..", "%d dir
+# entries found", "dir not found", "searching..."): printed only when CD_debug (0x800952B0) >= 1 / 2, a word no code ever
+# writes (ghq: 20 reads, 0 writes; 0 in game RAM) -> dead data, as C255N's error texts before it (C255N ends 0x800120AC).
+# "." / ".." at 0x80012140 / 44 are READ by CD_cachefile (name compares): not in the cave. 37 words. Seeded.
+C84_CAVE, C84_CAVE_END = 0x800120AC, 0x80012140
+# C289 (cones not knocked over by the fire truck; snapshot Chicago 171111): Driver 1's car-vs-object test FUN_8003FF0C rejects
+# an object when |car.y + obj.y| > obj height / 2 (0x8003FF64..7C) - around the car ORIGIN only. Driver 2's CarBuildingCollision
+# (REDRIVER2 bcollide.c) widens it by the car's own box height (+ oBox.length[1] >> 1). Our scaled Driver 2 trucks / buses rest
+# with the origin far higher than a Driver 1 car (C232 YH: fire engine 341, Driver 1's rows 165): a low cone / barrier sat
+# entirely below the window and was never hit. YCV: the half height + max(0, YH[model] - 165) (YH = C232's 8 int16 at
+# 0x80093980 by car +2 & 7, plugin per level; cars 0..24 only, not the 0x19 collider) = every car's window starts at its own
+# road level like a Driver 1 car's. YH zero (Driver 1 cities, Driver 1 cars, C232 off) = Driver 1 exact. PS1-native.
+C289_ON = os.environ.get("CHI_C289_EXE", "1") != "0"     # default ON since the shared window #84 10.11. (runner c289_cones)
+C289_BASE = 165                                          # Driver 1's rest height (exe cosmetics rows +66: -165)
+# C286 (cheats TANK / ONE HIT): Driver 1's damage routine FUN_8003FAE8 (car, zone, amount, flag) scales the PLAYER car's amount
+# by 0x800977B0 (4096 = 1:1) before it adds it to the total (+0x17C, wreck at 0x80096E7C = 22000; HUD bar) and the zone (dents).
+# DMGX (zero block 0x80093990, plugin cheats menu; bit 0 TANK, bit 1 ONE HIT): TANK = amount / 5 (mult 0x33333334, HI) = the
+# capacity x 5; ONE HIT = amount x 100 (clamped to 0x7FFF, the routine's own cap) = capacity - 99 %. In place: 0x8003FB08..2C
+# without the lui / load-delay nop, then 'j DCV' (FUN_8003FAE8 is a leaf: no jal); DMGX 0 = Driver 1's amount exactly.
+# C190 table rows TANK (bit 19), ONE HIT (bit 20). PS1-native (the menu's word as every cheat).
+C286_ON = os.environ.get("CHI_C286_EXE", "1") != "0"     # default ON since the shared window #84 10.11. (runner c286_damage)
+C286_DMGX = 0x80093990
+
+
+def c289_code():
+    yh = C232_YH - 0x80096770
+    return ["YCV:", "addu v0, v0, v1", "lbu v1, 0(s2)", "sra v0, v0, 1",        # h / 2 (Driver 1), car id
+            "sltiu v1, v1, 25", "beq v1, zero, YR", "lbu v1, 2(s2)", "nop",
+            "andi v1, v1, 7", "sll v1, v1, 1", "addu v1, v1, gp", "lh v1, %d(v1)" % yh, "nop",
+            "addiu v1, v1, -%d" % C289_BASE, "blez v1, YR", "nop", "addu v0, v0, v1",
+            "YR:", "jr ra", "nop"]
+
+
+def c286_code():
+    return ["DCV:", "beq t3, zero, BACK", "andi t4, t3, 1",
+            "beq t4, zero, OH", "lui t4, 0x3333", "ori t4, t4, 0x3334", "mult a2, t4", "mfhi a2",
+            "BACK:", "j 0x8003fb30", "nop",
+            "OH:", "sltiu t4, a2, 328", "beq t4, zero, MX", "sll t4, a2, 6", "sll t5, a2, 5", "addu t4, t4, t5",
+            "sll t5, a2, 2", "j 0x8003fb30", "addu a2, t4, t5",
+            "MX:", "j 0x8003fb30", "addiu a2, zero, 0x7fff"]
+
+
+def c84_layout():
+    """(YCV address, DCV address) inside cave C84 (C289 first, C286 after it)."""
+    y = C84_CAVE
+    d = y + 4 * len([x for x in c289_code() if not x.endswith(":")])
+    return y, d
+
+
+def c289_c286_patches(exe_path):
+    if not (C289_ON or C286_ON):
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if img[0x800120AC - base: 0x800120AC - base + 28] != b"CD_newmedia: sarching dir..\n" or \
+            img[0x80012124 - base: 0x80012124 - base + 27] != b"CD_cachefile: searching...\n":
+        raise RuntimeError("C84: cave texts not found at 0x800120AC")
+    ycv, dcv = c84_layout()
+    out = []
+    if C289_ON:
+        if [word(0x8003FF64 + 4 * k) for k in range(5)] != asm(0x8003FF64, ["lw v0, 0x1c(a3)", "lw s4, 0(a1)", "srl v1, v0, 31",
+                                                                           "addu v0, v0, v1", "sra v0, v0, 1"]):
+            raise RuntimeError("C289: FUN_8003FF0C's height test is not Driver 1's")
+        cw = asm(ycv, c289_code())
+        assert ycv + 4 * len(cw) <= dcv
+        out += [(ycv + 4 * k, word(ycv + 4 * k), w, "C289 YCV %d" % k) for k, w in enumerate(cw)]
+        out += rewrite(exe_path, 0x8003FF6C, asm(0x8003FF6C, ["jal %#x" % ycv, "srl v1, v0, 31", "nop"]),
+                       "C289: object height window + the car's own height")
+    if C286_ON:
+        if word(C286_DMGX) != 0:
+            raise RuntimeError("C286: zero-block word %08X not free" % C286_DMGX)
+        old = asm(0x8003FB08, ["lui v0, 9", "lw v0, 0x77b0(v0)", "nop", "mult a2, v0", "lui v1, 0xc", "addiu v0, zero, 1",
+                               "sb v0, 0x6f00(v1)", "mflo t2", "addiu v0, t2, 0x800", "sra a2, v0, 0xc"])
+        if [word(0x8003FB08 + 4 * k) for k in range(10)] != old:
+            raise RuntimeError("C286: FUN_8003FAE8's player damage scale is not Driver 1's")
+        cw = asm(dcv, c286_code())
+        assert dcv + 4 * len(cw) <= C84_CAVE_END, len(cw)
+        out += [(dcv + 4 * k, word(dcv + 4 * k), w, "C286 DCV %d" % k) for k, w in enumerate(cw)]
+        new = asm(0x8003FB08, ["lw v0, %d(gp)" % (0x800977B0 - 0x80096770), "lw t3, %d(gp)" % (C286_DMGX - 0x80096770),
+                               "mult a2, v0", "lui v1, 0xc", "addiu v0, zero, 1", "sb v0, 0x6f00(v1)", "mflo t2",
+                               "addiu v0, t2, 0x800", "j %#x" % dcv, "sra a2, v0, 0xc"])
+        out += rewrite(exe_path, 0x8003FB08, new, "C286: player damage x TANK / ONE HIT")
+    return out
+
+
+def c289_c286_seeds():
+    ycv, dcv = c84_layout()
+    return ([ycv] if C289_ON else []) + ([dcv] if C286_ON else [])
+
+
+# --- C263 Driver 1's scenery collision list limits (Infrastructure #93 10.11.; NOTES 'C263') ------------------------------------
+# CheckScenaryCollisions 0x8004AD94 collects the objects of the 2 x 2 cells around a car into the buffer *0x800974A4 (the first
+# 0x800 bytes of the 0x900 block FUN_80022818 gives the ground-tile list; the collision list is built and used within the
+# physics step): a raw list (stops after 296 entries: `slti v0, s5, 0x128` 0x8004B060), then FUN_8004AC88 merges the four cell
+# lists sorted / de-duplicated into the same buffer after the raw entries, each merge stopping at entry 299 (`slti v0, t1, 0x12b`
+# 0x8004ACCC / 0x8004AD5C) -> the final list has room for 299 - raw entries: a window with more than ~149 raw entries loses its
+# highest-address objects (Rio: one window, 4 small props at D1 (-260500, 277400) on the 1352 deck, raw 196; C258 audit).
+# Driver 2 (REDRIVER2 objcoll.c CheckScenaryCollisions) has no such cap (its 300 checks are commented out). Fix (constants
+# only, PS1-native): raw cap 256 (0x100), merge end 512 (0x200) = 2 x raw, so every merge fits; 512 words = 0x800 bytes = the
+# tile list's own part of the block (base + 0x800 = 0x8009719C's buffer is not reached). Offline (scratch c263_windows.py, the
+# exact list build per 2 x 2 window): Driver 1 Miami / Frisco / LA / New York max raw 82 / 63 / 81 / 51, no window truncates
+# under either limit set -> the lists are identical = Driver 1 bit for bit (C61); probe-45 Rio 1 window truncated -> 0,
+# Chicago / Havana / Las Vegas 0 -> 0. CHI_C263_EXE=0 off (default ON since #93's window).
+C263_ON = os.environ.get("CHI_C263_EXE", "1") != "0"   # default ON since #93's window 10.11. (runner c263_collist A/B 103 -> 112)
+
+
+def c263_patches(exe_path):
+    if not C263_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    out = []
+    for a, orig, new, what in ((0x8004B060, 0x2AA20128, 0x2AA20100, "raw cap 296 -> 256"),
+                               (0x8004ACCC, 0x2922012B, 0x29220200, "merge end 299 -> 512"),
+                               (0x8004AD5C, 0x2922012B, 0x29220200, "merge end 299 -> 512 (loop)")):
+        if word(a) not in (orig, new):
+            raise RuntimeError("C263: collision list limit at %08X is not Driver 1's (%08X)" % (a, word(a)))
+        out += rewrite(exe_path, a, [new], "C263: " + what)
+    return out
+
+
+# --- C306 caves out of the libmcrd callbacks (Infrastructure #95 10.11.; NOTES '#95 C306') --------------------------------
+# The 'unreferenced library functions' 0x8007817C.. (C277 / C295P / C268X), 0x80078468.. (C283, C239F-A tail) and
+# 0x8007865C.. / 0x800788B0.. (c299) are libmcrd (MCARD overlay) completion callbacks: live code registers them through
+# low-form pointers (lui a0, 8 + addiu: 0x0007817C ...), which the old refscans missed. With a cave there a memory-card save
+# hangs at 'CHECKING MEMORY CARD' (probe 46: C277 / C295P / C268X; runner c299_card pc probes: 0x8007817C x154, 0x8007865C
+# x138, 0x800788B0 x2 per Hi-Scores save). C306 moves the five shipped caves into strictly dead space (refscan with low-form
+# pointers + Ghidra 0 xrefs + 122 RAM dumps):
+#   R4 = 0x80093BC8..0x80093E00 / 0x80093E44..0x80093F00: the lower part of intr.c's 4 KB handler stack (top 0x80094328,
+#        deepest use seen 0x80093FC0; C183's array 0x80093B60.. and C287's nodes 0x80093F00.. rely on the same), in the exe
+#        image and no longer cleared at boot / after FMVs since C181S4 (clear stops at 0x80093A00) -> needs C181S4.
+#   R3 = 0x800793B8..0x8007946C: dead libmcrd code (no reference at all).
+# C277 -> 0x80093BC8, C283 -> 0x80093D28, C268X -> 0x80093E44, C295P -> 0x800793B8, C239F-A -> 0x80079408. The libmcrd
+# functions get their own words back. Reserved for #96's C303: 0x80076BFC..0x80076C30 (13 dead words). CHI_C306_EXE=0: old places.
+C306_ON = os.environ.get("CHI_C306_EXE", "1") != "0"   # default ON since #95's C306 window 10.11. (runner c306_card)
+C295P_END = C268X_END = C277_CAVE_END
+if C306_ON:
+    C277_CAVE, C277_CAVE_END = 0x80093BC8, 0x80093D28
+    C283_CAVE, C283_CAVE_END = 0x80093D28, 0x80093E00
+    C268X_CAVE, C268X_END = 0x80093E44, 0x80093F00
+    C295P_CAVE, C295P_END = 0x800793B8, 0x80079408
+    C239F_A, C239F_A_END = 0x80079408, 0x8007946C
+C306_R4 = ((0x80093BC8, 0x80093E00), (0x80093E44, 0x80093F00))
+C306_R3 = (0x800793B8, 0x8007946C)
+C303_RESERVED = (0x80076BFC, 0x80076C30)
+
+
+def _c306_cave_ok(word, lo, hi, first):
+    """Old places: Driver 1's library function (first word, jr ra at hi - 8). C306 places: R4 zero words (and C181S4 on,
+    else the intr clear wipes them), R3 = the dead function (jr ra before and at its end)."""
+    if not C306_ON:
+        # C465 (#167): the old places are LIVE libmcrd callbacks (0x8007817C, 0x80078468, 0x8007865C, 0x800788B0: registered
+        # via low-form pointers) -> memory-card freeze. A build must fail loudly instead.
+        raise RuntimeError("C465: CHI_C306_EXE=0 puts the C277 / C283 / C268X / C295P / C239F-A caves on live libmcrd "
+                           "callbacks (memory-card freeze, C306); not buildable")
+    if any(a <= lo and hi <= b for a, b in C306_R4):
+        if not C181S4_ON:
+            raise RuntimeError("C306: R4 caves need C181S4 (the intr clear must stop at 0x80093A00)")
+        return all(word(x) == 0 for x in range(lo, hi, 4))
+    a, b = C306_R3
+    return a <= lo and hi <= b and word(a - 8) == 0x03E00008 and word(b - 8) == 0x03E00008
+
+
+# --- C299 MINIS: car effects at the mini car (Infrastructure #95 10.11.; NOTES '#95 C299') ---------------------------------
+# Driver 1's MINIS (0x8009D8E0) draws every car at 1/4 (DrawCar FUN_8003A698: draw matrix 0x800AF6A0 + car * 32 >> 2 while the
+# car is drawn, restored at its end) and 120 units lower (y + 0x78; + 0xB4 with STILTS 0x8009D8E4 too). Its effects were left
+# at the full car: (1) ShowCarlight 0x80043FDC (brake / reverse / indicator / head / tail glows, siren bars) places the glow at
+# the car's position without the + 120, and the AI indicators / brake lights and the siren bars (FUN_80014A8C / FUN_80046000,
+# called after DrawCar) rotate their points with the restored FULL matrix -> glows 120 above the mini car, AI / cop glows at
+# full-size offsets, siren bars full size (their size is the pulse, not the C148 LSZ table). (2) Setup_Smoke 0x80047A90 from the
+# exhaust FUN_800467DC (20 -> 100 / 200), the engine smoke FUN_80046A1C (100 -> 400 / 500, black - 50), the engine fire
+# FUN_80046C58 (50 -> 100) and the player's wheelspin / burnout smoke FUN_80029C00 (100 -> 500, 50 above the wheel's ground)
+# = full-size puffs (Driver 2 cosmetic.c AddExhaustSmoke / AddSmokingEngine / AddFlamingEngine and shadow.c AddTyreTrack use
+# the same constants for the full car), the car ones 120 above the mini. (3) Tyre tracks: FUN_80029C00's strip is 40 wide
+# (sin / cos x 40) and FUN_800299B8 shifts the second wheel's strip by + 25.
+# Fix (every branch gated by MINIS in guest RAM, so MINIS off = Driver 1 bit for bit, C61):
+#  LIGHT (0x8004418C 'swc2 $25' -> j LIGHT, after the GTE rotated the light point): + 120 (180 with stilts) on y; when the GTE
+#   rotation is the full matrix (|R11| + |R12| + |R13| >= 2900: full 4096..7094, mini 1024..1774) the offset from the car's
+#   translation is / 4 (= the mini's matrix); siren bars (return 0x800461B4) size / 4.
+#  SMX / SME / SMF / SMT (the five 'jal Setup_Smoke' sites): start / end width / 4, y + 120 / 180 (exhaust, engine, fire),
+#   + 38 for the black engine smoke's - 50 and the tyre smoke's - 50 (-> - 12), drift / 4 (engine, tyre), and where Setup_Smoke
+#   adds rand & 63 to x / z, - 24 (mean 31.5 -> 7.5 = / 4).
+#  TWA / TWB (0x80029E70 / 0x80029E90 'addu v0, v0, v1' of the x 5 x 8): strip width 40 -> 10; TOFF (0x80029AA0): + 25 -> + 6.
+# Caves: two unreferenced library functions (refscan of the exe + FRONTEND / MCARD / IVIEW / CRED / DT*: no call / jump /
+# pointer / lui pair; MCARD's libcard calls start at 0x80078798): 0x8007865C..0x80078798, 0x800788B0..0x800789B8. Seeded.
+# PS1-native (guest code reading Driver 1's own cheat words). CHI_C299_EXE=0: off.
+C299_ON = os.environ.get("CHI_C299_EXE", "0") == "1"   # default OFF since C306 (10.11.): its caves 0x8007865C / 0x800788B0 are libmcrd callbacks; redo pending (C305)
+C299_A, C299_A_END = 0x8007865C, 0x80078798
+C299_B, C299_B_END = 0x800788B0, 0x800789B8
+C299_MINIS_GP, C299_STILTS_GP = 0x8009D8E0 - 0x80096770, 0x8009D8E4 - 0x80096770
+C299_SMOKE = 0x80047A90
+C299_SITES = {0x800469F4: "SMX", 0x80046C30: "SME", 0x80046E28: "SMF", 0x80029DDC: "SMT", 0x80029E28: "SMT"}
+
+
+def _cfc2(rt, rd):
+    return ".word %#x" % (0x48400000 | (REG[rt] << 16) | (rd << 11))
+
+
+def _swc2(rt, off, base):
+    return ".word %#x" % (0xE8000000 | (REG[base] << 21) | (rt << 16) | off)
+
+
+def c299_code_a():
+    m, s = C299_MINIS_GP, C299_STILTS_GP
+    absr = lambda r: ["sra t8, %s, 31" % r, "xor %s, %s, t8" % (r, r), "subu %s, %s, t8" % (r, r)]
+    light = ["LIGHT:", _swc2(25, 0, "s1"), _swc2(27, 8, "s1"),
+             "lw t0, %d(gp)" % m, "lw t1, %d(gp)" % s, "beq t0, zero, LOUT", "addiu t2, zero, 120",
+             "beq t1, zero, L1", "nop", "addiu t2, zero, 180",
+             "L1:", "lw t3, 0x50(sp)", "lui t4, 0x8004", "ori t4, t4, 0x61b4", "bne t3, t4, L2", "nop", "sra s5, s5, 2",
+             "L2:", _cfc2("t3", 0), _cfc2("t4", 1), "nop",
+             "sll t5, t3, 16", "sra t5, t5, 16", "sra t6, t3, 16", "sll t7, t4, 16", "sra t7, t7, 16"]
+    light += absr("t5") + absr("t6") + absr("t7")
+    light += ["addu t5, t5, t6", "addu t5, t5, t7", "slti t5, t5, 2900", "bne t5, zero, LY", "nop",
+              _cfc2("t3", 5), _cfc2("t4", 6), _cfc2("t5", 7), "lw t6, 0(s1)", "lw t7, 4(s1)", "lw t8, 8(s1)"]
+    for r, tr, off in (("t6", "t3", 0), ("t7", "t4", 4), ("t8", "t5", 8)):
+        light += ["subu %s, %s, %s" % (r, r, tr), "sra %s, %s, 2" % (r, r), "addu %s, %s, %s" % (r, r, tr),
+                  "sw %s, %d(s1)" % (r, off)]
+    light += ["LY:", "lw t6, 4(s1)", "nop", "addu t6, t6, t2", "sw t6, 4(s1)",
+              "LOUT:", "j 0x80044198", "nop"]
+    tw = []
+    for name, reg in (("TWA", "a0"), ("TWB", "a2")):   # entered by jal with the delay slot 'sll REG, v0, 3' (v0 = 4 x) done
+        tw += [name + ":", "sll at, v1, 3", "addu %s, %s, at" % (reg, reg), "lw at, %d(gp)" % m, "nop",
+               "beq at, zero, %s_R" % name, "nop", "sra %s, %s, 2" % (reg, reg), name + "_R:", "jr ra", "nop"]
+    return light + tw
+
+
+def c299_code_b():
+    # every entry jumps only to the seeded SOFF, Setup_Smoke or back into Driver 1's code (no jump into another entry's body)
+    m, s = C299_MINIS_GP, C299_STILTS_GP
+    return ["SMX:", "addiu t3, zero, 1", "j SOFF", "addiu t9, zero, 0",           # exhaust: jitter iff type 1, no drift
+            "SME:", "addiu t3, zero, 2", "j SOFF", "addiu t9, zero, 2",           # engine: jitter iff type 2, drift / 4
+            "SMF:", "addiu t3, zero, -1", "j SOFF", "addiu t9, zero, 0",          # fire: no jitter, no drift
+            "SMT:", "addiu t3, zero, 2", "addiu t9, zero, 6", "j SOFF", "addiu t2, zero, 38",   # tyre: fixed + 38, drift
+            "SOFF:", "lw t0, %d(gp)" % m, "lw t1, %d(gp)" % s, "beq t0, zero, SGO", "andi t4, t9, 4",
+            "bne t4, zero, S2", "nop", "beq t1, zero, S1", "addiu t2, zero, 120", "addiu t2, zero, 180",
+            "S1:", "andi t4, t9, 2", "beq t4, zero, S2", "addiu t4, zero, 1", "bne a3, t4, S2", "nop", "addiu t2, t2, 38",
+            "S2:", "bne a3, t3, SCOM", "nop", "ori t9, t9, 1",
+            "SCOM:", "sra a1, a1, 2", "sra a2, a2, 2", "lw t4, 4(a0)", "andi t5, t9, 1", "addu t4, t4, t2", "sw t4, 4(a0)",
+            "beq t5, zero, S3", "lw t4, 0(a0)", "lw t5, 8(a0)", "addiu t4, t4, -24", "addiu t5, t5, -24",
+            "sw t4, 0(a0)", "sw t5, 8(a0)",
+            "S3:", "andi t5, t9, 2", "beq t5, zero, SGO", "lw t6, 0x14(sp)", "nop",
+            "lw t4, 0(t6)", "lw t5, 4(t6)", "lw t7, 8(t6)", "sra t4, t4, 2", "sra t5, t5, 2", "sra t7, t7, 2",
+            "sw t4, 0(t6)", "sw t5, 4(t6)", "sw t7, 8(t6)",
+            "SGO:", "j %#x" % C299_SMOKE, "nop",
+            "TOFF:", "lw at, %d(gp)" % m, "nop", "beq at, zero, TOFF_R", "nop", "addiu v0, v0, -19",
+            "TOFF_R:", "j 0x80029aac", "nop"]
+
+
+def _c299_labels(base, lines):
+    labels, pc = {}, base
+    for ln in lines:
+        if ln.endswith(":"):
+            labels[ln[:-1]] = pc
+        else:
+            pc += 4
+    return labels
+
+
+def c299_patches(exe_path):
+    if not C299_ON:
+        return []
+    # C465 (#167): its caves 0x8007865C.. / 0x800788B0.. are LIVE libmcrd completion callbacks (C306: memory-card save hangs at
+    # 'CHECKING MEMORY CARD'); a build with them must fail, not ship. Redo pending (C305: new caves first).
+    raise RuntimeError("C465: CHI_C299_EXE=1 puts caves on live libmcrd callbacks 0x8007865C / 0x800788B0 (C306); "
+                       "move C299's caves first (C305)")
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    exp = {0x8004418C: 0xEA390000, 0x80044190: 0xEA3A0004, 0x80044194: 0xEA3B0008, 0x80029E70: 0x00431021,
+           0x80029E74: 0x000220C0, 0x80029E90: 0x00431021, 0x80029E94: 0x000230C0, 0x80029AA0: 0x0800A6AB,
+           0x80029AA4: 0x24420019, 0x800461AC: 0x0C010FF7}
+    exp.update({a: 0x0C011EA4 for a in C299_SITES})
+    for a, w in exp.items():
+        if word(a) != w:
+            raise RuntimeError("C299: word %08X = %08X, not Driver 1's %08X" % (a, word(a), w))
+    for lo, hi in ((C299_A, C299_A_END), (C299_B, C299_B_END)):
+        if word(lo - 8) != 0x03E00008 or word(hi - 8) != 0x03E00008:
+            raise RuntimeError("C299: cave %08X..%08X is not the unreferenced library function" % (lo, hi))
+    la, lb = c299_code_a(), c299_code_b()
+    ca, cb = asm(C299_A, la), asm(C299_B, lb)
+    assert C299_A + 4 * len(ca) <= C299_A_END and C299_B + 4 * len(cb) <= C299_B_END, (len(ca), len(cb))
+    A, B = _c299_labels(C299_A, la), _c299_labels(C299_B, lb)
+    out = [(C299_A + 4 * k, word(C299_A + 4 * k), w, "C299 cave A %d" % k) for k, w in enumerate(ca)]
+    out += [(C299_B + 4 * k, word(C299_B + 4 * k), w, "C299 cave B %d" % k) for k, w in enumerate(cb)]
+    out.append((0x8004418C, word(0x8004418C), asm(0x8004418C, ["j %#x" % A["LIGHT"]])[0], "C299: ShowCarlight -> LIGHT"))
+    for a, name in C299_SITES.items():
+        out.append((a, word(a), asm(a, ["jal %#x" % B[name]])[0], "C299: Setup_Smoke call -> " + name))
+    out.append((0x80029E70, word(0x80029E70), asm(0x80029E70, ["jal %#x" % A["TWA"]])[0], "C299: track width -> TWA"))
+    out.append((0x80029E90, word(0x80029E90), asm(0x80029E90, ["jal %#x" % A["TWB"]])[0], "C299: track width -> TWB"))
+    out.append((0x80029AA0, word(0x80029AA0), asm(0x80029AA0, ["jal %#x" % B["TOFF"]])[0], "C299: track wheel 2 + 25 -> TOFF"))
+    return out
+
+
+def c299_seeds():
+    A, B = _c299_labels(C299_A, c299_code_a()), _c299_labels(C299_B, c299_code_b())
+    return [A["LIGHT"], A["TWA"], A["TWB"], B["SMX"], B["SME"], B["SMF"], B["SMT"], B["SOFF"], B["TOFF"]]
+
+
+# --- C300 cars / effects follow the Extra-draw window (Infrastructure #96 10.11.; NOTES '#96 C300') -------------------------
+# Driver 1's 'position visible' test FUN_800398B0 (car draw list FUN_80014A8C, smoke / animated objects / debris / events)
+# reads the 19 x 19 PVS 0x800A80C4 with radius 9 (0x8009735C) and the AI car draw list also drops cars whose Manhattan distance
+# from the camera is >= 27000 (`slti v0, a0, 0x6978` 0x80014B4C). C94 moved the world's cell loop to the window words XB / XW /
+# XR (Extra draw: 27 x 27, radius 13, ~39000) but not these two (C94 note: 'Not changed: the AI ranges'), so with Extra draw
+# every car beyond 9 cells / 27000 Manhattan (~19000 on a diagonal) was undrawn while the street and buildings behind it drew
+# out to ~39000: cars popped into view when the player came closer (user probe 45 Las Vegas; C257 COST made the D2 cities'
+# view reach the full 13 cells). Fix (PS1-native, 8 words, no cave): FUN_800398B0 takes radius XR, row width XW and buffer
+# XB (Driver 1 values 9 / 19 / 0x000A80C4 = the old immediates, so Driver 1 bit for bit while the words hold them); the car
+# list limit = 27000 XOR XCAR (zero block 0x800939C8, 0 = Driver 1; the extra-draw plugin writes 44000 ^ 27000 while it owns
+# the window). C217's 16-bit cut in cull_objects (DrawCar / the effects) still applies. CHI_C300_EXE=0 off (default ON since
+# #96's window 10.11.).
+C300_ON = os.environ.get("CHI_C300_EXE", "1") != "0"   # default ON since #96's window 10.11. (runner c300_cars)
+C300_XCAR = 0x800939C8
+C300_XCAR_GP = C300_XCAR - 0x80096770
+
+
+def c300_patches(exe_path):
+    if not C300_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    g = {k: v[1] for k, v in C94_WORDS.items()}
+    if word(C300_XCAR) != 0:
+        raise RuntimeError("C300: XCAR word %08X not free" % C300_XCAR)
+    out = []
+    for a, old, new, what in (
+            (0x8003990C, "lw a0, 0xbec(gp)", "lw a0, %d(gp)" % g["XR"], "visible: radius XR"),
+            (0x80039940, "lw v0, 0xbf4(gp)", "lw v0, %d(gp)" % g["XW"], "visible: row width XW"),
+            (0x80039944, "addiu v1, v1, 9", "addu v1, v1, a0", "visible: row + radius"),
+            (0x8003994C, "addiu a1, a1, 9", "addu a1, a1, a0", "visible: column + radius"),
+            (0x80039950, "lui v1, 0xb", "lw v1, %d(gp)" % g["XB"], "visible: PVS buffer XB"),
+            (0x80039954, "addiu v1, v1, -0x7f3c", "nop", "visible: PVS buffer (load delay)"),
+            (0x80014B1C, "nop", "lw at, %d(gp)" % C300_XCAR_GP, "car list: XCAR (load-delay slot)"),
+            (0x80014B34, "nop", "xori at, at, 0x6978", "car list: limit = 27000 ^ XCAR (load-delay slot)"),
+            (0x80014B4C, "slti v0, a0, 0x6978", "slt v0, a0, at", "car list: Manhattan limit")):
+        o, n = asm(a, [old])[0], asm(a, [new])[0]
+        if word(a) not in (o, n):
+            raise RuntimeError("C300: %08X is not Driver 1's %s (%08X)" % (a, old, word(a)))
+        out += rewrite(exe_path, a, [n], "C300: " + what)
+    return out
+
+
+# --- C303 Driver 1 cities: spawn ring past the Extra-draw car range (Infrastructure #96 10.11.; NOTES '#96 C303') -----------
+# Driver 1 spawns traffic on a ring of road-map cells around the player: FUN_800143CC reads 120 cell offsets (cells of 1500) from
+# the table 0x80099B08, which FUN_800147C4 builds once per level from 128 angles (step 0x20) of the sine table 0x8008EAA8 x 19,
+# consecutive duplicates dropped = exactly 120 points at 27.6-29.1k (0x80099CE8 right after the table is GlobalTimeStep data, so
+# the table must stay <= 120 entries). With Extra draw the street reaches ~39000. Fix: the builder calls the cave RING (0x80076BFC,
+# 13 dead words, refscan 0 inbound, reserved by #95 C306) which loads XRING (zero block 0x800939CC): t0 = 19 XOR XRING (radius),
+# t1 / t2 = angle step / limit = 0x20 / 0x1000, or 0x22 / 0xFF0 (120 angles) while XRING != 0; the two x19 shift sequences become
+# mult by t0, the loop step / limit read t1 / t2. XRING 0 = Driver 1 bit for bit (19 x = the shifts). Radius 25 (plugin CHI_C303:
+# XRING = 25 ^ 19 while Extra draw owns the window) = 120 distinct points (checked offline) at 37.1-39k: undrawn on arrival under
+# C300's car limit (XCAR 44000, set in the Driver 1 cities too with CHI_C303) + C217's axis cut; Driver 1's despawn (40527) and the
+# 2 x 2 loaded road regions (>= 45000) are unchanged. CHI_C303_EXE=0 off (default ON since #96's C303 window 10.11.). PS1-native (exe + RAM word).
+C303_ON = os.environ.get("CHI_C303_EXE", "1") != "0"   # default ON since #96's C303 window 10.11. (runner c303_ring / c300_cars)
+C303_RING, C303_RING_END = 0x80076BFC, 0x80076C30
+C303_XRING = 0x800939CC
+C303_XRING_GP = C303_XRING - 0x80096770
+
+
+def c303_code():
+    return ["lw t0, %d(gp)" % C303_XRING_GP, "lui v0, 9", "addiu t1, zero, 0x20", "addiu t2, zero, 0x1000",
+            "beq t0, zero, END", "xori t0, t0, 19", "addiu t1, zero, 0x22", "addiu t2, zero, 0xff0",
+            "END:", "jr ra", "nop"]
+
+
+def c303_patches(exe_path):
+    if not C303_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    if word(C303_XRING) != 0:
+        raise RuntimeError("C303: XRING word %08X not free" % C303_XRING)
+    orig_cave = [0x3C080009, 0x2508EA6C]
+    if [word(C303_RING), word(C303_RING + 4)] != orig_cave and word(C303_RING) != asm(C303_RING, c303_code())[0]:
+        raise RuntimeError("C303: cave %08X is not the dead library code" % C303_RING)
+    code = asm(C303_RING, c303_code())
+    assert C303_RING + 4 * len(code) <= C303_RING_END
+    out = [(C303_RING + 4 * k, word(C303_RING + 4 * k), w, "C303: RING cave %d" % k) for k, w in enumerate(code)
+           if word(C303_RING + 4 * k) != w]
+    for a, old, new, what in (
+            (0x800147E8, "move a2, zero", "jal %#x" % C303_RING, "builder: radius / step / limit (cave)"),
+            (0x800147EC, "lui v0, 9", "move a2, zero", "builder: a2 = 0 (delay slot; the cave sets v0)"),
+            (0x80014820, "sll v0, v1, 2", "mult v1, t0", "builder x: v1 x radius"),
+            (0x80014824, "addu v0, v0, v1", "mflo v0", "builder x"),
+            (0x80014828, "sll v0, v0, 2", "nop", "builder x"),
+            (0x8001482C, "subu v0, v0, v1", "nop", "builder x"),
+            (0x80014844, "sll v0, a0, 2", "mult a0, t0", "builder z: a0 x radius"),
+            (0x80014848, "addu v0, v0, a0", "mflo v0", "builder z"),
+            (0x8001484C, "sll v0, v0, 2", "nop", "builder z"),
+            (0x80014850, "subu v0, v0, a0", "nop", "builder z"),
+            (0x800148A0, "addiu a2, a2, 0x20", "addu a2, a2, t1", "builder: angle step t1"),
+            (0x800148A4, "slti v0, a2, 0x1000", "slt v0, a2, t2", "builder: angle limit t2")):
+        o, n = asm(a, [old])[0], asm(a, [new])[0]
+        if word(a) not in (o, n):
+            raise RuntimeError("C303: %08X is not Driver 1's %s (%08X)" % (a, old, word(a)))
+        out += rewrite(exe_path, a, [n], "C303: " + what)
+    return out
+
+
+def c303_seeds():
+    return [C303_RING]
+
+
+
+
+# --- C344 / C346 Driver 2's per-piece ground sort in the near band (Infrastructure #111 11.11.; NOTES '#111 C344') ------------
+# Driver 1's tile loop FUN_800270D4 sorts each ground TILE at one OT slot (centre depth >> 3 + TB bias, C255); the near routine
+# 0x800287A4 subdivides the tile's polygons (4 x 4 / 2 x 2) but all pieces go to those cached slots (scratch heads 0x1F800200..,
+# written back after the tile). Driver 2 (REDRIVER2 tile.c TileNxN / SubdivNxM / drawMesh) sorts every PIECE at its own depth:
+# ot + (z >> 1) + 133 (grass / water 229, type-3 strips Dofse 75). Driver 2's tiles are up to 5512 long, so a tile whose centre
+# is near the camera lands in front of the car standing on it (C344, user probe 48: low cars covered by pavement; GPU frame at
+# 161242: near pieces over 1233 car pixels) and overlapping grass / pavement tiles flip as whole tiles = 'chopped' turns (C346,
+# 160805 stair-steps). Fix (in place, no cave; Driver 1's own redundant code freed):
+#  A 0x80027EE0..F28: the 'all four SZ zero' test now sums the 4 SZ (same skip) and keeps sum >> 5 (= avg depth >> 3) at 0x20(sp).
+#  B 0x800281A4 / 0x800281B0..0x80028268: the second, identical uv copy (0x800281C0..0x80028254) is gone; the clip call and the
+#    OT insert take the head from PP: gate WP (zero block 0x800939DC; R | G << 9 | D << 18) = 0 -> s2 (Driver 1's cached head,
+#    bit for bit), else &ot[min(avg >> 3 + bias, 0xFFF)], bias = R (others) / G (model flags2 0x0400 = converter's D2 grass /
+#    water mark, CHI_C344_GRASS) / D (head [8], 4 pieces and MK 0x800939A0 != 0 = type 3; the near routine's type-3
+#    path sets MK in its free delay slot 0x8002894C, the type-4 path clears it in its load-delay nop 0x80028964).
+#  C 0x8002752C: the near band's return goes to NEARRET: with WP set it skips the cached-head write-back (the heads were not
+#    used; writing them back would drop pieces inserted into those 4 slots directly), else Driver 1's write-back.
+# Driver 1 cities: WP = 0. PS1-native (guest code + 2 RAM words; M8: the level-load code writes WP). CHI_C344_EXE=0: off.
+# WP sits above 0x800939D0 on purpose: 0x800938B0..0x800939CF is GlobalTimeStep's 0x120-byte frame when it runs with sp
+# 0x800938B0 (seen by #111: a gate word at 0x80093998 was zeroed by 0x8001CF4C 'sw t6, 0xe8(sp)').
+C344_ON = os.environ.get("CHI_C344_EXE", "1") != "0"    # default ON since #111's window 11.11. (inert while WP = 0)
+C344_WP, C344_MK = 0x800939DC, 0x800939A0      # WP = R | G << 9 | D << 18 (0 = off); MK = type-3 mark
+C344_B = 0x800281C8                                         # NEARRET, PP, then INS (falls into Driver 1's 0x80028270)
+
+
+def c344_code_a():
+    return ["lhu v0, 0(a0)", "sll t0, a2, 1", "addu t0, t0, a1", "lhu t0, 0(t0)",
+            "sll t1, a3, 1", "addu t1, t1, a1", "lhu t1, 0(t1)",
+            "sll t2, v1, 1", "addu t2, t2, a1", "lhu t2, 0(t2)",
+            "addu v0, v0, t0", "addu t1, t1, t2", "addu v0, v0, t1", "srl t0, v0, 5",
+            "beq v0, zero, 0x80028310", "sw t0, 0x20(sp)"]           # all four zero <=> sum zero (unsigned halfwords)
+
+
+def c344_code_b():
+    g = lambda a: "%d(gp)" % (a - 0x80096770)
+    return ["NEARRET:", "addiu s1, s1, 1", "bne at, zero, 0x800275e4", "nop", "j 0x8002757c", "nop",
+            "PP:", "lw t1, 0xdc0(gp)", "lw t5, " + g(C344_WP), "move t9, s2", "lhu t2, 2(fp)",
+            "beq t5, zero, PPRET", "andi t6, t5, 0x1ff", "andi t2, t2, 0x400", "beq t2, zero, PPG", "nop",
+            "srl t6, t5, 9", "andi t6, t6, 0x1ff",
+            "PPG:", "andi t2, s2, 8", "lw t0, 0x20(sp)", "beq t2, zero, PPB", "lw t3, 4(t1)",
+            "addiu t2, s3, -4", "bne t2, zero, PPB", "lw t2, " + g(C344_MK), "nop", "beq t2, zero, PPB", "nop",
+            "srl t6, t5, 18",
+            "PPB:", "addu t0, t0, t6", "slti at, t0, 0x1000", "bne at, zero, PPC", "sll t2, t0, 2",
+            "addiu t2, zero, 0x3ffc",
+            "PPC:", "addu t9, t3, t2",
+            "PPRET:", "jr ra", "nop",
+            "INS:", "jal PP", "lui v1, 0x900", "lw v0, 0(t9)", "lw a0, 0(t1)", "or v0, v0, v1", "sw v0, 0(a0)",
+            "sw a0, 0(t9)"]
+
+
+# C604 / C600 (Infrastructure #201, 22.11.; user probe 56 F16 'blue water quads through the grass' (Havana) + F11 'water shows
+# through the road' (Rio)): our water tiles (shape 0x80, no tile flag 0x0400) lie under the shore / road where a 3000 tile
+# reaches past the water's own road cells; Driver 1 draws them in its back OT slots (tile loop 0x800272E0: 0x107B -> heads
+# 0x1078 / 0x1077 / 0x107F / 0x107E) so land always covers them - but C344's per-piece sort put their NEAR-band pieces at
+# depth + G (302) in front of mid-band land tiles sorted at their far origin (+133): blue patches next to the car (runner A/B:
+# CHI_C344=0 removes them). CHI_C604_EXE=1 (default OFF): code B rewritten in the same 42 words; a near-band piece of a model
+# with flags2 0x4000 (Driver 1's water mark = our water tiles; in RAM shape 0x21) goes straight into ot[0x1078] (Driver 1's back slot of a type-0
+# water polygon; drawn before every land piece), the rest exactly as C344 (the clamp becomes '& 0xFFF': near-band pieces stay
+# far below 0x1000). Same registers as C344 (t0 / t6 / at temporaries, all clobbered by C344's own path). PS1-native.
+C604_ON = os.environ.get("CHI_C604_EXE", "0") == "1"
+
+
+def c604_code_b():
+    g = lambda a: "%d(gp)" % (a - 0x80096770)
+    return ["NEARRET:", "addiu s1, s1, 1", "bne at, zero, 0x800275e4", "nop", "j 0x8002757c", "nop",
+            "PP:", "lw t1, 0xdc0(gp)", "lw t5, " + g(C344_WP), "lw t2, 0(fp)", "beq t5, zero, PPRET", "lw t3, 4(t1)",
+            "lw t0, 0x20(sp)", "sll t6, t2, 1", "sll at, t2, 5", "bltz t6, PPC", "addiu t2, zero, 0x41e0",
+            "bgez at, PPG", "andi t6, t5, 0x1ff",
+            "srl t6, t5, 9", "andi t6, t6, 0x1ff",
+            "PPG:", "andi t2, s2, 8", "beq t2, zero, PPB", "addiu t2, s3, -4",
+            "bne t2, zero, PPB", "lw t2, " + g(C344_MK), "nop", "beq t2, zero, PPB", "nop",
+            "srl t6, t5, 18",
+            "PPB:", "addu t0, t0, t6", "andi t0, t0, 0xfff", "sll t2, t0, 2",
+            "PPC:", "jr ra", "addu t9, t3, t2",
+            "PPRET:", "jr ra", "move t9, s2",
+            "INS:", "jal PP", "lui v1, 0x900", "lw v0, 0(t9)", "lw a0, 0(t1)", "or v0, v0, v1", "sw v0, 0(a0)",
+            "sw a0, 0(t9)"]
+
+
+def c344_labels():
+    pc, lab = C344_B, {}
+    for ln in (c604_code_b() if C604_ON else c344_code_b()):
+        if ln.endswith(":"):
+            lab[ln[:-1]] = pc
+        else:
+            pc += 4
+    lab["END"] = pc
+    return lab
+
+
+def c344_patches(exe_path, force=False):
+    if not (C344_ON or force):
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    want = {0x80027EE0: 0x94820000, 0x80027F24: 0x104000FA, 0x800281A4: 0x14400006, 0x800281B0: 0x0C00A3E9,
+            0x800281C0: 0x8FA20010, 0x80028258: 0x3C030900, 0x8002826C: 0xAE440000, 0x8002752C: 0x08009D5F,
+            0x80027530: 0x26310001, 0x80028948: 0x0800A299, 0x8002894C: 0, 0x80028960: 0x8F8301C8, 0x80028964: 0}
+    bad = {hex(a): "%08X" % word(a) for a, w in want.items() if word(a) != w}
+    if bad:
+        raise RuntimeError("C344: near-tile emitter / tile loop words are not Driver 1's: %s" % bad)
+    if word(C344_WP) or word(C344_MK):
+        raise RuntimeError("C344: WP / MK words not free")
+    lab = c344_labels()
+    assert lab["END"] == 0x80028270, hex(lab["END"])
+    a = asm(0x80027EE0, c344_code_a(), end=0x80027F2C)
+    b = asm(C344_B, c604_code_b() if C604_ON else c344_code_b(), end=0x80028270)
+    out = rewrite(exe_path, 0x80027EE0, a, "C344 A: SZ sum")
+    out += rewrite(exe_path, C344_B, b, "C344 B")
+    g = lambda x: "%d(gp)" % (x - 0x80096770)
+    for adr, ln, note in ((0x800281A4, "bne v0, zero, 0x%x" % lab["INS"], "no-clip branch -> INS"),
+                          (0x800281B0, "jal 0x%x" % lab["PP"], "clip path: PP first (ra 0x800281B8)"),
+                          (0x800281B8, "jal 0x80028fa4", "the clip call (returns to 0x800281C0)"),
+                          (0x800281BC, "move a0, t9", "(delay: the piece's head)"),
+                          (0x800281C0, "j 0x80028314", "after the clip"),
+                          (0x800281C4, "addiu s0, s0, 1", "(delay: next piece)"),
+                          (0x8002752C, "j 0x%x" % lab["NEARRET"], "near band return -> NEARRET"),
+                          (0x80027530, "lw at, " + g(C344_WP), "(delay: gate WP)"),
+                          (0x8002894C, "sw sp, " + g(C344_MK), "type-3 polygon: MK != 0 (delay of j)"),
+                          (0x80028964, "sw zero, " + g(C344_MK), "type-4 polygon: MK = 0 (load-delay slot)")):
+        w = asm(adr, [ln])[0]
+        if word(adr) != w:
+            out.append((adr, word(adr), w, "C344 " + note))
+    return out
+
+
+def c344_seeds():
+    lab = c344_labels()
+    return [lab["PP"], lab["NEARRET"]]
+
+
+# --- C386 (Infrastructure #125, 12.11.; Strategy go 12.11.): Driver 2's steering grip rule for its hndType-0 / lead cars ----------------
+# wheelforces.c GetFrictionScalesDriver1 adds (2 ab + ab) x 15 (ab = autoBrake, capped 13) to the front friction share of every car whose
+# handling has hp[3] (hndType 0: the player and the chase / cutscene cars; hndType 5: lead cars) while it steers. Driver 1's StepOneCar
+# has the same code at 0x8001E010..0x8001E0C0 but only for car ids 0 / 0x17. Rewritten in place (23 words, no cave): an id other than
+# 0 / 0x17 goes straight to the wheelspin / autoBrake (car +0x17E > 0) / wheel-speed tests; Driver 1 never gives such a car an
+# autoBrake > 0 (only ProcessCarPad FUN_8001FF24 increments it, for the player's car; StepOneCar 0x8001E99C writes -1, InitCar
+# 0x8001B500 0), so every Driver 1 car runs the old path; ids 0 / 0x17 keep Driver 1's original tests word for word. The plugin
+# (u2_c386.c) writes autoBrake only for its Driver 2 mission cars (chase / tail stream cars, lead AI cars) in Driver 2 missions.
+# PS1-native (M8): the 23 words + the plugin's per-frame byte (guest code later). Grip part: CHI_C386_GRIP_EXE=1 (default OFF).
+C386_EXE_ON = os.environ.get("CHI_C386_EXE", "1") != "0"    # default ON since #125's window 13.11. (=0 off; the grip part: CHI_C386_GRIP_EXE)
+C386_GRIP_OLD = [0x3C030009, 0x8C6367F4, 0x24020016, 0x10620005, 0x24020017, 0x92A30000, 0x00000000, 0x10620005, 0x00000000, 0x8F820014,
+                 0x00000000, 0x10400021, 0x00000000, 0x8EA20100, 0x00000000, 0x1440001D, 0x00000000, 0x92A30000, 0x00000000, 0x10600003,
+                 0x24020017, 0x14620017, 0x00000000]
+
+
+def c386_code():
+    return ["lbu v1, 0(s5)", "addiu v0, zero, 0x17", "beq v1, v0, ORIG", "nop",
+            "bne v1, zero, WS", "nop",                               # a Driver 2 mission car: wheelspin / autoBrake / wheel speed
+            "ORIG:", "lui v1, 9", "lw v1, 0x67f4(v1)", "addiu v0, zero, 0x16", "beq v1, v0, GP", "addiu v0, zero, 0x17",
+            "lbu v1, 0(s5)", "nop", "beq v1, v0, WS", "nop",
+            "GP:", "lw v0, 0x14(gp)", "nop", "beq v0, zero, 0x8001e0c4", "nop",
+            "WS:", "lw v0, 0x100(s5)", "nop", "bne v0, zero, 0x8001e0c4", "nop"]
+
+
+# (#125 measured 12.11.: with the closed-loop driver the grip rule made the real chase car slower and wider - M2 lag 33 -> 46..324
+# frames, route deviation 31 -> 67..127 D1 avg - so the grip part has its own switch CHI_C386_GRIP_EXE=1, default OFF; the mass part
+# below is CHI_C386_EXE.)
+C386_GRIP_ON = os.environ.get("CHI_C386_GRIP_EXE", "0") == "1"
+
+
+def c386_patches(exe_path, force=False):
+    if not (C386_GRIP_ON or force):
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    old = [word(0x8001E010 + 4 * k) for k in range(23)]
+    if old != C386_GRIP_OLD:
+        raise RuntimeError("C386: StepOneCar's autoBrake test 0x8001E010.. is not Driver 1's")
+    new = asm(0x8001E010, c386_code(), 0x8001E06C)
+    assert len(new) == 23
+    return [(0x8001E010 + 4 * k, old[k], new[k], "C386: D2 grip rule %d" % k) for k in range(23) if old[k] != new[k]]
+
+
+# C386 part 2: Driver 2's infinite mass for its chase / cutscene car (handling.c CheckCarToCarCollisions: c1InfiniteMass =
+# CONTROL_TYPE_CUTSCENE; the stream chase car until mission.c RegisterChaseHit's budget releases it). GlobalTimeStep's car-car pair
+# starts with 'addiu t2, zero, 1 / move a2, t2' (move car s3 / car s7; C180's rewrite put them at 0x8001C9EC / F0, then C88's flag
+# block ANDs the mission / INFINITE MASS rules into them): 'jal MASS / nop'; MASS (cave R4 0x80093EC4, 10 words; NOTES '#95 C306'
+# map: R4's last 15 free words 0x80093EC4..0x80093F00, refscan dead) sets t2 = (id s3 != IMW - 1), a2 = (id s7 != IMW - 1): IMW
+# (0x80093EFC, R4's last word, plugin) = the immovable car's id + 1, 0 = none -> t2 = a2 = 1 = Driver 1 exactly. Needs C180 + C181S4.
+C386_MASS = 0x80093EC4
+C386_IMW = 0x80093EFC
+
+
+def c386_mass_code():
+    return ["lui v0, 0x8009", "lw v0, %#x(v0)" % (C386_IMW & 0xFFFF), "lbu t2, 0(s3)", "lbu a2, 0(s7)", "addiu v0, v0, -1",
+            "xor t2, t2, v0", "xor a2, a2, v0", "sltu t2, zero, t2", "jr ra", "sltu a2, zero, a2"]
+
+
+def c386_apply(out, exe_path):
+    if not C386_EXE_ON:
+        return out
+    if not (C180_ON and os.environ.get("CHI_C181S4", "1") != "0"):
+        raise RuntimeError("C386: the mass part needs C180 (pair start at 0x8001C9EC) and C181S4 (R4 cave)")
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    t2w, a2w = asm(0x8001C9EC, ["addiu t2, zero, 1"])[0], asm(0x8001C9F0, ["move a2, t2"])[0]
+    res, seen = [], 0
+    for pc, old, new, note in out:
+        if pc == 0x8001C9EC:
+            if new != t2w:
+                raise RuntimeError("C386: 0x8001C9EC is not C180's 'addiu t2, zero, 1'")
+            res.append((pc, old, asm(pc, ["jal %#x" % C386_MASS])[0], note + " -> C386 jal MASS")); seen |= 1
+        elif pc == 0x8001C9F0:
+            if new != a2w:
+                raise RuntimeError("C386: 0x8001C9F0 is not C180's 'move a2, t2'")
+            res.append((pc, old, 0, note + " -> C386 nop")); seen |= 2
+        else:
+            res.append((pc, old, new, note))
+    if seen != 3:
+        raise RuntimeError("C386: C180's pair start not found")
+    if any(pc >= C386_MASS and pc < C386_IMW + 4 for pc, _o, _n, _t in out):
+        raise RuntimeError("C386: R4 cave 0x80093EC4.. is taken")
+    cw = asm(C386_MASS, c386_mass_code())
+    assert C386_MASS + 4 * len(cw) <= C386_IMW
+    res += [(C386_MASS + 4 * k, word(C386_MASS + 4 * k), w, "C386 MASS %d" % k) for k, w in enumerate(cw)]
+    return res
+
+
+
+# --- C511 / C494 (Infrastructure #172, 18.11.; user probe 54) ------------------------------------------------------------------
+# C511 'opening the map in D2 maps drops FPS / emulation speed a lot' (snap 10: Rio map screen FPS 7, EMU 23 %). Measured (runner
+# c483_map, probe-54 build): the map screen costs 8 VBlanks of guest time per frame in Rio / Chicago (FPS(guest) 7.5; Havana 8.6,
+# LA 15): the pause loop FUN_80025C04 draws the WHOLE frozen world every frame (FUN_80025748: tiles, objects, cars, traffic) and
+# the full map 0x80057AE4 then clears it away and redraws EVERY tile (234 / 252) with an RNC2 decode + LoadImage + DrawSync and two
+# DrawSync'd prims each (one CPU-upload -> textured-draw pair per tile for the renderer). Driver 2 (pause.c / overmap.c
+# DrawFullscreenMap) draws only the map, and only the tiles on screen. Fix (exe, Driver 2 cities only = MAPD2):
+#  (1) MDRW (cave, the MAPC tail): the pause loop's draw call 0x80025C1C goes to the HUD FUN_800543D8 alone (map + its text)
+#      while the map is open (0x800967E8) in a Driver 2 city; else FUN_80025748 as before;
+#  (2) MCUL: LoadMapTile called by the full map (ra 0x80057E3C) for a tile whose top-left corner (the caller's s0 / s1) lies
+#      off the 512 x 240 screen returns before the decode / upload (its paper / map quads are clipped by the GPU anyway).
+def c511_patches(exe_path):
+    if not C511_EXE:
+        return []
+    if not C483_EXE or os.environ.get("CHI_C122") == "0":
+        raise RuntimeError("C511: needs C483's MAPC variant (CHI_C483_EXE=1: MDRW lives in its tail) and C122")
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    out = []
+    for a in range(C511_MDRW, C511_MDRW + 56, 4):
+        if word(a) != 0:
+            raise RuntimeError("C511: MDRW word %08X not free" % a)
+    # MST bit 15 (plugin: the layout has not changed for 3 drawn frames = both buffers hold this map): no draw at all; nothing
+    # else draws into the buffer while the map is open, so it keeps the map picture
+    cw = asm(C511_MDRW, ["lw at, 0x78(gp)", "lw t0, %d(gp)" % C122_MAPD2_GP, "beq at, zero, D1", "lw t1, %d(gp)" % (C483_MST - 0x80096770),
+                         "beq t0, zero, D1", "andi t1, t1, 0x8000", "bne t1, zero, SKIP", "nop", "j 0x800543d8", "nop",
+                         "SKIP:", "jr ra", "nop", "D1:", "j 0x80025748", "nop"], C511_MDRW + 56)
+    out += [(C511_MDRW + 4 * k, 0, w, "C511 MDRW %d" % k) for k, w in enumerate(cw) if w]
+    old, new = asm(0x80025C1C, ["jal 0x80025748"])[0], asm(0x80025C1C, ["jal %#x" % C511_MDRW])[0]
+    if word(0x80025C1C) != old:
+        raise RuntimeError("C511: 0x80025C1C is not the pause loop's jal 0x80025748")
+    out.append((0x80025C1C, old, new, "C511: pause loop draw -> MDRW"))
+    #  (3) DCAC: LoadMapTile's decode (0x80056384: lump base, RNC2 FUN_80026140 into 0x800BE790, LoadImage) copies the tile from
+    #      the plugin's decoded cache CACHE + idx x 512 into 0x800BE790 instead (128 words, ~0.6k cycles vs the RNC2 decode)
+    #      when CACHE != 0 (only while the map screen is open in a Driver 2 city; host-only memory, M8: the PS1 path decodes as
+    #      before). v0 = idx x 2 here; Driver 1's LoadImage setup at 0x800563A4 follows.
+    for a in range(C511_DCAC, C511_DCAC + 68, 4):
+        if word(a) != 0:
+            raise RuntimeError("C511: DCAC word %08X not free" % a)
+    cw = asm(C511_DCAC, ["lw t1, %d(gp)" % (C511_CACHE - 0x80096770), "lw v1, 0xe88(gp)", "beq t1, zero, ORIG", "sll t2, v0, 8",
+                         "addu t1, t1, t2", "lui t3, 0x800c", "addiu t3, t3, -0x1870", "addiu t4, t1, 512",
+                         "L:", "lw t5, 0(t1)", "addiu t1, t1, 4", "sw t5, 0(t3)", "bne t1, t4, L", "addiu t3, t3, 4",
+                         "j 0x800563a4", "nop", "ORIG:", "j 0x80056388", "nop"], C511_DCAC + 68)
+    out += [(C511_DCAC + 4 * k, 0, w, "C511 DCAC %d" % k) for k, w in enumerate(cw) if w]
+    old = asm(0x80056384, ["lw v1, 0xe88(gp)"])[0]
+    if word(0x80056384) != old:
+        raise RuntimeError("C511: 0x80056384 is not LoadMapTile's 'lw v1, 0xe88(gp)'")
+    out.append((0x80056384, old, asm(0x80056384, ["j %#x" % C511_DCAC])[0], "C511: LoadMapTile decode -> DCAC"))
+    cw = asm(C511_MCUL, ["lui t1, 0x8005", "addiu t1, t1, 0x7e3c", "bne ra, t1, VIS", "addiu t2, s0, 63",
+                         "sltiu t2, t2, 575", "addiu t3, s1, 63", "sltiu t3, t3, 303", "and t2, t2, t3",
+                         "bne t2, zero, VIS", "nop", "j 0x800563bc", "nop", "VIS:", "j 0x80056318", "nop"], C511_MCUL_END)
+    out += [(C511_MCUL + 4 * k, word(C511_MCUL + 4 * k), w, "C511 MCUL %d" % k) for k, w in enumerate(cw)
+            if w != word(C511_MCUL + 4 * k)]
+    return out
+
+
+# C483 (part 2): the map screen's mission-target marker 0x800BE9B4 / BC goes through FUN_80058278, whose CITY 3 branch uses LA's
+# constants (0x118, -0x1C; C122's open item); in a Driver 2 city (MAPD2) TGTC takes the plugin's words MKT (lo = X - l50, hi = Y -
+# fp, the same transform as the player's marker) instead; the drawing (FUN_8005813C marker, FUN_8005847C line) is Driver 1's.
+def c483t_patches(exe_path):
+    if not C483_EXE:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    for a in range(C483_TGTC, C483_TGTC + 48, 4):
+        if word(a) != 0:
+            raise RuntimeError("C483: TGTC word %08X not free" % a)
+    g = lambda a: a - 0x80096770
+    cw = asm(C483_TGTC, ["lw at, %d(gp)" % C122_MAPD2_GP, "lw t0, %d(gp)" % g(C483_MKT), "beq at, zero, D1", "nop",
+                         "sra t1, t0, 16", "sll t0, t0, 16", "sra t0, t0, 16", "sw t0, 0(a0)", "jr ra", "sw t1, 4(a0)",
+                         "D1:", "j 0x80058278", "nop"], C483_TGTC + 48)
+    out = [(C483_TGTC + 4 * k, 0, w, "C483 TGTC %d" % k) for k, w in enumerate(cw) if w]
+    old, new = asm(0x80058068, ["jal 0x80058278"])[0], asm(0x80058068, ["jal %#x" % C483_TGTC])[0]
+    if word(0x80058068) != old:
+        raise RuntimeError("C483: 0x80058068 is not the target marker's jal 0x80058278")
+    out.append((0x80058068, old, new, "C483: map-screen target marker -> TGTC"))
+    return out
+
+
+def c511_seeds():
+    """#172 caves to seed (seeds/ghidra_funcs.txt) in the regenerate window: C483's TGTC + C511's MCUL / MDRW / DCAC"""
+    return ([C483_TGTC] if C483_EXE else []) + ([C511_MCUL, C511_MDRW, C511_DCAC] if C511_EXE else [])
+
+
+# C494 'D2 maps minimap: zoom in 20 %': Driver 1 scales its minimap two ways - the tile mesh in FUN_8005474C (RotMatrix z, row 0
+# x 1.5 at 0x80054EB4..0x80054F04) and every marker / blip / cone / compass / pointer in WorldToOverheadMapPositions FUN_800539C8
+# (rows x 1.6 / x 1). MZF (cave, 13 words) scales all 9 elements of the matrix at v0 by MZ / 256 (zero-block word, plugin: 307 in a
+# Driver 2 city with CHI_C494, else 0 = return at once). Sites: 0x80054EB4.. rewritten to Driver 1's exact 1.5 (|3m| < 32768, so the
+# int16 round trip of the original is the identity) + jal MZF (v0 = s0 = the matrix); 0x80053AB0.. (the translation branch, 10
+# words) compacted + jal MZF with 'addiu v0, sp, 0x10' (Driver 1's next word) as its delay slot. Row 2 of the 0x8005474C matrix
+# and row 1 of the 0x800539C8 matrix only reach unused outputs (vz / vy of a vz / vy = 0 input). The plugin also shortens CITY 3's
+# compass vector (0x8008B248) by the same factor so the N keeps Driver 1's size.
+def c494_patches(exe_path):
+    if not C494_EXE:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    g = lambda a: a - 0x80096770
+    cw = asm(C494_MZF, ["lw t8, %d(gp)" % g(C494_MZ), "addiu t9, v0, 18", "beq t8, zero, RET", "move v1, v0",
+                        "L:", "lh t7, 0(v1)", "addiu v1, v1, 2", "mult t7, t8", "mflo t7", "sra t7, t7, 8",
+                        "bne v1, t9, L", "sh t7, -2(v1)", "RET:", "jr ra", "nop"], C494_MZF_END)
+    out = [(C494_MZF + 4 * k, word(C494_MZF + 4 * k), w, "C494 MZF %d" % k) for k, w in enumerate(cw)
+           if w != word(C494_MZF + 4 * k)]
+    a0, n0 = 0x80054EB4, 21
+    oldm = [word(a0 + 4 * k) for k in range(n0)]
+    exp = asm(a0, ["lh v0, 0x270(sp)", "lh a2, 0x272(sp)", "lh a1, 0x274(sp)", "sll a0, v0, 1", "addu a0, a0, v0",
+                   "sll v1, a2, 1", "addu v1, v1, a2", "sll v0, a1, 1", "addu v0, v0, a1", "sh a0, 0x270(sp)",
+                   "sll a0, a0, 16", "sra a0, a0, 17", "sh v1, 0x272(sp)", "sll v1, v1, 16", "sra v1, v1, 17",
+                   "sh v0, 0x274(sp)", "sll v0, v0, 16", "sra v0, v0, 17", "sh a0, 0x270(sp)", "sh v1, 0x272(sp)",
+                   "sh v0, 0x274(sp)"])
+    if oldm != exp:
+        raise RuntimeError("C494: 0x80054EB4.. is not Driver 1's row-0 x 1.5")
+    newm = asm(a0, ["lh v0, 0x270(sp)", "lh a2, 0x272(sp)", "lh a1, 0x274(sp)", "sll a0, v0, 1", "addu a0, a0, v0",
+                    "sll v1, a2, 1", "addu v1, v1, a2", "sll v0, a1, 1", "addu v0, v0, a1", "sra a0, a0, 1",
+                    "sra v1, v1, 1", "sra v0, v0, 1", "sh a0, 0x270(sp)", "sh v1, 0x272(sp)", "sh v0, 0x274(sp)",
+                    "jal %#x" % C494_MZF, "move v0, s0"], a0 + 4 * n0)
+    out += [(a0 + 4 * k, oldm[k], newm[k], "C494: minimap mesh matrix %d" % k) for k in range(n0) if oldm[k] != newm[k]]
+    b0, n1 = 0x80053AB0, 10
+    oldb = [word(b0 + 4 * k) for k in range(n1)]
+    expb = asm(b0, ["beq t1, zero, 0x80053ac4", "sh v0, 0x14(sp)", "sw zero, 0x24(sp)", "j 0x80053ad4", "sw zero, 0x2c(sp)",
+                    "addiu v0, zero, 0x1c0", "sw v0, 0x24(sp)", "addiu v0, zero, 0xbe", "sw v0, 0x2c(sp)", "addiu v0, sp, 0x10"])
+    if oldb != expb:
+        raise RuntimeError("C494: 0x80053AB0.. is not Driver 1's translation branch")
+    newb = asm(b0, ["sh v0, 0x14(sp)", "addiu v0, zero, 0x1c0", "beq t1, zero, T", "addiu at, zero, 0xbe", "move v0, zero",
+                    "move at, zero", "T:", "sw v0, 0x24(sp)", "sw at, 0x2c(sp)", "jal %#x" % C494_MZF, "addiu v0, sp, 0x10"])
+    out += [(b0 + 4 * k, oldb[k], newb[k], "C494: blip matrix %d" % k) for k in range(n1) if oldb[k] != newb[k]]
+    return out
+
+
+# --- C484 sprite (tree) shadows sorted under the ground in the Driver 2 cities (Infrastructure #177, 18.11.) ---------------------
+# Driver 1's sprite shadows (DrawMapPSX 0x8002CE04..: near FUN_8002BDB0 = 4 x 4 pieces at (sum of 4 SZ >> 5), far FUN_8002C29C =
+# one quad at SZ >> 3) go into the OT at index + 0x100 (the '0x400(reg)' of both addPrims). Driver 1's ground tiles sit at
+# + 0x180 / + 0x280, so its shadows lie on the ground. C255 / C344 moved the Driver 2 cities' ground to Driver 2's per-piece depth
+# (+ 176 road / + 302 grass / + 99 strips = REDRIVER2 tile.c 133 / 229 / 75 x 1.32): the shadows at + 256 now sort BEHIND most ground
+# pieces near them and are painted over piecewise (cut / missing shadows that change with the view). Driver 2 (REDRIVER2 draw.c
+# addSubdivSpriteShadow) puts a sprite shadow at its depth + 28 (= 37 at our 1.32 scale), i.e. over the tiles at that depth.
+# Fix (in place, no cave): both OT byte offsets get + SHB (zero-block word, plugin: 0 in Driver 1 cities = Driver 1 bit for bit,
+# (37 - 256) x 4 in the Driver 2 cities). Far: draw_buffer via gp (lw a3, 0xdc0(gp) = 0x80097530) and a1 = nor(t0) free the 2 words
+# for 'lw t1, SHB(gp)' + 'addu a0, a0, t1'; near: draw_buffer via gp frees 1 word, the 't2 += 0x28' moves into the load-delay
+# nop after the second OT read (t2 is not read in between). PS1-native (exe + one RAM word).
+def c484_patches(exe_path):
+    if not C484_EXE:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    g = lambda a: a - 0x80096770
+    out = []
+    a0 = 0x8002C4AC
+    old = asm(a0, ["lui a1, 0xff", "ori a1, a1, 0xffff", "lui t0, 0xff00", "lw a0, 0x54(sp)", "lui a3, 9",
+                   "lw a3, 0x7530(a3)", "lw v1, 0(a2)", "sra a0, a0, 3", "lw v0, 4(a3)", "sll a0, a0, 2", "addu v0, a0, v0"])
+    new = asm(a0, ["lui t0, 0xff00", "lw a0, 0x54(sp)", "nor a1, t0, zero", "lw a3, %d(gp)" % g(0x80097530),
+                   "lw t1, %d(gp)" % g(C484_SHB), "sra a0, a0, 3", "lw v1, 0(a2)", "sll a0, a0, 2", "lw v0, 4(a3)",
+                   "addu a0, a0, t1", "addu v0, a0, v0"])
+    for k in range(len(old)):
+        if word(a0 + 4 * k) != old[k]:
+            raise RuntimeError("C484: far sprite shadow site %08X" % (a0 + 4 * k))
+        if old[k] != new[k]:
+            out.append((a0 + 4 * k, old[k], new[k], "C484: far sprite shadow OT + SHB %d" % k))
+    b0 = 0x8002C228
+    old = asm(b0, ["lui a1, 9", "lw a1, 0x7530(a1)", "addiu t2, t2, 0x28", "lw v0, 4(a1)", "lw v1, 0(t3)", "addu v0, a0, v0",
+                   "lw v0, 0x400(v0)", "and v1, v1, s0", "and v0, v0, t8", "or v1, v1, v0", "sw v1, 0(t3)", "lw v0, 4(a1)",
+                   "and v1, t3, t8", "addu a0, a0, v0", "lw v0, 0x400(a0)", "nop"])
+    new = asm(b0, ["lw a1, %d(gp)" % g(0x80097530), "lw v1, %d(gp)" % g(C484_SHB), "lw v0, 4(a1)", "addu a0, a0, v1",
+                   "lw v1, 0(t3)", "addu v0, a0, v0",
+                   "lw v0, 0x400(v0)", "and v1, v1, s0", "and v0, v0, t8", "or v1, v1, v0", "sw v1, 0(t3)", "lw v0, 4(a1)",
+                   "addiu t2, t2, 0x28", "addu a0, a0, v0", "lw v0, 0x400(a0)", "and v1, t3, t8"])
+    for k in range(len(old)):
+        if word(b0 + 4 * k) != old[k]:
+            raise RuntimeError("C484: near sprite shadow site %08X" % (b0 + 4 * k))
+        if old[k] != new[k]:
+            out.append((b0 + 4 * k, old[k], new[k], "C484: near sprite shadow OT + SHB %d" % k))
+    return out
+
+
+def c494_seeds():
+    return [C494_MZF] if C494_EXE else []
+
+
 if __name__ == "__main__":
     import sys
     exe = sys.argv[1]
@@ -3544,3 +6217,4 @@ if __name__ == "__main__":
     elif len(sys.argv) > 2:
         open(sys.argv[2], "w", newline="\n").write(toml(exe, "model-table") + "\n")
         print("# wrote", sys.argv[2])
+

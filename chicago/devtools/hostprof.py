@@ -1,4 +1,4 @@
-"""Host sampling profiler for a running Driver_Recompiled.exe (Windows, no admin): suspends each thread every
+"""Host sampling profiler (--main: emulation thread only, ~1 kHz) for a running Driver_Recompiled.exe (Windows, no admin): suspends each thread every
 --interval ms, reads RIP, resumes; maps RIP to module (+ symbol from an lld /MAP file for the exe). Read-only.
 
   python hostprof.py PID [--secs 10] [--interval 1] [--map build-wip/Driver_Recompiled.map] [--top 40]
@@ -117,6 +117,7 @@ def main():
     ap.add_argument("--interval", type=float, default=1.0)
     ap.add_argument("--map", default=None)
     ap.add_argument("--top", type=int, default=40)
+    ap.add_argument("--main", action="store_true", help="C202: sample only the thread with the most CPU time (emulation)")
     a = ap.parse_args()
     mods = modules(a.pid)
     exe = next((m for m in mods if m[2].lower().endswith(".exe")), None)
@@ -127,6 +128,15 @@ def main():
     for tid in threads(a.pid):
         h = k32.OpenThread(THREAD_ALL, False, tid)
         if h: hs[tid] = h
+    if a.main and hs:                                  # C202: the emulation thread = most CPU over 0.5 s
+        def ttime(h):
+            c, e, k, u = (ctypes.c_ulonglong() for _ in range(4))
+            k32.GetThreadTimes(h, ctypes.byref(c), ctypes.byref(e), ctypes.byref(k), ctypes.byref(u))
+            return k.value + u.value
+        t0 = {t: ttime(h) for t, h in hs.items()}; time.sleep(0.5)
+        best = max(hs, key=lambda t: ttime(hs[t]) - t0[t])
+        hs = {best: hs[best]}
+        print("main thread %d" % best)
     ctx = (ctypes.c_byte * (CTX_SIZE + 16))()
     addr = (ctypes.addressof(ctx) + 15) & ~15
     per_thread = collections.Counter(); per_sym = collections.Counter(); per_mod = collections.Counter()

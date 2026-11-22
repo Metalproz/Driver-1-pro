@@ -12,16 +12,28 @@ def run(s):
     s.wait_world(what="start")
     s.check("felony full at the start", fel0 >= 0xF00 or s.word(0x80097708) >= 0xF00, "felony %#x at entry, %#x now" % (fel0, s.word(0x80097708)))
     counts, spc, cops = [], set(), set()
-    for _ in range(24):
+
+    def look():
         raw = s.ram(0x80098950, 0x50 * 24)
-        cops |= {i for i in range(24) if raw[i * 0x50 + 1] == 4 and 1 <= raw[i * 0x50 + 5] <= 4}
+        cops.update(i for i in range(24) if raw[i * 0x50 + 1] == 4 and 1 <= raw[i * 0x50 + 5] <= 4)
         pur = [i for i in range(24) if raw[i * 0x50 + 1] == 4 and raw[i * 0x50 + 5] > 4]
-        spc |= {i for i in pur if raw[i * 0x50 + 0x10] == 5}
-        counts.append(len(pur)); time.sleep(0.5)
+        spc.update(i for i in pur if raw[i * 0x50 + 0x10] == 5)
+        counts.append(len(pur))
+    for _ in range(24):
+        look(); time.sleep(0.5)
     spawned = s.word(0x800933E8)
     s.record("chasers", detail="over 12 s %s, spawned as chasers %d, specials among them %s" % (counts, spawned, sorted(spc)))
+    d2 = CITY in ("chicago", "havana", "vegas", "rio")
+    if d2:   # C186: at Driver 2's starts Driver 1 rejects its road candidates while the player waits (Chicago: 27 candidates,
+        n0 = len(counts)   # 7 chasers, the cop never spawns); driving brings new ones -> judge 10 s of driving too
+        h = s.car(0)[3]
+        for _ in range(10):
+            s.drive(1.0, h); look()
+        s.record("chasers driving", detail="%s, police records in pursuit %s" % (counts[n0:], sorted(cops)))
     s.check("chasers (no cap on PC)", max(counts) >= 8, "%s" % counts)
-    s.check("traffic spawns as chasers (spawn hook)", spawned >= 3, "%d spawned as chasers" % spawned)
+    # D2 cities: C184 (Driver 2's PingIn points under Nightmare) makes state-10 traffic that the vblank pass turns into
+    # chasers (not counted at spawn time)
+    s.check("traffic spawns as chasers (spawn hook)", spawned >= 3 or (d2 and max(counts) >= 8), "%d spawned as chasers" % spawned)
     s.check("Driver 1's police cars spawn and chase too", len(cops) >= 1, "police records in pursuit %s" % sorted(cops))
     s.press("start", gap=1.0); time.sleep(1.5)
     s.d.cmd("mmio_clear"); time.sleep(5.0)

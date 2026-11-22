@@ -21,6 +21,26 @@ import struct
 from cityprofile import P as _CITY   # M3: per-city profile
 SPECIAL_BY_AREA = list(_CITY.special_by_area)   # spool.c SpecialByRegion[city] (Chicago: row 0)
 SPECIALS = tuple(_CITY.specials)
+# C316 (Infrastructure #98, user probe 46: M7's vans 'not rendered properly'): CHI_C316_VAN=1 (Chicago only) adds Driver 2's
+# car 4 (the van) to the asset as one more special. Driver 2 draws a mission car target with its own external model
+# (civ_ai.c CreateStationaryCivCar matches residentCarModels[i] == model; M6 / M7 load car 4 through residentModels); here
+# the target's resident 5 is the special slot, and the plugin loads the target's model into it while a mission needs it
+# (driver_chicago.c specials_vblank + u2_spc_override, CHI_C316_SPC). Never a regional special (not in the region table:
+# SpecialByRegion only votes 8..12). Fitted van 128 verts / 143 polys (<= 150: usable()).
+# C337 (Infrastructure #103 11.11., found in C328 403 f572): CHI_C337_SPC4=1 = the same for every Driver 2 city (Driver 2's
+# model 4 in the special slot: the attract demos' residentModels[4] = 4 and missions with car 4; Havana 143 / Las Vegas 148 /
+# Rio 147 / Chicago 143 fitted polygons, all <= 150). Never regional (no normal-play change).
+if (os.environ.get("CHI_C316_VAN") == "1" and _CITY.name == "CHICAGO" or os.environ.get("CHI_C337_SPC4") == "1") and 4 not in SPECIALS:
+    SPECIALS = SPECIALS + (4,)
+# C529 (Infrastructure #183, 20.11.): CHI_C529_LEV=1 (Rio) adds Driver 2's model 12 (Rio's Take a Ride secret car, 147 fitted
+# polygons) to the asset for the plugin's PrepareSecretCar (CHI_C529, chicago/c528/c528_secret.c). Never regional (no normal-play
+# change: area_specials skips it). It needs 21 texture entries (> the profile's 18): with the switch, slot items whose CLUT (and
+# damage-twin status) is byte-identical share one slot entry (same palette, own UVs) - only for a special that would not fit.
+_NONREGIONAL = set()
+_C529_SHARE = os.environ.get("CHI_C529_LEV") == "1"
+if _C529_SHARE and _CITY.name == "RIO" and 12 not in SPECIALS:
+    SPECIALS = SPECIALS + (12,)
+    _NONREGIONAL.add(12)
 DEFAULT = _CITY.special_default  # Chicago: 10, the most common special (and D2's mission default residentModels[4])
 MARGIN = int(os.environ.get("CHI_SPECIALS_MARGIN", "0"))   # 1: also the areas loadable from its regions
 MAGIC = 0x53504331               # "1CPS"
@@ -32,6 +52,8 @@ MAGIC2 = 0x53504332              # "2CPS": R34 slot asset (+ slot header; per sp
 # textures stay until then). CHI_SPECIAL_SLOT=0: R33's area sets.
 SLOT = os.environ.get("CHI_SPECIAL_SLOT", "1") != "0"
 SLOT_W, SLOT_H, SLOT_N = 256, 128, _CITY.special_slot_entries   # M3 profile (Chicago 16)
+if _C529_SHARE and 12 in _NONREGIONAL:            # C529 (Rio's model 12: 19 distinct CLUTs): the slot page's 12 own + 19 = 31 entries
+    SLOT_N = max(SLOT_N, 19)
 # Q45 B (user 23.10.): special damage textures in the slot. Driver 2's damage shift adds the offset to U (cars.c: the
 # DENTUVS byte is added to the clut_uv0 / tpage_uv1 / uv3_uv2 words, i.e. to u0/u1/u2; twin = the texture 128 texels to
 # the RIGHT on its Driver 2 page, cf. polish_cars.attach_twins). Clean textures in the slot's columns 0..127, each
@@ -76,7 +98,7 @@ def area_specials(world) -> dict:
     ok = usable()
     for r, a2 in world["region_d2area"].items():
         v = SPECIAL_BY_AREA[a2] if 0 <= a2 < len(SPECIAL_BY_AREA) else 0
-        if v and v + 7 in ok:
+        if v and v + 7 in ok and v + 7 not in _NONREGIONAL:
             votes[world["region_area"][r]][v + 7] += 1
     return {a: c.most_common(1)[0][0] for a, c in votes.items()}
 
@@ -224,7 +246,7 @@ def slot_layout(chi, m: int, remap: dict, permanent: set, slot: dict):
         det = ti.details[p][d]
         x, y, w, h = det[2], det[3], det[4] or 256, det[5] or 256
         items.append(dict(p=p, d=d, ox=x, oy=y, ow=w, oh=h, rows=pages[p].rect(x, y, w, h), clut=pages[p].cluts[d]))
-    if len(items) > slot["n"]:
+    if len(items) > slot["n"] and not (_C529_SHARE and len({it["clut"] for it in items}) <= slot["n"]):
         raise SystemExit("special %d: %d textures > %d slot entries" % (m, len(items), slot["n"]))
     if SPECDMG:
         return _slot_layout_dmg(m, items, pages, slot)
@@ -438,19 +460,31 @@ def _slot_layout_dmg(m, items, pages, slot):
     pg = Page()
     overlay, cluts = {}, []
     kept = 0
+    share = _C529_SHARE and len(items) > slot["n"]          # C529: identical CLUT + twin status -> one entry
+    ent, twin_ents = {}, set()
     for j, (it, (x, y)) in enumerate(zip(items, pos)):
         w, h = dims2(it, sc[j])
         pg.blit(x, y, downscale(it["rows"], it["clut"], w, h))
         if j in twinned:
             pg.blit(x + DMG_OFF, y, downscale(it["twin"], it["clut"], w, h))
-        cluts.append(it["clut"])
+        key = (it["clut"], j in twinned) if share else j
+        if key not in ent:
+            ent[key] = len(cluts)
+            cluts.append(it["clut"])
+        e = ent[key]
+        if j in twinned:
+            twin_ents.add(slot["base"] + e)
         kept += w * h
-        overlay[("C", it["p"], it["d"])] = (slot["page"], slot["base"] + j, slot["x"] + x, slot["y"] + y,
+        overlay[("C", it["p"], it["d"])] = (slot["page"], slot["base"] + e, slot["x"] + x, slot["y"] + y,
                                              it["ox"], it["oy"], it["ow"], it["oh"], w, h)
+    if len(cluts) > slot["n"]:
+        raise SystemExit("special %d: %d slot entries needed > %d" % (m, len(cluts), slot["n"]))
+    if share:
+        print("C529 specials slot: model %d, %d textures share %d entries (identical CLUTs)" % (m, len(items), len(cluts)))
     texels = bytes(pg.texels[: slot["h"] * 128])
     cluts += [bytes(32)] * (slot["n"] - len(cluts))
     area = sum(it["ow"] * it["oh"] for it in items)
-    SPECDMG_INFO[m] = dict(scale=s, kept=kept / area, twinned={slot["base"] + j for j in twinned})
+    SPECDMG_INFO[m] = dict(scale=s, kept=kept / area, twinned=twin_ents)
     print("specials slot (Q45 B, damage copies at u+%d): model %d, %d textures (%d with a damage copy), scale %.3f, "
           "clean area kept %.1f %% of Driver 2 (%d of %d texels)" % (DMG_OFF, m, len(items), len(twinned), s,
                                                                    100.0 * kept / area, kept, area))
@@ -555,6 +589,8 @@ def asset(chi, world, remap_fn, cos_rows: dict, wheel: dict, zones: dict, boxes:
         else:
             c, d, low = (remap_fn(x) if x else b"" for x in models_bytes(cm, m))
         mask = 0
+        if any(a >= 32 for a in areas[m]):   # C464 (6) (#167): the runtime mask is 32 bits; area >= 32 was dropped silently
+            raise RuntimeError("C464: special %d in areas %s, the .spc.bin area mask holds 0..31" % (m, sorted(areas[m])))
         for a in areas[m]:
             if a < 32:
                 mask |= 1 << a
@@ -575,3 +611,18 @@ def asset(chi, world, remap_fn, cos_rows: dict, wheel: dict, zones: dict, boxes:
         hdr += struct.pack("<8i", slot["page"], slot["base"], slot["x"], slot["y"], slot["w"], slot["h"], slot["n"],
                            slot["w"] * slot["h"] // 2 + 32 * slot["n"])
     return hdr + body + regs
+
+
+def spt_blob(lcf: bytes, offs, specials=None) -> bytes:
+    """M3 / C82 <lev>.spt.bin: "SPT1", n, civilian reference twistRateY (D2 model 1), n x {model, twistRateY} (LCF +230).
+    C165 (Polish 31.10.) CHI_POLISH_SPTZ=1: + the twistRateZ block after the pairs (readers that stop after n pairs are
+    unaffected): civilian twistRateZ, then n x twistRateZ (LCF +232), same model order."""
+    sp = list(specials if specials is not None else SPECIALS)
+    y = lambda m: struct.unpack_from("<h", lcf, offs[m] + 230)[0]
+    z = lambda m: struct.unpack_from("<h", lcf, offs[m] + 232)[0]
+    out = struct.pack("<3i", 0x31545053, len(sp), y(1))
+    for m_ in sp:
+        out += struct.pack("<2i", m_, y(m_))
+    if os.environ.get("CHI_POLISH_SPTZ") == "1":
+        out += struct.pack("<i", z(1)) + b"".join(struct.pack("<i", z(m_)) for m_ in sp)
+    return out

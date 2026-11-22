@@ -1,0 +1,19 @@
+{
+ "what": "#77: M5 'Escape to the safehouse' - car start; legs start -> T3 (the apartment, radius 593; T2 = its 75000 zone where the cops stop coming). Driver 2 units. #78: the start is 26k from the nearest D2 straight: the off-road planner leads to the best road entry (open ground: v 4500).",
+ "mission": 5,
+ "route_from": [
+  -214362,
+  -353334
+ ],
+ "legs": [
+  {
+   "to": [
+    16646,
+    141463
+   ],
+   "road": 1,
+   "offroad": 1,
+   "v": 4500
+  }
+ ]
+}

@@ -1,0 +1,51 @@
+# C199 (Infrastructure #19 03.11.): an enabled 'PGXP Precision' Mods option wins over settings.toml [video] geometry_correction /
+# perspective_texturing (main.cpp applied the settings after the activation plugins and switched the mod back off).
+--- a/runtime/src/main.cpp
++++ b/runtime/src/main.cpp
+@@ -1205,6 +1205,8 @@
+ static int           g_video_geometry_correction   = 0;
+ static int           g_video_perspective_texturing = 0;
+ static int           g_video_pgxp_cpu_mode         = 0;
++extern "C" int g_mod_pgxp_active;     /* driver_personal C199: mod_builtin_pgxp.c */
++extern "C" int g_mod_pgxp_cpu_mode;
+ static float         g_video_pgxp_tolerance        = 0.5f;
+ static int           g_video_renderer = PSXRecompV4::DEFAULT_VIDEO_RENDERER;
+ static std::string   g_bezel_path;      /* mod-owned OpenGL margin artwork */
+@@ -13983,6 +13985,15 @@
+     /* Sub-pixel vertex precision + perspective-correct UVs. Both default off;
+      * with both off every setter below leaves the tracking caches disabled and
+      * the draw path is the faithful integer one, unchanged. */
++    /* driver_personal C199: an enabled 'PGXP Precision' Mods option wins over settings.toml [video] (its activation ran
++     * before this point and was switched back off here before). */
++    {
++        if (g_mod_pgxp_active) {
++            g_video_geometry_correction = 1;
++            g_video_perspective_texturing = 1;
++            g_video_pgxp_cpu_mode = g_mod_pgxp_cpu_mode;
++        }
++    }
+     /* Env overrides (debug/validation path, like PSX_BIOS_HLE): arm the
+      * corrections from process start so free-running (headless) boots can be
+      * measured from the first projected vertex — a TCP toggle always arrives
+--- a/runtime/src/mod_builtin_pgxp.c
++++ b/runtime/src/mod_builtin_pgxp.c
+@@ -31,10 +31,18 @@
+            strcmp(text, "true") == 0;
+ }
+ 
++/* driver_personal C199: main.cpp applies settings.toml's [video] geometry_correction / perspective_texturing AFTER the
++ * activation plugins ran, which switched this Mods option back off (launcher default false). The activation records
++ * itself here and main.cpp lets the enabled mod win over the settings (env overrides still win for validation runs). */
++int g_mod_pgxp_active = 0;
++int g_mod_pgxp_cpu_mode = 0;
++
+ static void builtin_pgxp_activate(void) {
++    g_mod_pgxp_active = 1;
++    g_mod_pgxp_cpu_mode = pgxp_option_flag("pgxp", "cpu_mode");
+     gte_geometry_correction_set(1);
+     gpu_texture_correction_set(1);   /* also arms the shadow engine */
+-    pgxp_set_cpu_mode(pgxp_option_flag("pgxp", "cpu_mode"));
++    pgxp_set_cpu_mode(g_mod_pgxp_cpu_mode);
+ }
+ 
+ PSX_MOD_CONSTRUCTOR(psx_register_builtin_pgxp_plugin) {

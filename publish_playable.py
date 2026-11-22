@@ -12,13 +12,14 @@ features), disc image, retail BIOS, the user's settings/controls, and three laun
   Play Driver.bat    normal start (resets the Chicago start to downtown)
   Play at spot.bat   choose a test spot (spots.txt, precomputed here) as the Take a Ride start
   fixpaths.ps1       rewrites the absolute BIOS/disc/memcard paths to the folder's location
+  warm.ps1           C391: run by every launcher first: 'Always keep on this device' + fetch online-only files once
 Snapshots and logs go to <folder>/dev (dp_app_dir = exe folder) and sync back to the PC.
 Saves live in <folder>/saves and are never overwritten by a publish. Dev files are not copied.
 Personal use only: the disc image and BIOS are the user's own dumps.
 """
 from __future__ import annotations
 
-import datetime, json, os, shutil, struct, subprocess, sys
+import datetime, json, os, shutil, stat, struct, subprocess, sys
 from pathlib import Path
 
 APP = Path(__file__).resolve().parent.parent
@@ -118,6 +119,59 @@ if (Test-Path $s) {
 } else { Write-Host "start set to: $name  (Take a Ride -> Los Angeles = Chicago)" }
 '''
 
+# C391 (Infrastructure #148, 15.11.): on the laptop the game's FIRST open of a file in a OneDrive Desktop folder blocked for
+# 4-31 s (Files On-Demand download and / or the virus scan of a cold file; NOTES '#147'). OneDrive's 'Always keep on this
+# device' is per PC, so the publish pins the folder here (pin_folder) AND every launcher runs warm.ps1 before the game:
+# it pins the folder (and the probes' shared _disc) on the playing PC, then reads once every game file OneDrive still
+# keeps online-only (attribute check: cheap when everything is local). Nothing pops up; text only when it fetches.
+WARM_PS1 = r"""# C391: keep this folder on this PC (OneDrive 'Always keep on this device') and fetch online-only game files once.
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$dirs = @($here)
+$disc = Join-Path (Split-Path -Parent $here) '_disc'
+if ((Split-Path -Leaf $here) -ne '_disc' -and (Test-Path $disc)) { $dirs += $disc }
+foreach ($d in $dirs) {
+  & attrib.exe +P -U "$d" 2>&1 | Out-Null
+  & attrib.exe +P -U /S /D "$d\*" 2>&1 | Out-Null
+}
+# online-only placeholders: RECALL_ON_DATA_ACCESS 0x400000, RECALL_ON_OPEN 0x40000, OFFLINE 0x1000
+$need = 0x400000 -bor 0x40000 -bor 0x1000
+$game = @('mods', 'assets', 'bios', 'disc')
+$files = @()
+foreach ($d in $dirs) {
+  $files += Get-ChildItem -LiteralPath $d -File -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.Extension -in '.exe', '.toml', '.ini', '.bin', '.cue', '.42', '.cnf', '.flag' }
+  $sub = if ($d -eq $here) { $game } else { @('.') }
+  foreach ($s in $sub) {
+    $p = Join-Path $d $s
+    if ($s -ne '.' -and (Test-Path -LiteralPath $p)) { $files += Get-ChildItem -LiteralPath $p -Recurse -File -Force -ErrorAction SilentlyContinue }
+  }
+}
+$cold = @($files | Where-Object { ([int64]$_.Attributes -band $need) -ne 0 })
+if ($cold.Count -gt 0) {
+  $mb = [math]::Round((($cold | Measure-Object Length -Sum).Sum) / 1MB)
+  Write-Host "First start after an update: getting $($cold.Count) files ($mb MB) from OneDrive, please wait ..."
+  $buf = New-Object byte[] 1048576
+  foreach ($f in $cold) {
+    try { $s = [IO.File]::OpenRead($f.FullName); while ($s.Read($buf, 0, $buf.Length) -gt 0) {}; $s.Close() } catch {}
+  }
+}
+"""
+
+
+def pin_folder(folder: Path, dry: bool = False) -> bool:
+    """C391 (#148): mark a published folder tree 'Always keep on this device' (attrib +P -U; OneDrive then keeps every file
+    local on this PC and downloads new ones at once). True when attrib accepted it. Harmless outside OneDrive."""
+    if dry or not folder.is_dir():
+        return False
+    ok = True
+    for args in (["attrib", "+P", "-U", str(folder)], ["attrib", "+P", "-U", "/S", "/D", str(folder / "*")]):
+        r = subprocess.run(args, capture_output=True, text=True, **_NOWIN)
+        if r.returncode != 0:
+            ok = False
+            print("WARNING: %s: %s" % (" ".join(args[:3]), (r.stdout + r.stderr).strip()[:200]))
+    return ok
+
+
 # every launcher first activates its Chicago package (dev client's or a probe's) from packages_store
 USE_PKG = r'''robocopy "%~dp0packages_store\{slug}\driver.chicago" "%~dp0mods\packages\driver.chicago" /MIR /NJH /NJS /NFL /NDL /NP >nul
 '''
@@ -127,6 +181,7 @@ rem Driver with Chicago (dev client copy): normal downtown start. Dev mode: F9 s
 cd /d "%~dp0"
 ''' + USE_PKG.format(slug="dev") + r'''powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0spot.ps1" default
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0fixpaths.ps1"
+if exist "%~dp0warm.ps1" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0warm.ps1"
 rem hold Tab = fast forward at 500 % (menus / loading screens)
 if not defined PSX_FAST_FORWARD_SPEED set PSX_FAST_FORWARD_SPEED=5
 start "" "%~dp0Driver_Recompiled.exe" --memcard-dir "%~dp0saves"
@@ -138,6 +193,7 @@ cd /d "%~dp0"
 ''' + USE_PKG + r'''powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0spot.ps1" %*
 if errorlevel 1 (pause & exit /b 1)
 powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0fixpaths.ps1"
+if exist "%~dp0warm.ps1" powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0warm.ps1"
 rem hold Tab = fast forward at 500 % (menus / loading screens)
 if not defined PSX_FAST_FORWARD_SPEED set PSX_FAST_FORWARD_SPEED=5
 start "" "%~dp0Driver_Recompiled.exe" --memcard-dir "%~dp0saves"
@@ -154,6 +210,56 @@ PROBE_ROOT_NAME = "Driver Probe Tests"   # user 2026-10-12: probes live in their
 # a probe copy has its package installed directly (no packages_store)
 PROBE_PLAY_BAT = PLAY_BAT.replace(USE_PKG.format(slug="dev"), "").replace("(dev client copy)", "(PROBE {name})")
 PROBE_SPOT_BAT = SPOT_BAT_T.replace(USE_PKG, "")
+
+
+def bat_set(k: str, v) -> str:
+    """C447 (#152): one cmd `set "K=V"` line (no newline). The quotes keep & | < > ^ ( ) in V literal (unquoted, a value
+    like 'a&b' ran 'b' as a command); % is doubled (a bat expands %X% even inside quotes). A '"' or a line break in V cannot
+    be written safely: refused."""
+    k, v = str(k), str(v)
+    if any(c in k + v for c in '"\r\n') or not k or "=" in k:
+        raise ValueError("run_env %r=%r cannot go into a bat set line" % (k, v))
+    return 'set "%s=%s"' % (k.replace("%", "%%"), v.replace("%", "%%"))
+
+
+def with_run_env(bat: str, run_env: dict) -> str:
+    """probes.json "run_env" (runtime switches the game reads, e.g. CHI_C212=0): `set "K=V"` lines right after the bat's
+    `cd /d` line, so a re-sync keeps them ("env" only feeds the package build)."""
+    if not run_env:
+        return bat
+    lines = "".join(bat_set(k, v) + "\n" for k, v in sorted(run_env.items()))
+    head, sep, rest = bat.partition('cd /d "%~dp0"\n')
+    return head + sep + lines + rest if sep else lines + bat
+
+
+# Ship of probe 44 (Infrastructure #70, 08.11.): the dev client's runtime switches (probes.json run_env of the approved probe)
+# live in build-dev's launcher "Driver (dev client).bat" as `set CHI_...=...` lines (the desktop shortcut runs that bat);
+# the playable copy's launchers get the same lines, so the laptop plays exactly like the dev client.
+DEV_BAT = APP / "Driver (dev client).bat"
+
+
+def dev_run_env() -> dict:
+    """`set CHI_K=V` / `set "CHI_K=V"` (and PSX_*, C519) lines of the dev client's bat (runtime switches the game reads by getenv); {}
+    without the bat. C447 (#152): the quoted form (what with_run_env writes now) is read too, %% back to %."""
+    if not DEV_BAT.exists():
+        return {}
+    return parse_bat_sets(DEV_BAT.read_text(encoding="ascii", errors="replace"))
+
+
+def parse_bat_sets(text: str) -> dict:
+    """CHI_* / PSX_* switches of `set K=V` and `set "K=V"` lines (C447 #152; quoted: everything up to the last quote).
+    C519 (#178): PSX_* too (runtime switches such as probe 54's PSX_C473_HOSTSTALL=1 were dropped from the playable
+    launchers once a probe's run_env reached the dev client's bat). Only lines that start with `set` count, so the
+    launchers' own `if not defined PSX_FAST_FORWARD_SPEED set ...` line is not a switch."""
+    import re
+    out = {}
+    for q, k, v in re.findall(r'(?mi)^[ \t]*set[ \t]+("?)((?:CHI|PSX)_[A-Z0-9_]+)=([^\r\n]*?)[ \t]*\r?$', text):
+        if q:
+            if not v.endswith('"'):
+                continue                                     # malformed quoted line: not a switch we wrote
+            v = v[:-1].replace("%%", "%")
+        out[k] = v
+    return out
 # the probes share one disc image in '<root>/_disc' (747 MB) instead of one per probe
 PROBE_FIXPATHS_PS1 = (FIXPATHS_PS1
     .replace(r"$fw = $here -replace '\\', '/'",
@@ -191,9 +297,144 @@ def all_probes() -> dict:
                          "night": APP / "driver_personal" / "chicago" / p["night"] if p.get("night") else None,   # slot: night LEV (CHI_NIGHT)
                          "menu": p.get("menu"),   # slot: "pages" = two-page Take a Ride menu (CHI_MENU_PAGES=1)
                          "env": {k: str(v) for k, v in p.get("env", {}).items()},   # extra package-build switches
+                         # runtime switches read by the game (e.g. CHI_C212=0): `set K=V` lines in the probe bats
+                         "run_env": {k: str(v) for k, v in p.get("run_env", {}).items()},
                          # R27: 3 = the copy carries and requires all 3 discs (default for new probes); 1 = Driver 1 only
-                         "discs": int(p.get("discs", 1 if name in LEGACY_ONE_DISC else 3))}
+                         "discs": int(p.get("discs", 1 if name in LEGACY_ONE_DISC else 3)),
+                         # C402 (#133): the exe this probe was published with; sync never overwrites it with another
+                         "exe_md5": str(p.get("exe_md5") or "").lower()}
     return out
+
+
+MD5_CACHE = PROBE_PKG_BUILD / "md5_cache.json"   # C519 (#178): path + size + mtime_ns -> md5 (like C225S_CACHE)
+_md5_mem: dict = {}
+
+
+def _md5(f: Path) -> str:
+    """md5 of a file, streamed in 4 MB chunks. C519 (#178): cached per path + size + mtime_ns (in memory and in MD5_CACHE,
+    one entry per path), so a sync no longer hashes every 40 MB probe / build exe twice per probe."""
+    import hashlib
+    st = Path(f).stat()                                       # a missing file raises, as before
+    key = "%s|%d|%d" % (str(Path(f).resolve()).lower(), st.st_size, st.st_mtime_ns)
+    if key in _md5_mem:
+        return _md5_mem[key]
+    try:
+        disk = json.loads(MD5_CACHE.read_text(encoding="utf-8")) if MD5_CACHE.exists() else {}
+    except (OSError, ValueError):
+        disk = {}
+    if isinstance(disk.get(key), str) and len(disk[key]) == 32:
+        _md5_mem[key] = disk[key]
+        return disk[key]
+    h = hashlib.md5()
+    with open(f, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 22), b""):
+            h.update(chunk)
+    _md5_mem[key] = h.hexdigest()
+    disk = {k: v for k, v in disk.items() if not k.startswith(key.split("|")[0] + "|")}   # one entry per path
+    disk[key] = _md5_mem[key]
+    try:
+        MD5_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        MD5_CACHE.write_text(json.dumps(disk, indent=0, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass                                                  # the cache is only a speed-up
+    return _md5_mem[key]
+
+
+def exe_guard(name: str, p: dict, exe_dir: Path, dest: Path) -> str | None:
+    """C402 (#133): None = publishing this probe is safe; else the reason it is refused (folder left untouched).
+    - pinned (probes.json exe_md5, full md5 or >= 8-hex prefix): the build's exe must still be that exe;
+    - not pinned: an existing folder whose exe differs from the build's is never overwritten (pin to allow)."""
+    src = _md5(exe_dir / "Driver_Recompiled.exe")
+    pin = p.get("exe_md5") or ""
+    cur = _md5(dest / "Driver_Recompiled.exe") if (dest / "Driver_Recompiled.exe").exists() else None
+    if pin and (len(pin) < 8 or not src.startswith(pin)):
+        return ("REFUSED probe %r: pinned to exe %s, but %s now has %s; folder untouched (publish a new probe entry, or "
+                "change its exe_md5 on purpose)" % (name, pin, exe_dir.name, src[:8]))
+    if cur and cur != src and not pin:
+        return ("REFUSED probe %r: its published exe %s differs from %s's %s and the entry has no exe_md5 pin; folder "
+                "untouched (set \"exe_md5\": \"%s\" to replace it on purpose)" % (name, cur[:8], exe_dir.name, src[:8], src))
+    return None
+
+
+def package_guard(name: str, exe_dir: Path) -> str | None:
+    """C447 (#152): a probe build brings ALL its mod packages itself (build-dev's are skipped when exe_dir != DEV, C225),
+    so a build folder without mods/packages/driver.personal would publish a copy without driver.personal (Driver 1 Pro,
+    skip intro, unlock all ...). None = fine; else the refusal (folder untouched, the run fails at the end)."""
+    pkgs = exe_dir / "mods" / "packages"
+    if not any(pkgs.glob("driver.personal/*/manifest.toml")):
+        return ("REFUSED probe %r: build %s has no %s; folder untouched (install the mod packages into the build, e.g. "
+                "copy build-dev's mods/packages without driver.chicago)" % (name, exe_dir, pkgs / "driver.personal"))
+    return None
+
+
+# C413 (#139): the user's own files in a probe folder. Once a probe folder exists, a publish (plain sync or --only) never
+# overwrites them: they were carried from the previous probe or changed by the user (saves are guarded separately).
+PROBE_USER_FILES = ("settings.toml", "input.ini", "keybinds.ini", "game_options.toml", "mods/state.toml")
+
+
+PROBE_BACKUP_FILES = PROBE_USER_FILES + ("saves",)     # C447 (#152): what a leaving probe folder's backup carries
+
+
+def probe_root() -> Path:
+    """'<Desktop>/Driver Probe Tests' (CHI_PROBE_ROOT overrides: tests)"""
+    return Path(os.environ["CHI_PROBE_ROOT"]) if os.environ.get("CHI_PROBE_ROOT") else desktop() / PROBE_ROOT_NAME
+
+
+def _user_files(old: Path) -> list:
+    out = []
+    for rel in PROBE_BACKUP_FILES:
+        src = old / rel
+        out += sorted(f for f in src.rglob("*") if f.is_file()) if src.is_dir() else [src] if src.is_file() else []
+    return out
+
+
+def _backup_probe_user_data(old: Path) -> Path | None:
+    """C402 (#133): before a retired probe folder is removed, its user data (saves, settings, controls, Mods state =
+    PROBE_BACKUP_FILES) is copied to app/dev/probe_saves_backup_auto/<name>_<time> (snapshots are kept separately).
+    Returns the backup folder (None: nothing to back up)."""
+    bk = APP / "dev" / "probe_saves_backup_auto" / ("%s_%s" % (old.name.replace(" ", "_"),
+                                                              datetime.datetime.now().strftime("%Y%m%d_%H%M%S")))
+    files = _user_files(old)
+    for f in files:
+        (bk / f.relative_to(old)).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, bk / f.relative_to(old))
+    if files:
+        print("kept user data of %s: %d files -> %s" % (old.name, len(files), bk))
+    return bk if files else None
+
+
+def retire_probe_folder(old: Path) -> str | None:
+    """C447 (#152): the ONE cleanup for a probe folder that leaves (publish_probes: entry no longer in probes.json;
+    probes.py retire NAME). The caller has checked that its exe is not running. The user's snapshots -> app/dev/dumps/
+    probe_<name>_<snap>; user data backed up (_backup_probe_user_data) and compared file by file BEFORE anything is
+    removed; then the folder goes (OneDrive's empty dirs too). None = done; else why the folder was kept."""
+    dumps = old / "dev" / "dumps"                            # the user's snapshots survive the probe
+    for snap in (sorted(dumps.iterdir()) if dumps.exists() else []):
+        keep = APP / "dev" / "dumps" / ("probe_%s_%s" % (old.name.replace(" ", "_"), snap.name))
+        if snap.is_dir() and not keep.exists():
+            shutil.copytree(snap, keep)
+            print("kept user snapshot:", keep.name)
+    bk = _backup_probe_user_data(old)
+    for f in _user_files(old):                               # verify the backup before anything is removed
+        b = bk / f.relative_to(old) if bk else None
+        if b is None or not b.is_file() or b.read_bytes() != f.read_bytes():
+            return "backup of %s incomplete (%s); folder kept" % (old.name, f)
+    shutil.rmtree(old, ignore_errors=True)
+    for dp, dns, fns in os.walk(old, topdown=False):         # OneDrive can leave empty dirs behind
+        if not fns:
+            try:
+                os.rmdir(dp)
+            except OSError:
+                pass
+    print("removed probe folder:", old, "| still there:", old.exists())
+    return None
+
+
+def write_probe_readme(root: Path, plist: dict) -> None:
+    (root / "README.txt").write_text(
+        "Probe tests: test levels / test builds that are NOT in the dev client yet. One folder per probe,\n"
+        "each self-contained (own exe, own saves). Use 'Play probe at spot.bat' inside a folder.\n\n" +
+        "".join("- %s: %s\n" % (n, p["what"]) for n, p in plist.items()), encoding="utf-8")
 
 
 def probes() -> dict:
@@ -242,16 +483,19 @@ def three_disc_game_toml(path: Path) -> None:
     path.write_text(nl.join(lines) + nl, encoding="utf-8", newline="")
 
 
+_NOWIN = {"creationflags": 0x08000000} if os.name == "nt" else {}   # CREATE_NO_WINDOW: nothing pops up (#133)
+
+
 def desktop() -> Path:
     out = subprocess.run(["powershell", "-NoProfile", "-Command", "[Environment]::GetFolderPath('Desktop')"],
-                         capture_output=True, text=True).stdout.strip()
+                         capture_output=True, text=True, **_NOWIN).stdout.strip()
     return Path(out)
 
 
 def running_from(folder: Path) -> bool:
     out = subprocess.run(["powershell", "-NoProfile", "-Command",
                           "Get-CimInstance Win32_Process -Filter \"Name='Driver_Recompiled.exe'\" | "
-                          "ForEach-Object { $_.ExecutablePath }"], capture_output=True, text=True).stdout
+                          "ForEach-Object { $_.ExecutablePath }"], capture_output=True, text=True, **_NOWIN).stdout
     return any(str(folder).lower() in line.lower() for line in out.splitlines())
 
 
@@ -286,7 +530,7 @@ STABLE_S = 120
 
 def source_stamp() -> tuple[str, float]:
     """Fingerprint of what the copy depends on + the newest change time."""
-    files = [DEV / "Driver_Recompiled.exe", DEV / "mods/state.toml", SPOTS, PROBES_FILE,
+    files = [DEV / "Driver_Recompiled.exe", DEV / "mods/state.toml", SPOTS, PROBES_FILE, DEV_BAT,
              *sorted((DEV / "mods/packages").rglob("manifest.toml")),
              *sorted((DEV / "mods/packages").rglob("*.lev")),
              *[p["lev"] for p in probes().values()]]
@@ -299,6 +543,29 @@ def source_stamp() -> tuple[str, float]:
 OFF_FEATURES = ("quick-city-select",)
 
 
+def prune_packages(dest: Path, src_pkgs: Path, dry: bool) -> None:
+    """C225 / Q101 (Strategy 07.11.): remove package folders from a published copy's mods/packages that its source build no
+    longer ships (C224 r2 cd-speed / bezel, Q101 pgxp / gpu-renderer). driver.chicago (the probe's / store package) stays.
+    A state that still names a removed package is harmless (the resolver walks installed packages only)."""
+    have = dest / "mods" / "packages"
+    if not src_pkgs.exists() or not have.exists():
+        return
+    keep = {x.name for x in src_pkgs.iterdir() if x.is_dir()} | {"driver.chicago"}
+    for x in have.iterdir():
+        if x.is_dir() and x.name not in keep:
+            print("prune package %s (not in %s)" % (x.name, src_pkgs))
+            if not dry:
+                def _retry(func, path, _exc):                 # OneDrive marks files read-only: clear the flag, retry once
+                    os.chmod(path, stat.S_IWRITE)
+                    func(path)
+                try:
+                    shutil.rmtree(x, onerror=_retry)
+                except OSError as e:
+                    print("WARNING: could not prune %s: %s" % (x, e))
+                if x.exists():
+                    print("WARNING: %s is still there - remove it by hand (game or OneDrive holding it?)" % x)
+
+
 def force_off(state_path: Path) -> None:
     """Disable the OFF_FEATURES in a published mods/state.toml."""
     if not state_path.exists():
@@ -306,7 +573,143 @@ def force_off(state_path: Path) -> None:
     t = state_path.read_text(encoding="utf-8")
     for f in OFF_FEATURES:
         t = t.replace('id = "%s"\nenabled = true' % f, 'id = "%s"\nenabled = false' % f)
-    state_path.write_text(t, encoding="utf-8")
+    t = migrate_uncap(t)
+    t = migrate_c224(t, state_path.parent.parent / "settings.toml")
+    t = migrate_c225s(t, state_path.parent.parent / "settings.toml", state_path.parent.parent / "Driver_Recompiled.exe")
+    if t != state_path.read_text(encoding="utf-8"):     # C413: no rewrite of an unchanged (user) state
+        state_path.write_text(t, encoding="utf-8")
+
+
+C225S_CACHE = PROBE_PKG_BUILD / "c225s_marker_cache.json"   # C447 (#152): exe path + size + mtime -> marker found
+_c225s_mem: dict = {}
+
+
+def exe_has_c225s(exe: Path) -> bool:
+    """True when the exe contains the string CHI_C225S (Settings' Vulkan). C447 (#152): the answer is cached per path +
+    size + mtime_ns (in memory and in C225S_CACHE), so a publish no longer reads every 40 MB exe again; the scan streams
+    the file in 4 MB chunks (overlap = marker length - 1) instead of reading it whole."""
+    try:
+        st = exe.stat()
+    except OSError:
+        return False
+    key = "%s|%d|%d" % (str(exe.resolve()).lower(), st.st_size, st.st_mtime_ns)
+    if key in _c225s_mem:
+        return _c225s_mem[key]
+    try:
+        disk = json.loads(C225S_CACHE.read_text(encoding="utf-8")) if C225S_CACHE.exists() else {}
+    except (OSError, ValueError):
+        disk = {}
+    if key in disk:
+        _c225s_mem[key] = bool(disk[key])
+        return _c225s_mem[key]
+    mark, found, tail = b"CHI_C225S", False, b""
+    with open(exe, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 22), b""):
+            if mark in tail + chunk:
+                found = True
+                break
+            tail = chunk[-(len(mark) - 1):]
+    _c225s_mem[key] = found
+    disk = {k: v for k, v in disk.items() if not k.startswith(key.split("|")[0] + "|")}   # one entry per path
+    disk[key] = found
+    try:
+        C225S_CACHE.parent.mkdir(parents=True, exist_ok=True)
+        C225S_CACHE.write_text(json.dumps(disk, indent=0, sort_keys=True), encoding="utf-8")
+    except OSError:
+        pass                                                  # the cache is only a speed-up
+    return found
+
+
+def migrate_c225s(t: str, settings: Path | None = None, exe: Path | None = None) -> str:
+    """C225 / Q101 (Infrastructure #56, user 07.11.): the renderer and PGXP moved into Settings; the Mods packages
+    'GPU renderer (enhanced)' (psx.enhancement.gpu-renderer) and 'PGXP Precision' (psx.enhancement.pgxp) left the build.
+    An ENABLED old option moves into settings.toml [video]: GPU renderer -> renderer = "vulkan", supersampling = its scale,
+    geometry_correction = perspective_texturing = its pgxp; PGXP Precision on -> both PGXP keys true. Then both packages'
+    entries leave the state. Variant 'beetle' is not carried (Beetle is only reachable by --renderer vulkan-beetle now).
+    Runs only when the copy's exe knows Settings' Vulkan (the string CHI_C225S in it): an older exe would refuse Vulkan from
+    settings.toml and still read the Mods options. Idempotent: a migrated state has no entries left to move."""
+    import re
+    if exe is not None and not exe_has_c225s(exe):
+        return t
+    blk_re = r'(?s)\n?\[\[feature\]\]\npackage_id = "%s"\nid = "%s"\n.*?(?=\n\[\[|\Z)'
+    keys = {}
+    g = re.search(blk_re % (r"psx\.enhancement\.gpu-renderer", "gpu-renderer"), t)
+    if g and re.search(r'(?m)^enabled\s*=\s*true', g.group(0)):
+        sc = re.search(r'(?m)^scale\s*=\s*"?(\d+)"?', g.group(0))
+        pg = re.search(r'(?m)^pgxp\s*=\s*"?(true|false)"?', g.group(0))
+        keys["renderer"] = '"vulkan"'
+        keys["supersampling"] = sc.group(1) if sc else "2"
+        keys["geometry_correction"] = keys["perspective_texturing"] = pg.group(1) if pg else "false"
+    p = re.search(blk_re % (r"psx\.enhancement\.pgxp", "pgxp"), t)
+    if p and re.search(r'(?m)^enabled\s*=\s*true', p.group(0)):
+        keys["geometry_correction"] = keys["perspective_texturing"] = "true"
+    if keys and settings is not None:
+        s = settings.read_text(encoding="utf-8", errors="replace") if settings.exists() else "[video]\n"
+        if not re.search(r'(?m)^\[video\]', s):
+            s = "[video]\n" + s
+        for k, v in keys.items():
+            s, n = re.subn(r'(?m)^(%s\s*=\s*).*$' % k, lambda m: m.group(1) + v, s)
+            if not n:
+                s = re.sub(r'(?m)^\[video\][ \t]*$', lambda m: m.group(0) + "\n%s = %s" % (k, v), s, count=1)
+        settings.write_text(s, encoding="utf-8")
+    t = re.sub(r'(?s)\n?\[\[(?:package|feature)\]\]\n(?:package_id = |id = )"psx\.enhancement\.(?:gpu-renderer|pgxp)"\n'
+               r'.*?(?=\n\[\[|\Z)', "", t)
+    return t
+
+
+def migrate_c224(t: str, settings: Path | None = None) -> str:
+    """C224 (Infrastructure #55, user 07.11.): Mods cleanup. Feature ids are unchanged, so an old state keeps working as is;
+    this only tidies it: (1) driver.chicago model-table (the Driver 1 Pro engine, now hidden, required) is switched back on
+    if a state had it off; (2) the removed driver.personal entries quick-city-select ('Start at City Select') and on-foot
+    (now part of Driver 1 Pro = chicago-slot) are dropped; (3) the launcher's Settings rows Rewind buffer / interval are
+    gone, so a non-default settings.toml [video] rewind_depth / rewind_interval moves into the Mods 'Rewind' options
+    (depth / interval) unless the state already has them; (4) r2: CD Speed / Bezel Artwork entries are dropped (packages no
+    longer in the build). chicago-slot (Driver 1 Pro) keeps whatever the state says. CLI: python publish_playable.py --migrate-state PATH."""
+    import re
+    t = t.replace('id = "model-table"\nenabled = false', 'id = "model-table"\nenabled = true')
+    t = re.sub(r'(?s)\n\[\[feature\]\]\npackage_id = "driver\.personal"\nid = "(?:quick-city-select|on-foot)"\n.*?(?=\n\[\[|\Z)',
+               "", t)
+    # C224 r2 (user Q95 / Q96): CD Speed and Bezel Artwork are no longer in the build (manifest_overlay *.remove): their
+    # package selections and feature entries go (an orphaned entry is ignored anyway; CD Speed = normal drive speed)
+    t = re.sub(r'(?s)\n\[\[(?:package|feature)\]\]\n(?:package_id = |id = )"psx\.(?:enhancement\.cd-speed|presentation\.bezel)"\n'
+               r'.*?(?=\n\[\[|\Z)', "", t)
+    if settings is not None and settings.exists():
+        s = settings.read_text(encoding="utf-8", errors="replace")
+        vals = {}
+        for key, opt, default in (("rewind_depth", "depth", 50), ("rewind_interval", "interval", 15)):
+            m = re.search(r'(?m)^\s*%s\s*=\s*(\d+)' % key, s)
+            if m and int(m.group(1)) != default:
+                vals[opt] = m.group(1)
+        blk = re.search(r'(?s)\[\[feature\]\]\npackage_id = "driver\.personal"\nid = "rewind"\n.*?(?=\n\[\[|\Z)', t)
+        if vals and not (blk and re.search(r'(?m)^(depth|interval)\s*=', blk.group(0))):
+            vtxt = "[feature.values]\n" + "".join('%s = "%s"\n' % kv for kv in vals.items())
+            if blk:
+                b = blk.group(0).rstrip("\n")
+                b = b + "\n" + vtxt if "[feature.values]" not in b else b.replace("[feature.values]\n", vtxt, 1)
+                t = t[:blk.start()] + b.rstrip("\n") + t[blk.end():]
+            else:
+                t = t.rstrip("\n") + '\n\n[[feature]]\npackage_id = "driver.personal"\nid = "rewind"\nenabled = true\n' + vtxt
+    return t
+
+
+def migrate_uncap(t: str) -> str:
+    """Q86 A (user 03.11.): 'Uncap CPU' lost its CPU % option (on = adaptive speed). An old Mods state with the feature on and
+    cpu_percent <= 100 becomes off, > 100 stays on; the stale cpu_percent value is dropped (else the plugin's fallback reading
+    of it would keep a re-enabled feature off). CLI: python publish_playable.py --migrate-state PATH."""
+    import re
+
+    def fix(m):
+        blk = m.group(0)
+        v = re.search(r'cpu_percent\s*=\s*"?(\d+)"?', blk)
+        if not v:
+            return blk
+        if int(v.group(1)) <= 100:
+            blk = blk.replace("enabled = true", "enabled = false")
+        blk = re.sub(r'(?m)^values\s*=\s*\{\s*cpu_percent\s*=\s*"?\d+"?\s*\}[ \t]*\n?', "", blk)
+        blk = re.sub(r'(?m)^\[feature\.values\][ \t]*\ncpu_percent\s*=\s*"?\d+"?[ \t]*(\n|$)', "", blk)
+        blk = re.sub(r'(?m)^cpu_percent\s*=\s*"?\d+"?[ \t]*(\n|$)', "", blk)
+        return blk
+    return re.sub(r'(?s)id = "uncap-gpu"\n.*?(?=\n\[\[|\Z)', fix, t)
 
 
 def probe_package(p: dict) -> Path:
@@ -325,8 +728,12 @@ def probe_package(p: dict) -> Path:
             return [str(f.resolve()), f.stat().st_size, int(f.stat().st_mtime)] if f.is_file() else v
         except (OSError, ValueError):
             return v
+    # C224 fix (#55, probe 44): the package's on-foot claim follows THIS build's driver.personal manifest (it ships with the
+    # probe); the package lives in devtest/_probe_pkgs, where no sibling manifest exists. The manifest is part of the stamp.
+    personal = Path(p["build"]) / "mods" / "packages" / "driver.personal" / "1.0.0" / "manifest.toml"
     env_stamp = json.dumps({"env": {k: _fid(v) for k, v in p.get("env", {}).items()}, "lev": _fid(p["lev"]),
-                            "night": _fid(p.get("night")), "slot": p.get("slot"), "menu": p.get("menu")},
+                            "night": _fid(p.get("night")), "slot": p.get("slot"), "menu": p.get("menu"),
+                            "personal": _fid(personal)},
                            sort_keys=True, default=str)
     stamp_file = built.parent / "probe_env.json"
     same_env = stamp_file.exists() and stamp_file.read_text(encoding="utf-8") == env_stamp
@@ -334,7 +741,8 @@ def probe_package(p: dict) -> Path:
         sys.path.insert(0, str(APP / "driver_personal" / "chicago" / "devtools"))
         import dt
         shutil.rmtree(built.parent, ignore_errors=True)
-        old = {k: os.environ.get(k) for k in ("CHI_SLOT", "CHI_NIGHT", "CHI_MENU_PAGES", *p.get("env", {}))}
+        old = {k: os.environ.get(k) for k in ("CHI_SLOT", "CHI_NIGHT", "CHI_MENU_PAGES", "CHI_PERSONAL_MANIFEST", *p.get("env", {}))}
+        os.environ["CHI_PERSONAL_MANIFEST"] = str(personal)
         os.environ.update(p.get("env", {}))
         if p.get("slot"):
             os.environ["CHI_SLOT"] = "1"
@@ -354,57 +762,87 @@ def probe_package(p: dict) -> Path:
     return built.parent
 
 
-def publish_probes(dry: bool, spots_only: bool) -> None:
+def publish_probes(dry: bool, spots_only: bool, only: str | None = None) -> None:
     """One self-contained copy per probe in '<Desktop>/Driver Probe Tests/<name>': the probe's own exe (build-dev
     or a test build, frozen at publish time) + build-dev's runtime + the probe's Chicago package + launchers.
     OneDrive syncs it to the laptop; the dev client copy is never touched. spots_only (the scheduled task): only
     refresh the spot list, so a test build that is still being worked on never reaches a published probe."""
-    root = Path(os.environ["CHI_PROBE_ROOT"]) if os.environ.get("CHI_PROBE_ROOT") else desktop() / PROBE_ROOT_NAME
+    root = probe_root()
     plist = all_probes()
-    if not spots_only and any(p["discs"] == 3 for p in plist.values()):
+    failed = []                                             # C447 (#152): refusals that must fail the run loudly
+    # C402 (#133): --only NAME publishes that one probe; every other probe folder (and package build) stays untouched
+    if only is not None and only not in plist:
+        raise SystemExit("--only %r: no such probe in %s (or its level is missing)" % (only, PROBES_FILE))
+    work = {only: plist[only]} if only is not None else plist
+    if not spots_only and any(p["discs"] == 3 for p in work.values()):
         copied3 = copy_d2_discs(root / "_disc", dry)
         print("Driver 2 discs in %s: %.1f MB %s" % (root / "_disc", copied3 / 1e6, "to copy" if dry else "copied"))
     table = spot_table()
-    for name, p in plist.items():
+    pin_disc = False
+    for name, p in work.items():
         dest = root / name
         if running_from(dest):
             print("probe %r is running, skipped" % name)
+            if only is not None:                            # C519 (#178): --only NAME asked for exactly this probe
+                failed.append("probe %r is running from %s, not published" % (name, dest))
             continue
         if spots_only:
             if dest.exists() and not dry:
                 (dest / "spots.txt").write_text(table, encoding="utf-8")
             continue
         exe_dir = p["build"] if (p["build"] / "Driver_Recompiled.exe").exists() else DEV
+        refused = exe_guard(name, p, exe_dir, dest) or package_guard(name, exe_dir)
+        if refused:
+            print(refused)
+            # a broken build always fails the run; an exe_guard refusal fails it when --only NAME asked for exactly this
+            # probe (C519 #178: it exited 0 with nothing published). A plain sync keeps the exe_guard refusals of older
+            # pinned probes as notes (their build has moved on by design).
+            if refused.startswith("REFUSED probe %r: build" % name) or only is not None:
+                failed.append(refused)
+            continue
         copied = 0
+        existing = (dest / "Driver_Recompiled.exe").exists()      # C413: an existing probe folder keeps its user files
+        keep_user = {f for f in PROBE_USER_FILES if existing and (dest / f).exists()}
+        if keep_user:
+            print("probe %r: user files kept: %s" % (name, ", ".join(sorted(keep_user))))
         for f in RUNTIME_FILES:
             src = exe_dir / f if (exe_dir / f).exists() else DEV / f
-            if src.exists():
+            if src.exists() and f not in keep_user:
                 copied += copy_file(src, dest / f, dry)
         chi_pkg = DEV / "mods" / "packages" / "driver.chicago"
+        dev_pkgs = DEV / "mods" / "packages"
         for d in RUNTIME_DIRS:
             for src in (DEV / d).rglob("*"):
-                if src.is_file() and chi_pkg not in src.parents:
+                # C225 / Q101 (Strategy 07.11.): a probe build brings ALL its mod packages itself; build-dev's must not
+                # put back the ones the probe build leaves out (C224 r2 cd-speed / bezel, Q101 pgxp / gpu-renderer)
+                if exe_dir != DEV and dev_pkgs in src.parents:
+                    continue
+                if src.is_file() and chi_pkg not in src.parents and src.relative_to(DEV).as_posix() not in keep_user:
                     copied += copy_file(src, dest / d / src.relative_to(DEV / d), dry)
         if exe_dir != DEV:      # the probe's build brings its own mod manifests (new features/options), not build-dev's
             pkgs = exe_dir / "mods" / "packages"
             for src in pkgs.rglob("*") if pkgs.exists() else ():
                 if src.is_file() and "driver.chicago" not in src.relative_to(pkgs).parts:
                     copied += copy_file(src, dest / "mods" / "packages" / src.relative_to(pkgs), dry)
+        prune_packages(dest, exe_dir / "mods" / "packages", dry)
         if not dry:
             active = dest / "mods" / "packages" / "driver.chicago"
             shutil.rmtree(active, ignore_errors=True)
             shutil.copytree(probe_package(p), active, dirs_exist_ok=True)
             st = dest / "mods" / "state.toml"
-            t = st.read_text(encoding="utf-8").replace(     # old engine test (Miami copy), never for play
+            t0 = st.read_text(encoding="utf-8")
+            t = t0.replace(     # old engine test (Miami copy), never for play
                 'id = "test-bigmiami"\nenabled = true', 'id = "test-bigmiami"\nenabled = false')
-            st.write_text(t, encoding="utf-8")
+            if t != t0:                                     # C413: rewrite only on a change (a carried state stays as is)
+                st.write_text(t, encoding="utf-8")
             force_off(st)
             if p.get("slot"):                               # Chicago in its own row: chicago-slot instead of chicago-la
                 t = st.read_text(encoding="utf-8").replace(
                     'id = "chicago-la"\nenabled = true',
                     'id = "chicago-slot"\nenabled = true\n[feature.values]\ncity = "la"')
                 assert 'id = "chicago-slot"' in t, "chicago-la feature block not found in state.toml"
-                st.write_text(t, encoding="utf-8")   # row 3 = original LA, row 5 = Chicago
+                if t != st.read_text(encoding="utf-8"):     # C413: a carried state that has it already stays as is
+                    st.write_text(t, encoding="utf-8")   # row 3 = original LA, row 5 = Chicago
         for src in DISC_SRC:
             copied += copy_file(src, root / "_disc" / src.name, dry)
         copied += copy_file(BIOS, dest / "bios" / BIOS.name, dry)
@@ -419,14 +857,17 @@ def publish_probes(dry: bool, spots_only: bool) -> None:
             (dest / "fixpaths.ps1").write_text(PROBE3_FIXPATHS_PS1 if p["discs"] == 3 else PROBE_FIXPATHS_PS1,
                                                encoding="utf-8")
             (dest / "spot.ps1").write_text(SPOT_PS1, encoding="utf-8")
+            (dest / "warm.ps1").write_text(WARM_PS1, encoding="utf-8")     # C391: pin + fetch on the playing PC
             (dest / "spots.txt").write_text(table, encoding="utf-8")
             (dest / "devtools").mkdir(exist_ok=True)
             (dest / "CLAUDE.md").write_text(LAPTOP_CHAT, encoding="utf-8")
             title = "PROBE '%s' (%s)" % (name, p["what"][:80])
-            (dest / "Play probe.bat").write_text(PROBE_PLAY_BAT.replace("{name}", name).replace("\n", "\r\n"),
-                                                 encoding="ascii", errors="replace")
+            (dest / "Play probe.bat").write_text(
+                with_run_env(PROBE_PLAY_BAT.replace("{name}", name), p["run_env"]).replace("\n", "\r\n"),
+                encoding="ascii", errors="replace")
             (dest / "Play probe at spot.bat").write_text(
-                PROBE_SPOT_BAT.replace("{title}", title).replace("\n", "\r\n"), encoding="ascii", errors="replace")
+                with_run_env(PROBE_SPOT_BAT.replace("{title}", title), p["run_env"]).replace("\n", "\r\n"),
+                encoding="ascii", errors="replace")
             exe_t = datetime.datetime.fromtimestamp((dest / "Driver_Recompiled.exe").stat().st_mtime)
             (dest / "VERSION.txt").write_text(
                 "PROBE '%s' published %s\nwhat: %s\ngame exe: %s (from %s, frozen at publish time)\nlevel: %s\n\n"
@@ -434,41 +875,44 @@ def publish_probes(dry: bool, spots_only: bool) -> None:
                 " Los Angeles = Chicago). F9 snapshots go to dev\\dumps here. Own saves, separate from the dev client.\n"
                 % (name, datetime.datetime.now().strftime("%Y-%m-%d %H:%M"), p["what"],
                    exe_t.strftime("%Y-%m-%d %H:%M"), exe_dir.name, p["lev"].name), encoding="utf-8")
+        if not dry:                                         # C391 (#148): 'Always keep on this device' (this PC)
+            pin_folder(dest)
+            pin_disc = True                                 # C519 (#178): the shared _disc once per run, after the loop
         print("probe %r -> %s (%s exe): %.1f MB %s" % (name, dest, exe_dir.name, copied / 1e6,
                                                       "to copy" if dry else "copied"))
-    if not dry and not spots_only and root.exists():
+    if pin_disc:
+        pin_folder(root / "_disc")
+    if not dry and not spots_only and only is None and root.exists():
         for old in root.iterdir():                          # probes no longer in probes.json
             if old.is_dir() and old.name not in plist and old.name != "_disc" and not running_from(old):
-                dumps = old / "dev" / "dumps"                # the user's snapshots survive the probe
-                for snap in (dumps.iterdir() if dumps.exists() else []):
-                    keep = APP / "dev" / "dumps" / ("probe_%s_%s" % (old.name.replace(" ", "_"), snap.name))
-                    if snap.is_dir() and not keep.exists():
-                        shutil.copytree(snap, keep)
-                        print("kept user snapshot:", keep.name)
-                shutil.rmtree(old, ignore_errors=True)
-                for dp, dns, fns in os.walk(old, topdown=False):   # OneDrive can leave empty dirs behind
-                    if not fns:
-                        try:
-                            os.rmdir(dp)
-                        except OSError:
-                            pass
-                print("removed outdated probe folder:", old.name)
+                why = retire_probe_folder(old)               # C447 (#152): same helper as probes.py retire (verified backup)
+                print("WARNING: outdated probe folder %s: %s" % (old.name, why) if why else
+                      "removed outdated probe folder: %s" % old.name)
         slugs = {p["slug"] for p in plist.values()}
         for st in (PROBE_PKG_BUILD.iterdir() if PROBE_PKG_BUILD.exists() else []):   # lean disk: stale package builds
             if st.is_dir() and st.name not in slugs:
                 shutil.rmtree(st, ignore_errors=True)
                 print("removed stale probe package build:", st.name)
-        (root / "README.txt").write_text(
-            "Probe tests: test levels / test builds that are NOT in the dev client yet. One folder per probe,\n"
-            "each self-contained (own exe, own saves). Use 'Play probe at spot.bat' inside a folder.\n\n" +
-            "".join("- %s: %s\n" % (n, p["what"]) for n, p in plist.items()), encoding="utf-8")
+        write_probe_readme(root, plist)
+    if failed:
+        raise SystemExit("probe publish FAILED for %d probe(s): %s" % (len(failed), " | ".join(failed)))
 
 
 def main():
     dry = "--dry-run" in sys.argv
     auto = "--if-changed" in sys.argv
+    if "--migrate-state" in sys.argv:                  # Q86: python publish_playable.py --migrate-state PATH/mods/state.toml
+        st = Path(sys.argv[sys.argv.index("--migrate-state") + 1])
+        old = st.read_text(encoding="utf-8")
+        new = migrate_c224(migrate_uncap(old), st.parent.parent / "settings.toml")   # C224: + the Mods cleanup
+        new = migrate_c225s(new, st.parent.parent / "settings.toml", st.parent.parent / "Driver_Recompiled.exe")   # Q101
+        if new != old:
+            st.write_text(new, encoding="utf-8")
+        print("%s: %s" % (st, "migrated" if new != old else "nothing to migrate"))
+        return
     if "--probes" in sys.argv:
-        publish_probes(dry, spots_only=False)
+        only = sys.argv[sys.argv.index("--only") + 1] if "--only" in sys.argv else None   # C402 (#133)
+        publish_probes(dry, spots_only=False, only=only)
         return
     if auto:
         publish_probes(dry, spots_only=True)
@@ -489,6 +933,7 @@ def main():
         for src in (DEV / d).rglob("*"):
             if src.is_file() and chi_pkg not in src.parents:      # the Chicago package goes via packages_store
                 copied += copy_file(src, dest / d / src.relative_to(DEV / d), dry)
+    prune_packages(dest, DEV / "mods" / "packages", dry)      # C225 / Q101: packages build-dev no longer ships
     store = dest / "packages_store"
     copied += copy_tree(chi_pkg, store / "dev" / "driver.chicago", dry)
     plist = probes()
@@ -522,13 +967,16 @@ def main():
         force_off(dest / "mods" / "state.toml")
         (dest / "fixpaths.ps1").write_text(FIXPATHS_PS1, encoding="utf-8")
         (dest / "spot.ps1").write_text(SPOT_PS1, encoding="utf-8")
+        (dest / "warm.ps1").write_text(WARM_PS1, encoding="utf-8")         # C391: pin + fetch on the playing PC
         (dest / "spots.txt").write_text(table, encoding="utf-8")
         (dest / "devtools").mkdir(exist_ok=True)
         (dest / "CLAUDE.md").write_text(LAPTOP_CHAT, encoding="utf-8")
-        (dest / "Play Driver.bat").write_text(PLAY_BAT.replace("\n", "\r\n"), encoding="ascii")
-        (dest / "Play at spot.bat").write_text(SPOT_BAT.replace("\n", "\r\n"), encoding="ascii")
+        run_env = dev_run_env()                              # 44 ship (#70): the dev client's runtime switches
+        (dest / "Play Driver.bat").write_text(with_run_env(PLAY_BAT, run_env).replace("\n", "\r\n"), encoding="ascii")
+        (dest / "Play at spot.bat").write_text(with_run_env(SPOT_BAT, run_env).replace("\n", "\r\n"), encoding="ascii")
         for name, p in plist.items():
-            bat = SPOT_BAT_T.replace("{title}", "PROBE '%s' (%s)" % (name, p["what"][:80])).replace("{slug}", p["slug"])
+            bat = with_run_env(SPOT_BAT_T.replace("{title}", "PROBE '%s' (%s)" % (name, p["what"][:80]))
+                               .replace("{slug}", p["slug"]), p["run_env"])
             (dest / ("Play probe - %s at spot.bat" % name)).write_text(bat.replace("\n", "\r\n"), encoding="ascii",
                                                                       errors="replace")
         # leave the dev client's package active by default
@@ -548,6 +996,7 @@ def main():
                ", ".join("%s (%s)" % (n, p["what"]) for n, p in plist.items()) or "none"),
             encoding="utf-8")
         (dest / STAMP_NAME).write_text(source_stamp()[0], encoding="utf-8")
+        pin_folder(dest)                                     # C391 (#148): 'Always keep on this device' (this PC)
         if auto:
             with open(APP / "driver_personal" / "WORKLOG.md", "a", encoding="utf-8") as w:
                 w.write("%s | publish (auto) | playable | build-dev mirrored to the OneDrive desktop copy '%s' "

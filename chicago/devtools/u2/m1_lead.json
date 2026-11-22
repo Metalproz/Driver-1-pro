@@ -1,0 +1,18 @@
+{
+ "what": "#76: M1 'Surveillance tip off' - the target car T0 stands in a courtyard (D2 17024, 140804) whose nearest road element (straight 499, north) is behind barriers / walls; the courtyard opens east onto straight 339 (x 27648). Found by throttle probes from T0 (heading 64-84 deg free for 17k D1, 44 deg = barriers at 3k, 135-180 = walls). Lead-in points in Driver 2 units. route_from / route_to = T0's car and T3 (Jones) as the mission data sets them (the bot computes the route while the game boots: a route built after getting in cost ~2 minutes of mission time).",
+ "mission": 1,
+ "via": [
+  [
+   27648,
+   141300
+  ]
+ ],
+ "route_from": [
+  17030,
+  140806
+ ],
+ "route_to": [
+  -180577,
+  522682
+ ]
+}

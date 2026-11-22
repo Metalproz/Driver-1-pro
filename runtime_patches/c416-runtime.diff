@@ -1,0 +1,68 @@
+--- devtest/infra141/rt_orig/gpu.c
++++ psxrecomp/runtime/src/gpu.c
+@@ -3389,6 +3389,12 @@
+     uint64_t no_depth;      /* a vertex had no recorded Z, or Z == 0        */
+ } s_texcorr;
+ 
++static struct { uint64_t aperture, aperture_armed; } s_c416;   /* driver_personal C416 (#141) */
++void gpu_c416_stats(uint64_t *aperture, uint64_t *aperture_armed) {
++    if (aperture)       *aperture       = s_c416.aperture;
++    if (aperture_armed) *aperture_armed = s_c416.aperture_armed;
++}
++
+ void gpu_texture_correction_stats(uint64_t *attempts, uint64_t *armed,
+                                   uint64_t *no_correction,
+                                   uint64_t *no_source, uint64_t *no_depth) {
+@@ -3407,6 +3413,22 @@
+     s_texcorr.attempts++;
+     if (!s_texture_correction_enabled) { s_texcorr.no_correction++; return; }
+     if (gp0_cmd_source_addr == 0xFFFFFFFFu) { s_texcorr.no_source++; return; }
++    /* driver_personal C416 (#141): a packet that lives in the mod GPU-DMA aperture (KUSEG 0x00F00000.., Driver's Extra draw /
++     * Nightmare primitive buffers) has no PGXP shadow (pgxp_ptr: not RAM), but the mask below folds its address into main
++     * RAM (0x00F0xxxx -> 0x0010xxxx): an unrelated RAM word's depth could then validate by value and arm perspective UVs
++     * with a foreign Z. PSX_C416_APERTURE=1: such packets get no perspective (as no_source); counters always (geom_correction
++     * texcorr.aperture / aperture_armed). Host-only renderer path (no PS1 equivalent). */
++    int c416_ap = 0;
++    {
++        uint32_t m = gp0_cmd_source_addr & 0x1FFFFFFFu;
++        if (m >= 0x00800000u && (m & 0xFFFFFC00u) != 0x1F800000u) {
++            static int on = -1;
++            if (on < 0) { const char *e = getenv("PSX_C416_APERTURE"); on = e && *e == '1'; }
++            s_c416.aperture++;
++            if (on) { s_texcorr.no_source++; return; }
++            c416_ap = 1;
++        }
++    }
+     int indices[3] = { i0, i1, i2 };
+     uint16_t z[3];
+     for (int i = 0; i < 3; i++) {
+@@ -3423,6 +3445,7 @@
+     if (q[2] > qmax) qmax = q[2];
+     if (qmax <= 0.0f) { s_texcorr.no_depth++; return; }
+     s_texcorr.armed++;
++    if (c416_ap) s_c416.aperture_armed++;
+     gr_set_perspective_triangle(1, q[0] / qmax, q[1] / qmax, q[2] / qmax);
+ }
+ 
+--- devtest/infra141/rt_orig/debug_server.c
++++ psxrecomp/runtime/src/debug_server.c
+@@ -5424,7 +5424,11 @@
+      * triangles that reach the predicate. */
+     uint64_t tc_att = 0, tc_arm = 0, tc_off = 0, tc_nosrc = 0, tc_noz = 0;
+     gpu_texture_correction_stats(&tc_att, &tc_arm, &tc_off, &tc_nosrc, &tc_noz);
++    extern void gpu_c416_stats(uint64_t *aperture, uint64_t *aperture_armed);   /* driver_personal C416 (#141) */
++    uint64_t c416_ap = 0, c416_ap_arm = 0;
++    gpu_c416_stats(&c416_ap, &c416_ap_arm);
+     send_fmt("{\"id\":%d,\"ok\":true,"
++             "\"c416\":{\"aperture\":%llu,\"aperture_armed\":%llu},"
+              "\"geometry_correction\":%d,"
+              "\"geometry_vertex_hits\":%u,"
+              "\"perspective_triangles\":%u,"
+@@ -5437,6 +5441,7 @@
+              "\"tolerance_reject\":%llu,\"w_valid\":%llu,"
+              "\"produced\":%llu,\"swc2_stores\":%llu}}",
+              id,
++             (unsigned long long)c416_ap, (unsigned long long)c416_ap_arm,
+              gte_geometry_correction_enabled(),
+              (unsigned)hits,
+              (unsigned)gpu_texture_correction_hits(),

@@ -1,0 +1,90 @@
+--- devtest/infra190/rt_orig/main.cpp	2026-11-20 02:20:23.080327300 +0100
++++ psxrecomp/runtime/src/main.cpp	2026-11-20 01:59:26.623261700 +0100
+@@ -6213,6 +6213,16 @@
+     uint32_t lim = gpu_depth24_rgb_limit(display_x, w);
+     if (lim > 0u && lim < w && lim < start)
+         start = lim;
++    /* C567 (driver_personal #190, 20.11., user probe 55 snap 51: Driver 2's story FMVs show an 8-px black bar on the
++     * right on the Vulkan backend = the 'last 8 columns' default above blanks real movie pixels: Driver 2's FMV.EXE
++     * uploads the full 320-px RGB line (span = the CRTC width), the picture then sits left of a black strip).
++     * CHI_C567=1 (default OFF): blank only what the known upload span leaves uncovered (nothing when it covers the
++     * line or no span is known). */
++    {
++        static int c567 = -1;
++        if (c567 < 0) { const char *e = getenv("CHI_C567"); c567 = (e && *e == '1') ? 1 : 0; }
++        if (c567) start = (lim > 0u && lim < w) ? lim : w;
++    }
+     for (uint32_t y = 0; y < h; y++) {
+         for (uint32_t x = start; x < w; x++)
+             buf[y * w + x] = 0xFF000000u;
+--- devtest/infra190/rt_orig/gpu_vk_renderer.c	2026-11-20 02:20:23.084348900 +0100
++++ psxrecomp/runtime/src/gpu_vk_renderer.c	2026-11-20 02:10:39.760877300 +0100
+@@ -262,6 +262,17 @@
+ static int            s_pending_n;
+ 
+ #define STAGING_CACHE_MAX 16
++/* C565 (driver_personal #190, 20.11., user probe 55: 'map menu scrolling in Las Vegas drops FPS a lot'): Driver 1's full map
++ * uploads every visible map tile with its own LoadImage + DrawSync and draws it right away (D2's LoadMapTile does the same),
++ * so a panning map frame is ~70-100 flush_cpu_upload calls = 2 staging buffers each; the 16-entry cache is all busy after 8
++ * of them until the next gpu_sync, every further flush allocated + freed two VkDeviceMemory blocks (vk_perf 'alloc').
++ * CHI_C565=1 (default OFF): up to STAGING_CACHE_CAP entries, the extra ones only for small uploads (<= 64 KB). */
++#define STAGING_CACHE_CAP 256
++static int c565_cache_max(VkDeviceSize bytes) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("CHI_C565"); on = (e && *e == '1') ? 1 : 0; }
++    return on && bytes <= 65536u ? STAGING_CACHE_CAP : STAGING_CACHE_MAX;
++}
+ typedef struct {
+     VkBuffer buf;
+     VkDeviceMemory mem;
+@@ -269,10 +280,10 @@
+     void *map;
+     int busy;
+ } StagingCacheEntry;
+-static StagingCacheEntry s_staging_cache[STAGING_CACHE_MAX];
++static StagingCacheEntry s_staging_cache[STAGING_CACHE_CAP];
+ 
+ static void staging_release(VkBuffer buf, VkDeviceMemory mem) {
+-    for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
++    for (int i = 0; i < STAGING_CACHE_CAP; ++i) {
+         if (s_staging_cache[i].buf == buf && s_staging_cache[i].mem == mem) {
+             s_staging_cache[i].busy = 0;
+             return;
+@@ -284,7 +295,7 @@
+ }
+ 
+ static void staging_destroy(VkBuffer buf, VkDeviceMemory mem) {
+-    for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
++    for (int i = 0; i < STAGING_CACHE_CAP; ++i) {
+         StagingCacheEntry *entry = &s_staging_cache[i];
+         if (entry->buf == buf && entry->mem == mem) {
+             if (entry->map) p_vkUnmapMemory(s_dev, mem);
+@@ -1817,7 +1828,7 @@
+     cpres_cache_free();       /* FMV CPU-present cached image + staging */
+     arb_free_all();           /* C205 item 6: async ring readback slots */
+     osd_staging_free();       /* host toast OSD staging */
+-    for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
++    for (int i = 0; i < STAGING_CACHE_CAP; ++i) {
+         if (s_staging_cache[i].buf)
+             staging_destroy(s_staging_cache[i].buf, s_staging_cache[i].mem);
+     }
+@@ -2652,7 +2663,7 @@
+ /* Host-visible staging buffer (TRANSFER_SRC). */
+ static int make_staging(VkDeviceSize bytes, VkBuffer *buf, VkDeviceMemory *mem, void **map) {
+     int best = -1;
+-    for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
++    for (int i = 0; i < STAGING_CACHE_CAP; ++i) {
+         StagingCacheEntry *entry = &s_staging_cache[i];
+         if (!entry->busy && entry->buf && entry->size >= bytes &&
+             (best < 0 || entry->size < s_staging_cache[best].size))
+@@ -2688,7 +2699,9 @@
+         p_vkFreeMemory(s_dev, *mem, NULL);
+         return 0;
+     }
+-    for (int i = 0; i < STAGING_CACHE_MAX; ++i) {
++    int cmax = c565_cache_max(bytes);   /* C565: small buffers fill the extra slots first (the 16 stay for the rest) */
++    for (int k = 0; k < cmax; ++k) {
++        int i = cmax > STAGING_CACHE_MAX ? (k + STAGING_CACHE_MAX) % cmax : k;
+         if (!s_staging_cache[i].buf) {
+             s_staging_cache[i].buf = *buf;
+             s_staging_cache[i].mem = *mem;

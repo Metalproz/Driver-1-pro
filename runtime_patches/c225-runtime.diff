@@ -1,0 +1,729 @@
+diff -ruN a/psxrecomp/runtime/include/gpu_render.h b/psxrecomp/runtime/include/gpu_render.h
+--- a/psxrecomp/runtime/include/gpu_render.h	2026-11-07 16:11:13.003833700 +0100
++++ b/psxrecomp/runtime/include/gpu_render.h	2026-11-07 17:10:26.198016100 +0100
+@@ -38,7 +38,9 @@
+ void gr_worker_stop(const char *why);         /* drain + join (backend change, netplay, shutdown) */
+ void gr_worker_vblank(void);                  /* per vblank: netplay check */
+ int  gr_worker_set(int on);                   /* debug command c205_worker (parity runner) */
+-void gr_call(void (*fn)(void));               /* run fn on the backend's thread, in stream order */
++void gr_call(void (*fn)(void));
++int  gr_call_args(void (*fn)(const int32_t *a), const int32_t *a, int n);   /* C225: queued 1 / not 0 */
++int  gr_on_worker(void);                                                     /* C225 */               /* run fn on the backend's thread, in stream order */
+ 
+ /* Lifecycle / global state */
+ void gr_init(uint16_t *vram);
+diff -ruN a/psxrecomp/runtime/include/gpu_vk_renderer.h b/psxrecomp/runtime/include/gpu_vk_renderer.h
+--- a/psxrecomp/runtime/include/gpu_vk_renderer.h	2026-11-07 16:11:13.042445500 +0100
++++ b/psxrecomp/runtime/include/gpu_vk_renderer.h	2026-11-07 17:10:49.254997800 +0100
+@@ -29,6 +29,7 @@
+ /* Present the displayed VRAM region straight from the GPU VRAM image to the
+  * swapchain (15-bit frames; deterministic, no readback). Returns 1 on success,
+  * 0 if the Vulkan path is inactive (caller keeps the CPU present path). */
++int  vk_renderer_async_present_on(void);   /* driver_personal C225 */
+ int  vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
+                               int linear, int force_4_3);
+ 
+diff -ruN a/psxrecomp/runtime/src/debug_server.c b/psxrecomp/runtime/src/debug_server.c
+--- a/psxrecomp/runtime/src/debug_server.c	2026-11-07 16:11:13.252088600 +0100
++++ b/psxrecomp/runtime/src/debug_server.c	2026-11-07 16:13:45.929503700 +0100
+@@ -13623,11 +13623,21 @@
+ static void handle_host_prof(int id, const char *json)
+ {
+     extern int host_prof_json(char *out, int cap, int reset);
+-    static char buf[4096];
++    static char buf[8192];
+     host_prof_json(buf, (int)sizeof(buf), json_get_int(json, "reset", 0));
+     send_fmt("{\"id\":%d,\"ok\":true,\"host_prof\":%s}", id, buf);
+ }
+ 
++/* driver_personal C225 (Infrastructure #56): "c225_bench" {nopace:0|1}: run the emulation thread without wall-clock
++ * pacing while still presenting every vblank (renderer throughput A/B: host_prof's c225 vblank interval stats). */
++static void handle_c225_bench(int id, const char *json)
++{
++    extern int g_c225_nopace;
++    int v = json_get_int(json, "nopace", -1);
++    if (v >= 0) g_c225_nopace = v ? 1 : 0;
++    send_fmt("{\"id\":%d,\"ok\":true,\"nopace\":%d}", id, g_c225_nopace);
++}
++
+ /* "vk_perf": last N Vulkan per-frame op counters (allocs/submits/pack/blit/...).
+  * Always-on ring in gpu_vk_renderer.c; used to find which op explodes during a
+  * transition stall. arg count=N (default 60). */
+@@ -14047,6 +14057,7 @@
+     { "latency",           handle_latency },
+     { "vk_perf",           handle_vk_perf },
+     { "host_prof",         handle_host_prof },   /* driver_personal C201 */
++    { "c225_bench",        handle_c225_bench },  /* driver_personal C225 */
+     { "beetle_vram",       handle_beetle_vram },   /* driver_personal C198 */
+     { "game_options",      handle_game_options },
+     { "stack_profile",     handle_stack_profile },
+diff -ruN a/psxrecomp/runtime/src/gpu_render.c b/psxrecomp/runtime/src/gpu_render.c
+--- a/psxrecomp/runtime/src/gpu_render.c	2026-11-07 16:11:13.224502900 +0100
++++ b/psxrecomp/runtime/src/gpu_render.c	2026-11-07 18:00:37.147717400 +0100
+@@ -124,7 +124,7 @@
+ 
+ enum { OP_SEMI = 1, OP_MASK, OP_TWIN, OP_COLMOD, OP_PRECISE, OP_PERSP, OP_FILL, OP_COPY, OP_FTRI, OP_GTRI, OP_TTRI,
+        OP_STTRI, OP_FRECT, OP_TRECT, OP_TRECTS, OP_LINE, OP_SLINE, OP_VWRITE, OP_XFER_IN, OP_DAREA, OP_DOFF,
+-       OP_WTARGET, OP_WDISABLE, OP_WCLEAR, OP_WCLEARM, OP_CALL };
++       OP_WTARGET, OP_WDISABLE, OP_WCLEAR, OP_WCLEARM, OP_CALL, OP_CALLA };
+ typedef struct { int32_t op; int32_t a[25]; void *p; } GrRec;
+ 
+ #define WK_CAP 16384u        /* records (~1.8 MB); a heavy Nightmare vblank queues ~1500 */
+@@ -185,6 +185,7 @@
+     case OP_WCLEAR:  if (g_b->wide_clear) g_b->wide_clear(a[0], a[1], a[2], (uint16_t)a[3]); break;
+     case OP_WCLEARM: if (g_b->wide_clear_margins) g_b->wide_clear_margins(a[0], a[1], a[2], (uint16_t)a[3], a[4]); break;
+     case OP_CALL:    ((void (*)(void))r->p)(); break;
++    case OP_CALLA:   ((void (*)(const int32_t *))r->p)(a); break;   /* C225 */
+     default: break;
+     }
+ }
+@@ -236,7 +237,13 @@
+         /* short spin (the worker is usually microseconds away), then yield: on a host where the worker shares this
+          * core (laptop, pinned process) a long spin would starve the very thread it waits for */
+         if (++spins < 256u) _mm_pause();
+-        else if (!SwitchToThread()) Sleep(0);
++        else {
++            /* driver_personal C225: Vulkan (ours) presents on the worker. A WSI present / acquire can send a message to
++             * the window's thread (layered DXGI presentation): handle sent messages while waiting, or both threads
++             * wait on each other. PM_QS_SENDMESSAGE dispatches only cross-thread sent messages (queue untouched). */
++            if ((spins & 63u) == 0u) { MSG m; PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE | PM_QS_SENDMESSAGE); }
++            if (!SwitchToThread()) Sleep(0);
++        }
+     }
+     uint64_t d = wk_now() - t0;
+     if (full) { s_st_full_ticks += d; s_st_fulls++; } else { s_st_wait_ticks += d; s_st_waits++; }
+@@ -302,7 +309,11 @@
+     if (g_gr_worker_on) return;
+     if (!s_force_on && e && e[0] == '0') { s_off_why = "off (PSX_C205_GPU_WORKER=0)"; return; }
+     int beetle = g_effective == GR_BACKEND_VULKAN && vkbeetle_active();
+-    if (g_effective != GR_BACKEND_SOFTWARE && !beetle) {
++    /* driver_personal C225 (Infrastructure #56): Vulkan (ours) records its command buffers on the worker too
++     * (PSX_C225_VK_WORKER; the renderer's main-thread entry points fence first). */
++    extern int c225_vk_worker_wanted(void);
++    int ours = g_effective == GR_BACKEND_VULKAN && !beetle && c225_vk_worker_wanted();
++    if (g_effective != GR_BACKEND_SOFTWARE && !beetle && !ours) {
+         s_off_why = "off (renderer is OpenGL / Vulkan ours)";
+         fprintf(stdout, "psxrecomp: C205 gpu worker: %s\n", s_off_why);
+         return;
+@@ -326,7 +337,7 @@
+     static int reg;
+     if (!reg) { reg = 1; atexit(wk_atexit); }
+     for (int i = 0; i < 200 && !s_place[0]; i++) Sleep(1);
+-    fprintf(stdout, "psxrecomp: C205 gpu worker: on (renderer %s; %s)\n", beetle ? "vulkan-beetle" : "software",
++    fprintf(stdout, "psxrecomp: C205 gpu worker: on (renderer %s; %s)\n", beetle ? "vulkan-beetle" : ours ? "vulkan-ours" : "software",
+             s_place[0] ? s_place : "?");
+     fflush(stdout);
+ }
+@@ -375,6 +386,27 @@
+ #endif
+ #define FENCE(r) do { if (g_gr_fence_needed) gr_fence_slow(r); } while (0)
+ 
++/* driver_personal C225: run fn(args) on the GPU worker in stream order (no wait). 1 = queued; 0 = worker off or called
++ * on the worker itself (the caller runs it inline). */
++int gr_call_args(void (*fn)(const int32_t *a), const int32_t *a, int n) {
++#ifdef _WIN32
++    if (!g_gr_worker_on || GetCurrentThreadId() == s_wk_tid || n < 0 || n > 25) return 0;
++    GrRec *r = wk_alloc(OP_CALLA);
++    for (int i = 0; i < n; i++) r->a[i] = a[i];
++    r->p = (void *)fn;
++    wk_publish();
++    return 1;
++#else
++    (void)fn; (void)a; (void)n; return 0;
++#endif
++}
++int gr_on_worker(void) {
++#ifdef _WIN32
++    return g_gr_worker_on && GetCurrentThreadId() == s_wk_tid;
++#else
++    return 0;
++#endif
++}
+ /* Run fn on the thread that drives the backend, in stream order (gpu_vk_beetle.c: the GP0(01) CLUT cache clear). */
+ void gr_call(void (*fn)(void)) {
+ #ifdef _WIN32
+diff -ruN a/psxrecomp/runtime/src/gpu_vk_renderer.c b/psxrecomp/runtime/src/gpu_vk_renderer.c
+--- a/psxrecomp/runtime/src/gpu_vk_renderer.c	2026-11-07 16:11:13.237545700 +0100
++++ b/psxrecomp/runtime/src/gpu_vk_renderer.c	2026-11-07 18:14:23.483570700 +0100
+@@ -26,11 +26,13 @@
+ #include "psx_rewind.h"
+ #include "crash_trace.h"
+ #include "gpu_vk_upload.h"
++#include "host_c201.h"   /* C225: C205_S_N fence reason */
+ 
+ #include <stdio.h>
+ #include <string.h>
+ #include <stdlib.h>
+ #include <math.h>
++#include <stdatomic.h>
+ 
+ #if !defined(PSX_HAVE_VULKAN)
+ /* Vulkan SDK headers/glslc were not found at configure time: compile an inert
+@@ -54,6 +56,8 @@
+ int  vkbeetle_active(void){return 0;}
+ int  vk_perf_json(char *out,int cap,int count){(void)count; return cap>2?snprintf(out,cap,"[]"):0;}
+ const GpuRenderBackend *vk_backend_get(void) { return 0; }
++int  vk_renderer_async_present_on(void) { return 0; }   /* C225 */
++int  c225_vk_worker_wanted(void) { return 0; }
+ 
+ #else  /* PSX_HAVE_VULKAN */
+ 
+@@ -416,6 +420,12 @@
+ static VkPerf s_perf_cur;             /* current (in-progress) frame */
+ static uint32_t s_present_idx;
+ 
++/* driver_personal C225 (Infrastructure #56): GPU worker thread for Vulkan (ours): PSX_C225_VK_WORKER, default on; =0 off. */
++int c225_vk_worker_wanted(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C225_VK_WORKER"); on = !(e && e[0] == '0'); }   /* default ON since C225 tests; =0 off */
++    return on && s_ctx_ok && !BEETLE_ON;
++}
+ static uint32_t perf_elapsed_us(uint64_t start) {
+     uint64_t frequency = SDL_GetPerformanceFrequency();
+     uint64_t ticks = SDL_GetPerformanceCounter() - start;
+@@ -646,7 +656,36 @@
+  * operation. */
+ static VkCommandBuffer s_work_cb;
+ 
++/* driver_personal C225 (Infrastructure #56): render-pass merging (PSX_C225_VK_PASSMERGE, default on; =0 off). Consecutive draw batches
++ * (flush_tex_batch / flush_geometry) stay inside ONE open render pass on the VRAM target instead of a begin / end + two
++ * self-barriers each (~150-300 passes per frame -> a few): draws inside one subpass keep primitive order for blending
++ * and stencil (Vulkan rasterization order), textured draws sample the separate raw mirror (never the attachment).
++ * Every other operation (uploads, pack, copies, readbacks, present, submit) closes the pass when it takes the command
++ * buffer (begin_oneshot), so its barriers and transfer commands run outside it exactly as before. */
++static int s_c225_pass_open;
++/* C225: software shadow raster (PSX_C225_VK_SHADOW, default on; =0 off): the 1x software rasterizer draws every primitive into the CPU
++ * VRAM array too (the guest-read authority, as the Beetle variant's dual raster), so guest VRAM reads, StoreImage, F9 /
++ * rewind / dev-ring copies never wait for the GPU (no ensure_cpu readback + queue drain on the emulation thread). */
++static int c225_shadow(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C225_VK_SHADOW"); on = !(e && e[0] == '0'); }   /* default ON since C225 tests; =0 off */
++    return on;
++}
++static int c225_passmerge(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C225_VK_PASSMERGE"); on = !(e && e[0] == '0'); }   /* default ON since C225 tests; =0 off */
++    return on;
++}
++static void c225_pass_close(void) {
++    if (s_c225_pass_open) { p_vkCmdEndRenderPass(s_work_cb); s_c225_pass_open = 0; }
++}
++static VkCommandBuffer begin_oneshot_raw(void);
+ static VkCommandBuffer begin_oneshot(void) {
++    VkCommandBuffer cb = begin_oneshot_raw();
++    c225_pass_close();
++    return cb;
++}
++static VkCommandBuffer begin_oneshot_raw(void) {
+     s_perf_cur.oneshots++;
+     if (s_work_cb) return s_work_cb;
+     VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+@@ -671,6 +710,7 @@
+ 
+ static void flush_work(void) {
+     if (!s_work_cb) return;
++    c225_pass_close();
+     p_vkEndCommandBuffer(s_work_cb);
+     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
+     si.commandBufferCount = 1;
+@@ -1755,6 +1795,7 @@
+ static void osd_staging_free(void);
+ static void arb_free_all(void);   /* C205 item 6 */
+ void vk_renderer_shutdown(void) {
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     if (!s_dev) return;
+     gr_worker_stop("renderer shutdown");   /* C205 item 1: no backend call in flight while the device goes */
+     p_vkDeviceWaitIdle(s_dev);
+@@ -1905,19 +1946,67 @@
+                              VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &bc);
+ }
+ 
++/* driver_personal C225: OSD overlay snapshot for the asynchronous present. The emulation thread copies the (small)
++ * overlay images into a free slot when it queues the present; the worker blits from that copy and frees the slot. */
++#define C225_OSD_SLOTS 4
++typedef struct { uint32_t *buf; size_t cap; const uint32_t *px[5]; int w[5], h[5]; float slide; _Atomic int busy; } C225Osd;
++static C225Osd s_c225_osd[C225_OSD_SLOTS];
++static C225Osd *s_c225_osd_cur;          /* worker: the snapshot of the present being recorded */
++static int c225_osd_host(int k, const uint32_t **px, int *w, int *h);
++static int c225_osd_query(int k, const uint32_t **px, int *w, int *h) {
++    if (s_c225_osd_cur) { *px = s_c225_osd_cur->px[k]; *w = s_c225_osd_cur->w[k]; *h = s_c225_osd_cur->h[k]; return *px != NULL; }
++    return c225_osd_host(k, px, w, h);
++}
++static int c225_osd_host(int k, const uint32_t **px, int *w, int *h) {
++    switch (k) {
++    case 0: return host_osd_image(px, w, h);
++    case 1: return host_osd_panel_image(px, w, h);
++    case 2: return host_osd_volume_image(px, w, h);
++    case 3: return psx_rewind_overlay_image(px, w, h);
++    default: return psx_savestate_menu_overlay_image(px, w, h);
++    }
++}
++/* Main thread: snapshot the overlays into a free slot. -1 = no overlay (no slot needed), -2 = no free slot / memory. */
++static int c225_osd_snapshot(void) {
++    const uint32_t *px[5] = {0}; int w[5] = {0}, h[5] = {0}, any = 0; size_t tot = 0;
++    for (int k = 0; k < 5; k++) {
++        if (!c225_osd_host(k, &px[k], &w[k], &h[k]) || !px[k] || w[k] <= 0 || h[k] <= 0) { px[k] = NULL; continue; }
++        any = 1; tot += (size_t)w[k] * (size_t)h[k];
++    }
++    if (!any) return -1;
++    for (int i = 0; i < C225_OSD_SLOTS; i++) {
++        C225Osd *o = &s_c225_osd[i];
++        if (atomic_load(&o->busy)) continue;
++        if (o->cap < tot) {
++            uint32_t *nb = (uint32_t *)realloc(o->buf, tot * 4u);
++            if (!nb) return -2;
++            o->buf = nb; o->cap = tot;
++        }
++        size_t off = 0;
++        for (int k = 0; k < 5; k++) {
++            o->w[k] = w[k]; o->h[k] = h[k]; o->px[k] = NULL;
++            if (!px[k]) continue;
++            memcpy(o->buf + off, px[k], (size_t)w[k] * h[k] * 4u);
++            o->px[k] = o->buf + off; off += (size_t)w[k] * h[k];
++        }
++        o->slide = psx_rewind_slide();
++        atomic_store(&o->busy, 1);
++        return i;
++    }
++    return -2;
++}
+ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
+     const uint32_t *text_px = NULL, *vol_px = NULL, *rw_px = NULL, *ssm_px = NULL;
+     const uint32_t *pan_px = NULL;
+     int tw = 0, th = 0, vw = 0, vh = 0, rw = 0, rh = 0, sw = 0, sh = 0;
+     int pw = 0, ph = 0;
+-    const int have_text = host_osd_image(&text_px, &tw, &th) && text_px;
+-    const int have_pan = host_osd_panel_image(&pan_px, &pw, &ph) && pan_px;
+-    const int have_vol = host_osd_volume_image(&vol_px, &vw, &vh) && vol_px;
+-    const int have_rw = psx_rewind_overlay_image(&rw_px, &rw, &rh) && rw_px;
+-    const int have_ssm =
+-        psx_savestate_menu_overlay_image(&ssm_px, &sw, &sh) && ssm_px;
++    const int have_text = c225_osd_query(0, &text_px, &tw, &th) && text_px;
++    const int have_pan = c225_osd_query(1, &pan_px, &pw, &ph) && pan_px;
++    const int have_vol = c225_osd_query(2, &vol_px, &vw, &vh) && vol_px;
++    const int have_rw = c225_osd_query(3, &rw_px, &rw, &rh) && rw_px;
++    const int have_ssm = c225_osd_query(4, &ssm_px, &sw, &sh) && ssm_px;
+     if (!have_text && !have_pan && !have_vol && !have_rw && !have_ssm) {
+-        host_osd_present_done();
++        if (!s_c225_osd_cur) host_osd_present_done();
+         return;
+     }
+     /* Only BGRA swapchains match ARGB8888 LE packing used by host_osd. */
+@@ -1975,7 +2064,7 @@
+         off += vol_bytes;
+     }
+     if (have_rw) {
+-        float slide = psx_rewind_slide();
++        float slide = s_c225_osd_cur ? s_c225_osd_cur->slide : psx_rewind_slide();
+         int x = ((int)s_sc_extent.width > rw)
+                     ? (((int)s_sc_extent.width - rw) / 2)
+                     : 0;
+@@ -1992,7 +2081,7 @@
+                     : 0;
+         vk_osd_copy_rect(cb, sc, ssm_px, sw, sh, x, y, off);
+     }
+-    host_osd_present_done();
++    if (!s_c225_osd_cur) host_osd_present_done();
+ }
+ 
+ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr);
+@@ -2161,14 +2250,51 @@
+ }
+ #endif
+ 
++/* driver_personal C225 (Infrastructure #56): asynchronous present (PSX_C225_VK_ASYNC_PRESENT, default on, =0 off; needs the ours GPU
++ * worker): the emulation thread queues the present as one record and goes on with the next frame; the worker records
++ * and submits it after the frame's draws (stream order), so neither the fence on the worker nor the acquire / submit /
++ * present calls cost the emulation thread. Frames with an OSD overlay (toast, volume, rewind, savestate menu) present
++ * synchronously as before (the overlay pixels belong to the main thread). */
++static int c225_async_present(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C225_VK_ASYNC_PRESENT"); on = !(e && e[0] == '0'); }   /* default ON since C225 tests; =0 off */
++    return on;
++}
++int vk_renderer_async_present_on(void) {
++    extern int g_gr_worker_on;
++    return c225_async_present() && g_gr_worker_on && s_ctx_ok && !BEETLE_ON;
++}
++static void c225_present_rec(const int32_t *a) {
++    C225Osd *o = a[6] >= 0 ? &s_c225_osd[a[6]] : NULL;
++    static C225Osd none;                       /* no overlay: an empty snapshot (blit nothing, no host_osd call) */
++    s_c225_osd_cur = o ? o : &none;
++    vk_renderer_present_vram(a[0], a[1], a[2], a[3], a[4], a[5]);
++    s_c225_osd_cur = NULL;
++    if (o) atomic_store(&o->busy, 0);
++}
+ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
+                              int linear, int force_4_3) {
++    if (vk_renderer_async_present_on() && !gr_on_worker()) {
++        int slot = c225_osd_snapshot();
++        if (slot != -2) {
++            const int32_t a[7] = { disp_x, disp_y, w, h, linear, force_4_3, slot };
++            if (gr_call_args(c225_present_rec, a, 7)) { host_osd_present_done(); return 1; }
++            if (slot >= 0) atomic_store(&s_c225_osd[slot].busy, 0);
++        }
++    }
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     if (!s_ctx_ok) return 0;
+ #if defined(PSX_HAVE_VK_BEETLE)
+     if (s_beetle_on) return beetle_present(disp_x, disp_y, w, h, linear, force_4_3);
+ #endif
+     flush_cpu_upload();   /* displayed VRAM may include pending CPU writes */
+-    flush_tex_batch(); flush_geometry(); c205_present_flush();   /* all draws submitted; VRAM in TRANSFER_SRC */
++    flush_tex_batch(); flush_geometry();
++    if (s_vram_layout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL) {   /* C225: a merged pass left it as attachment */
++        VkCommandBuffer pc = begin_oneshot();
++        vram_to(pc, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++        end_oneshot(pc);
++    }
++    c205_present_flush();   /* all draws submitted; VRAM in TRANSFER_SRC */
+     VkImage sc; VkCommandBuffer cb; uint32_t idx, fr;
+     if (!acquire_present(&sc, &cb, &idx, &fr)) return 1; /* frame skipped/recreated */
+     c205_present_barrier(cb);
+@@ -2208,6 +2334,7 @@
+ }
+ 
+ void vk_renderer_present_blank(void) {
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     if (!s_ctx_ok) return;
+ #if defined(PSX_HAVE_VK_BEETLE)
+     if (s_beetle_on) { beetle_present(0, 0, 0, 0, 0, 0); return; }
+@@ -2257,6 +2384,7 @@
+ 
+ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
+                              int linear, int force_4_3) {
++    GR_FENCE(C205_S_N);   /* C225 */
+     (void)force_4_3;
+     if (!s_ctx_ok || !pixels || src_w <= 0 || src_h <= 0) { vk_renderer_present_blank(); return; }
+ #if defined(PSX_HAVE_VK_BEETLE)
+@@ -2332,6 +2460,7 @@
+  * the 4:3 native frame widened by EXTRA presents at (4*wide_w : 3*native_w).
+  * Returns 0 when no wide surface exists for disp_x (caller falls back). */
+ int vk_renderer_present_wide(int disp_x, int disp_y, int disp_h, int linear) {
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     if (!s_ctx_ok || !s_ready || s_wide_w <= 0) return 0;
+     int i = -1;
+     for (int k = 0; k < VK_WIDE_MAX_SURF; k++)
+@@ -2383,7 +2512,8 @@
+ }
+ 
+ void vk_renderer_sync_cpu(void) {
+-    if (!s_ctx_ok || BEETLE_ON) return;   /* Beetle variant: the software VRAM is the authority */
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
++    if (!s_ctx_ok || BEETLE_ON || c225_shadow()) return;   /* Beetle variant / C225 shadow: the software VRAM is the authority */
+     ensure_cpu();   /* drain batches, pack hr->raw, copy raw->CPU mirror */
+ }
+ 
+@@ -2456,6 +2586,7 @@
+ }
+ 
+ static void begin_geo_pass(VkCommandBuffer cb) {
++    c225_pass_close();
+     /* Explicit stencil ordering across one-shot submits: this pass both TESTS
+      * and WRITES the stencil (PSX mask bits) that a PRIOR submit's pass wrote.
+      * Cross-submit ordering previously rode on the COLOR image barriers'
+@@ -2865,9 +2996,10 @@
+     static int on = -1;
+     if (on < 0) { const char *e = getenv("PSX_C205_RING_ASYNC"); on = !(e && e[0] == '0'); }
+     extern int psx_netplay_active(void);
+-    return on && s_ctx_ok && s_ready && !BEETLE_ON && s_vram && !psx_netplay_active();
++    return on && s_ctx_ok && s_ready && !BEETLE_ON && !c225_shadow() && s_vram && !psx_netplay_active();
+ }
+ int vk_renderer_async_vram_kick(uint32_t tag) {
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     if (!vk_renderer_async_ring_on()) return 0;
+     int k = -1;
+     for (int i = 0; i < ARB_N; i++) if (!s_arb[i].busy) { k = i; break; }
+@@ -2918,6 +3050,7 @@
+ /* Deliver the oldest finished readback (copy 1024x512 halfwords to out, *tag = its kick tag): 1, else 0.
+  * wait = 1: finish it now (fence wait, or a drain when its epoch is still open). */
+ int vk_renderer_async_vram_poll(int wait, uint32_t *tag, uint16_t *out) {
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     int k = -1;
+     for (int i = 0; i < ARB_N; i++)
+         if (s_arb[i].busy && (k < 0 || s_arb[i].seq < s_arb[k].seq)) k = i;
+@@ -3073,6 +3206,7 @@
+ }
+ 
+ void vk_renderer_restage_vram_after_savestate(void) {
++    GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
+     if (!s_ctx_ok || !s_vram) return;
+ #if defined(PSX_HAVE_VK_BEETLE)
+     if (s_beetle_on) { vkbeetle_restage_vram(); return; }
+@@ -3265,9 +3399,14 @@
+     uint32_t base = s_vbase, n = s_vcount;
+     s_vbase += n; s_vcount = 0;   /* consumed region stays untouched until gpu_sync */
+     int semi = s_geo_semi, blend = (semi < 0) ? 0 : (semi + 1);
+-    VkCommandBuffer cb = begin_oneshot();
+-    vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+-    begin_geo_pass(cb);
++    int merge = c225_passmerge() && s_wide_cur < 0;
++    VkCommandBuffer cb = merge ? begin_oneshot_raw() : begin_oneshot();
++    if (!merge || !s_c225_pass_open) {
++        if (merge) c225_pass_close();
++        vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++        begin_geo_pass(cb);
++        if (merge) s_c225_pass_open = 1;
++    }
+     set_vp_scissor(cb);
+     bind_masked(cb, 0, 0, blend, s_geo_check, s_geo_mask);
+     GeoPush gp = { px_shift(), 0.0f, 512.0f };
+@@ -3275,6 +3414,10 @@
+     VkDeviceSize off = 0;
+     p_vkCmdBindVertexBuffers(cb, 0, 1, &s_vbuf, &off);
+     p_vkCmdDraw(cb, n, 1, base, 0);
++    if (merge) {                                       /* C225: the pass stays open for the next batch */
++        s_geo_mirror_suppress = 0;
++        goto geo_done;
++    }
+     p_vkCmdEndRenderPass(cb);
+     if (s_wide_cur >= 0 && !s_geo_mirror_suppress) {   /* native-wide mirror pass (same CB) */
+         wide_pass_begin(cb);
+@@ -3286,6 +3429,7 @@
+     }
+     s_geo_mirror_suppress = 0;
+     vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++geo_done:
+     end_oneshot(cb);
+     if (s_geo_bbox.set) {
+         int x0 = s_geo_bbox.x0 < s_da_x1 ? s_da_x1 : s_geo_bbox.x0;
+@@ -3489,10 +3633,15 @@
+     uint32_t base = s_tbase, n = s_tcount;
+     s_tbase += n; s_tcount = 0;   /* consumed region stays untouched until gpu_sync */
+     int semi = s_tb_semi, blend = (semi < 0) ? 0 : (semi + 1);
+-    VkCommandBuffer cb = begin_oneshot();
+-    img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+-    vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+-    begin_geo_pass(cb);
++    int merge = c225_passmerge() && s_wide_cur < 0;
++    VkCommandBuffer cb = merge ? begin_oneshot_raw() : begin_oneshot();
++    if (!merge || !s_c225_pass_open || s_raw_layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) {
++        if (merge) c225_pass_close();
++        img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
++        vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++        begin_geo_pass(cb);
++        if (merge) s_c225_pass_open = 1;
++    }
+     set_vp_scissor(cb);
+     p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, s_pl_tex, 0, 1, &s_ds_tex, 0, NULL);
+     VkDeviceSize off = 0;
+@@ -3532,6 +3681,11 @@
+         p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
+         p_vkCmdDraw(cb, n, 1, base, 0);
+     }
++    if (merge) {                           /* C225: the pass stays open for the next batch */
++        end_oneshot(cb);
++        s_gpu_dirty = 1;
++        return;
++    }
+     p_vkCmdEndRenderPass(cb);
+     if (s_wide_cur >= 0) {                 /* native-wide mirror pass (same CB) */
+         wide_pass_begin(cb);
+@@ -3721,7 +3875,7 @@
+     blit_region(dx, dy, w, h, s_scratch_view, s_scratch_img, &s_scratch_layout,
+                 1, (sx - dx) * S, (sy - dy) * S, 0, 1);
+ 
+-    if (s_vram) {   /* keep CPU mirror coherent for non-GPU readers */
++    if (s_vram && !c225_shadow()) {   /* keep CPU mirror coherent for non-GPU readers (shadow: sw_copy_rect did) */
+         for (int row = 0; row < h; row++)
+             for (int col = 0; col < w; col++)
+                 s_vram[(dy + row) * VRAM_W + (dx + col)] = s_vram[(sy + row) * VRAM_W + (sx + col)];
+@@ -3927,6 +4081,85 @@
+     .render_wide_display           = vkb_render_wide_display,
+ };
+ 
++/* ---- C225 shadow backend: software 1x raster alongside (the guest-read authority) ---- */
++static void sh_set_texture_filter(int b) { sw_set_texture_filter(b); vkb_set_texture_filter(b); }
++static void sh_set_semi_transparency(int e, int m) { sw_set_semi_transparency(e, m); vkb_set_semi_transparency(e, m); }
++static void sh_set_mask_bits(int a, int c) { sw_set_mask_bits(a, c); vkb_set_mask_bits(a, c); }
++static void sh_set_texture_window(uint32_t raw) { sw_set_texture_window(raw); vkb_set_texture_window(raw); }
++static void sh_set_color_modulation(int r, int g, int b, int raw) { sw_set_color_modulation(r, g, b, raw); vkb_set_color_modulation(r, g, b, raw); }
++static void sh_set_precise_triangle(int en, int32_t x0, int32_t y0, int32_t x1, int32_t y1, int32_t x2, int32_t y2)
++{ sw_set_precise_triangle(en, x0, y0, x1, y1, x2, y2); vkb_set_precise_triangle(en, x0, y0, x1, y1, x2, y2); }
++static void sh_set_perspective_triangle(int en, float q0, float q1, float q2)
++{ sw_set_perspective_triangle(en, q0, q1, q2); vkb_set_perspective_triangle(en, q0, q1, q2); }
++static void sh_copy_rect(int sx, int sy, int dx, int dy, int w, int h) { sw_copy_rect(sx, sy, dx, dy, w, h); vkb_copy_rect(sx, sy, dx, dy, w, h); }
++static void sh_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c)
++{ sw_draw_flat_triangle(x0, y0, x1, y1, x2, y2, c); vkb_draw_flat_triangle(x0, y0, x1, y1, x2, y2, c); }
++static void sh_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1, int x2, int y2, uint16_t c2)
++{ sw_draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2); vkb_draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2); }
++static void sh_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, int u1, int v1,
++                                      int x2, int y2, int u2, int v2, uint16_t cx, uint16_t cy, uint16_t tp)
++{ sw_draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, cx, cy, tp);
++  vkb_draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, cx, cy, tp); }
++static void sh_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c0, int x1, int y1, int u1, int v1,
++                                             uint32_t c1, int x2, int y2, int u2, int v2, uint32_t c2,
++                                             uint16_t cx, uint16_t cy, uint16_t tp, int raw)
++{ sw_draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1, x2, y2, u2, v2, c2, cx, cy, tp, raw);
++  vkb_draw_shaded_textured_triangle(x0, y0, u0, v0, c0, x1, y1, u1, v1, c1, x2, y2, u2, v2, c2, cx, cy, tp, raw); }
++static void sh_draw_flat_rect(int x, int y, int w, int h, uint16_t c) { sw_draw_flat_rect(x, y, w, h, c); vkb_draw_flat_rect(x, y, w, h, c); }
++static void sh_draw_textured_rect(int x, int y, int w, int h, int u, int v, uint16_t cx, uint16_t cy, uint16_t tp)
++{ sw_draw_textured_rect(x, y, w, h, u, v, cx, cy, tp); vkb_draw_textured_rect(x, y, w, h, u, v, cx, cy, tp); }
++static void sh_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1, int v1, uint16_t cx, uint16_t cy, uint16_t tp)
++{ sw_draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, cx, cy, tp); vkb_draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, cx, cy, tp); }
++static void sh_draw_line(int x0, int y0, int x1, int y1, uint16_t c) { sw_draw_line(x0, y0, x1, y1, c); vkb_draw_line(x0, y0, x1, y1, c); }
++static void sh_draw_shaded_line(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1)
++{ sw_draw_shaded_line(x0, y0, c0, x1, y1, c1); vkb_draw_shaded_line(x0, y0, c0, x1, y1, c1); }
++static int sh_render_display(uint32_t *o, int p, int dx, int dy, int dw, int dh) { return sw_render_display(o, p, dx, dy, dw, dh); }
++static int sh_render_display_hires(uint32_t *o, int p, int dx, int dy, int dw, int dh) { return sw_render_display_hires(o, p, dx, dy, dw, dh); }
++static uint16_t sh_vram_read(int x, int y) { return sw_vram_read(x, y); }
++static void sh_vram_transfer_out(int x, int y, int w, int h, uint16_t *d) { sw_vram_transfer_out(x, y, w, h, d); }
++static void sh_set_draw_area(int x1, int y1, int x2, int y2) { sw_set_draw_area(x1, y1, x2, y2); vkb_set_draw_area(x1, y1, x2, y2); }
++static void sh_set_draw_offset(int x, int y) { sw_set_draw_offset(x, y); vkb_set_draw_offset(x, y); }
++static const GpuRenderBackend VK_SHADOW_BACKEND = {
++    .name                          = "vulkan",
++    .init                          = vkb_init,
++    .set_scale                     = vkb_set_scale,
++    .scale                         = vkb_scale,
++    .set_texture_filter            = sh_set_texture_filter,
++    .texture_filter                = vkb_texture_filter,
++    .set_semi_transparency         = sh_set_semi_transparency,
++    .set_mask_bits                 = sh_set_mask_bits,
++    .set_texture_window            = sh_set_texture_window,
++    .set_color_modulation          = sh_set_color_modulation,
++    .set_precise_triangle          = sh_set_precise_triangle,
++    .set_perspective_triangle      = sh_set_perspective_triangle,
++    .fill_rect                     = vkb_fill_rect,
++    .copy_rect                     = sh_copy_rect,
++    .draw_flat_triangle            = sh_draw_flat_triangle,
++    .draw_gouraud_triangle         = sh_draw_gouraud_triangle,
++    .draw_textured_triangle        = sh_draw_textured_triangle,
++    .draw_shaded_textured_triangle = sh_draw_shaded_textured_triangle,
++    .draw_flat_rect                = sh_draw_flat_rect,
++    .draw_textured_rect            = sh_draw_textured_rect,
++    .draw_textured_rect_scaled     = sh_draw_textured_rect_scaled,
++    .draw_line                     = sh_draw_line,
++    .draw_shaded_line              = sh_draw_shaded_line,
++    .render_display                = sh_render_display,
++    .render_display_hires          = sh_render_display_hires,
++    .vram_write                    = vkb_vram_write,
++    .vram_read                     = sh_vram_read,
++    .vram_transfer_in              = vkb_vram_transfer_in,
++    .vram_transfer_out             = sh_vram_transfer_out,
++    .set_draw_area                 = sh_set_draw_area,
++    .get_draw_area                 = vkb_get_draw_area,
++    .set_draw_offset               = sh_set_draw_offset,
++    .wide_configure                = vkb_wide_configure,
++    .wide_set_target               = vkb_wide_set_target,
++    .wide_disable_target           = vkb_wide_disable_target,
++    .wide_clear                    = vkb_wide_clear,
++    .wide_clear_margins            = vkb_wide_clear_margins,
++    .render_wide_display           = vkb_render_wide_display,
++};
++
+ /* Returned unconditionally (like gl_backend_get): the table is selected before
+  * the context exists; vk_renderer_init_context creates the device, and on
+  * failure main.cpp switches the facade back to software. */
+@@ -3936,6 +4169,7 @@
+      * Beetle presents); its init arms this backend's VRAM pointer too. */
+     if (vkbeetle_requested()) return (const GpuRenderBackend *)vkbeetle_backend_get();
+ #endif
++    if (c225_shadow()) return &VK_SHADOW_BACKEND;   /* driver_personal C225 */
+     return &VK_BACKEND;
+ }
+ const GpuRenderBackend *vk_backend_get_own(void) { return &VK_BACKEND; }
+diff -ruN a/psxrecomp/runtime/src/host_c201.c b/psxrecomp/runtime/src/host_c201.c
+--- a/psxrecomp/runtime/src/host_c201.c	2026-11-07 16:11:13.236036700 +0100
++++ b/psxrecomp/runtime/src/host_c201.c	2026-11-07 16:13:45.923476600 +0100
+@@ -355,6 +355,8 @@
+ static uint32_t s_vb, s_vb_fg, s_vb_top, s_mhz_n;
+ static uint64_t s_mhz_cur, s_mhz_lim, s_mhz_max;
+ 
++static int c225_cmpf(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
++void c225_sort_f(float *v, unsigned n) { qsort(v, n, sizeof *v, c225_cmpf); }
+ static ULONGLONG ft64(FILETIME a, FILETIME b) {
+     return (((ULONGLONG)a.dwHighDateTime << 32) | a.dwLowDateTime) + (((ULONGLONG)b.dwHighDateTime << 32) | b.dwLowDateTime);
+ }
+@@ -386,8 +388,21 @@
+     if (token == s_depth && s_depth > 0) s_depth--;
+     else s_unbalanced++;
+ }
++/* driver_personal C225 (Infrastructure #56): per-vblank wall interval ring for the renderer A/B bench (average + 1 %
++ * lows); g_c225_nopace = 1 (debug command c225_bench) runs the emulation thread unpaced while it still presents. */
++int g_c225_nopace = 0;
++#define C225_VB_N 16384
++static float s_c225_vb_ms[C225_VB_N];
++static unsigned s_c225_vb_n;
++static uint64_t s_c225_vb_last;
+ void hprof_vblank_sample(void) {
+     if (!g_hprof_on || GetCurrentThreadId() != s_tid) return;
++    {
++        LARGE_INTEGER q, f; QueryPerformanceCounter(&q); QueryPerformanceFrequency(&f);
++        if (s_c225_vb_last && s_c225_vb_n < C225_VB_N)
++            s_c225_vb_ms[s_c225_vb_n++] = (float)((double)((uint64_t)q.QuadPart - s_c225_vb_last) * 1000.0 / (double)f.QuadPart);
++        s_c225_vb_last = (uint64_t)q.QuadPart;
++    }
+     s_vb++;
+     DWORD pid = 0;
+     HWND fg = GetForegroundWindow();
+@@ -415,6 +430,7 @@
+         if (!was_on) { s_depth = 0; s_stack[0] = HPROF_GUEST; }   /* running: keep the open scopes (their leaves come) */
+         s_unbalanced = 0;
+         s_vb = s_vb_fg = s_vb_top = s_mhz_n = 0; s_mhz_cur = s_mhz_lim = s_mhz_max = 0;
++        s_c225_vb_n = 0; s_c225_vb_last = 0;
+         s_tsc0 = s_last = __rdtsc(); s_qpc0 = (uint64_t)q.QuadPart;
+         s_thr0 = thread_cpu100ns(); s_proc0 = process_cpu100ns();
+         c205_reset();
+@@ -456,12 +472,29 @@
+             extern int debug_server_trace_worker_json(char *, int, unsigned, int);
+             if (n < cap - 2) { k = debug_server_trace_worker_json(out + n + 1, cap - n - 1, s_vb, 0); if (k > 0) { out[n] = ','; n += 1 + k; } }
+         }
++        if (n < cap - 2) {                                 /* C225: vblank interval stats (sorted copy) */
++            static float srt[C225_VB_N];
++            unsigned m = s_c225_vb_n;
++            double sum = 0, worst = 0, w01 = 0; float mx = 0;
++            for (unsigned i = 0; i < m; i++) { srt[i] = s_c225_vb_ms[i]; sum += srt[i]; if (srt[i] > mx) mx = srt[i]; }
++            /* insertion-free: simple counting by quickselect is overkill; qsort is fine at <= 16k */
++            extern void c225_sort_f(float *, unsigned);
++            c225_sort_f(srt, m);
++            unsigned k1 = m / 100, k01 = m / 1000;
++            for (unsigned i = 0; i < k1; i++) worst += srt[m - 1 - i];
++            for (unsigned i = 0; i < k01; i++) w01 += srt[m - 1 - i];
++            n += snprintf(out + n, cap - n, ",\"c225\":{\"n\":%u,\"vb_ms_avg\":%.4f,\"vb_ms_p50\":%.4f,\"vb_ms_p99\":%.4f,"
++                          "\"vb_ms_worst1\":%.4f,\"vb_ms_worst01\":%.4f,\"vb_ms_max\":%.3f,\"nopace\":%d}",
++                          m, m ? sum / m : 0.0, m ? srt[m / 2] : 0.0f, m ? srt[(unsigned)(m * 0.99)] : 0.0f,
++                          k1 ? worst / k1 : 0.0, k01 ? w01 / k01 : 0.0, mx, g_c225_nopace);
++        }
+         if (n < cap) n += snprintf(out + n, cap - n, "}");
+     }
+     return n < cap ? n : cap - 1;
+ }
+ 
+ #else  /* !_WIN32 */
++int g_c225_nopace = 0;
+ int  hprof_enter_slow(int b) { (void)b; return -1; }
+ void hprof_leave_slow(int t) { (void)t; }
+ void host_c201_startup(void) {}
+diff -ruN a/psxrecomp/runtime/src/main.cpp b/psxrecomp/runtime/src/main.cpp
+--- a/psxrecomp/runtime/src/main.cpp	2026-11-07 17:11:28.383991300 +0100
++++ b/psxrecomp/runtime/src/main.cpp	2026-11-07 17:11:22.735202800 +0100
+@@ -3148,7 +3148,9 @@
+     return 0;
+ }
+ 
++extern "C" int g_c225_nopace;   /* driver_personal C225: renderer throughput bench (host_c201.c) */
+ static int present_should_wall_pace(void) {
++    if (g_c225_nopace) return 0;
+     /* The single-context temporal-blend path subdivides this same stock frame
+      * interval. Do not run the outer pacer as well or guest timing doubles. */
+     if (g_frame_interpolation && g_gl_active &&
+@@ -7777,7 +7779,10 @@
+     }
+ 
+     /* ---- Display from our VRAM ---- */
+-    GR_FENCE(C205_S_DISPLAY);   /* driver_personal C205 item 1: every queued draw done before the scanout reads */
++    /* driver_personal C225: Vulkan (ours) with the asynchronous present queues the present behind the frame's draws
++     * on the GPU worker (no VRAM read on this thread: the 24-bit path below fences itself). */
++    if (!(g_vk_active && vk_renderer_async_present_on()))
++        GR_FENCE(C205_S_DISPLAY);   /* driver_personal C205 item 1: every queued draw done before the scanout reads */
+     probe_reached = 1;
+     uint32_t w = 0, h = 0;
+     uint32_t present_w = 0;  /* display width actually presented (w + native-wide EXTRA) */
+@@ -7921,6 +7926,7 @@
+                  * sync_cpu (FBO readback clobbers RGB888). Batch per-scanline
+                  * (see gpu_depth24_present_row) instead of a per-pixel call
+                  * chain — this loop was the FMV present-side cost. */
++                GR_FENCE(C205_S_DISPLAY);   /* C225: the async-present path skipped the fence above */
+                 for (uint32_t y = 0; y < h; y++)
+                     gpu_depth24_present_row(&di, y, sdl_pixel_buf + (size_t)y * present_w,
+                                             present_w);

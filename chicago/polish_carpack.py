@@ -31,7 +31,7 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-RECIPE = {"CHI_POLISH_D2CARS": "1", "CHI_POLISH_RIDEEXACT": "1", "CHI_POLISH_LIGHTCOG": "1", "CHI_POLISH_WHEELROAD": "1", "CHI_POLISH_SPCRIDE": "d2wheel",
+RECIPE = {"CHI_POLISH_D2CARS": "1", "CHI_POLISH_RIDEEXACT": "1", "CHI_POLISH_WALLFULL": "1", "CHI_POLISH_LIGHTCOG": "1", "CHI_POLISH_WHEELROAD": "1", "CHI_POLISH_SPCRIDE": "d2wheel",
           "CHI_POLISH_SMOKEFIX": "1", "CHI_POLISH_EXHAUST": "1", "CHI_POLISH_FITLARGE": "1", "CHI_POLISH_CARS_FITANGLE": "5",
           "CHI_POLISH_D2BANKS": "1"}
 CITIES = {"CHICAGO": (0, "chicago"), "HAVANA": (1, "havana"), "VEGAS": (2, "vegas"), "RIO": (3, "rio")}
@@ -41,12 +41,19 @@ PAGE_ONLY = {9, 17}
 TEXTURED = {4, 5, 7, 9, 10, 11, 17, 20, 21, 22, 23}
 FONT_OK = set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 !()+,-./:=?"
               "ÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝàáâãäåçèéêëìíîïñòóôõöùúûüýÿß")
+WALLFULL = os.environ.get("CHI_POLISH_WALLFULL", "") == "1"   # C168 (Strategy 31.10.): D2 packs' wall half x = car box half x
 BIG_LENGTH = 1500                 # body length (D1 units) above which INFO flag 4 'big vehicle' is set (buses, fire engines)
 
 
 def chunk(tag: str, data: bytes) -> bytes:
     data = bytes(data)
     return tag.encode("ascii") + struct.pack("<I", len(data)) + data + b"\0" * (-len(data) % 4)
+
+
+def _car_names():
+    """car_names.json + C502's overlay (CHI_C502=1, build_package.car_names_load)"""
+    import build_package
+    return build_package.car_names_load(os.path.join(HERE, "..", "design", "previews", "car_names.json"))
 
 
 def font_safe(s: str) -> str:
@@ -241,7 +248,7 @@ def build_city(outdir: str, models=None) -> list:
     lofs = struct.unpack_from("<13i", lcf, 0)
     den = inputs.read(P.den)
     d2 = cos.d2_models(lcf)
-    names = json.load(open(os.path.join(HERE, "..", "design", "previews", "car_names.json"), encoding="utf-8"))
+    names = _car_names()                                  # (C502: CHI_C502=1 overlays the researched names)
     ents = pc._entries(cm)
     tail0 = cos.exe_rows(cos.BASES["miami"])[0][96:100]
     out = []
@@ -312,7 +319,8 @@ def build_city(outdir: str, models=None) -> list:
         whl = int(round(struct.unpack_from("<h", lcf, lofs[m] + 114)[0] * pc.SCALE))
         bx, by, bz = struct.unpack_from("<3h", lcf, lofs[m] + 212)
         bx, by, bz = int(round(bx * pc.SCALE)), int(round(by * pc.SCALE)), int(round(bz * pc.SCALE))
-        cbox = struct.pack("<5h", bx, bz, sh[1], (bx * 169 + 93) // 186, by)   # +8: colBox.vy x 1.32 (C163 camera)
+        wall = bx if WALLFULL else (bx * 169 + 93) // 186        # C168: CHI_POLISH_WALLFULL=1 = the wall box as wide as the car box
+        cbox = struct.pack("<5h", bx, bz, sh[1], wall, by)        # +8: colBox.vy x 1.32 (C163 camera)
         pts = [struct.unpack_from("<3h", lcf, lofs[m] + 116 + 8 * k) for k in range(4)]
         length = (max(p_[2] for p_ in pts) - min(p_[2] for p_ in pts)) * pc.SCALE
         shdw = struct.pack("<i", m) + b"".join(struct.pack("<2i", int(round(cx * pc.SCALE)), int(round(cz * pc.SCALE)))
@@ -352,7 +360,8 @@ def build_city(outdir: str, models=None) -> list:
             ch.append(chunk("MLOW", struct.pack("<i", len(mlow)) + mlow))
         blk_a, blk_b = encode_compressed(pa), encode_compressed(pb)
         ch += [chunk("PGA ", blk_a), chunk("PGB ", blk_b), chunk("COSR", cosr), chunk("WHEL", struct.pack("<h", whl)),
-               chunk("CBOX", cbox), chunk("SHDW", shdw), chunk("DMGR", dmgr), chunk("LVLR", bytes(lvlr))]
+               chunk("CBOX", cbox), chunk("SHDW", shdw), chunk("DMGR", dmgr), chunk("LVLR", bytes(lvlr)),
+               chunk("HNDL", struct.pack("<2h", *struct.unpack_from("<2h", lcf, lofs[m] + 230)))]   # C165: twistRateY, Z
         data = b"CPK1" + struct.pack("<II", 1, len(ch)) + b"".join(ch)
         fn = "d2_%s_m%02d.cpk" % (tag, m)
         open(os.path.join(outdir, fn), "wb").write(data)
@@ -365,6 +374,421 @@ def build_city(outdir: str, models=None) -> list:
     return out
 
 
+# ---- C157 step (b): Driver 1 cars as CPK1 (Polish 31.10.) ------------------------------------------------------------------
+# Every Driver 1 car model drives exactly as in Driver 1: its own lump 28 blobs (D1 units, no fit), its own cosmetics row of
+# the exe table 0x800853D8 (player choice k = base + k, AI lump entry e = base + 5 + e), wheel 73 (Driver 1's fixed draw
+# radius: the C144 offset 73 - R = 0), Driver 1's boxes (car 186 x 520, wall 169, height 90), Driver 1's shadow box
+# (370 x 1040), DentCar rows of DTL.BIN (player choice k = player row k, AI entry e = civ row e + 1; DMGR rule 0) and an
+# LVLR of 0 bytes (the Driver 2 rule with L ^ 1 = 0 shifts +64 per stage = Driver 1's rule; 3 where a texture has no stage
+# copy in the pack). Textures: the same pair-page rules as the Driver 2 packs. No SNDB (Driver 1's engine sample is shared).
+D1_LEVELS = [  # tag (build_package CAR_CITY_ORDER["d1"]), car_names.json tag, city id, source, cosmetics base
+    ("miami", "miami", 0, "d1_MIAMI.lev", 0x00), ("frisco", "sf", 1, "d1_FRISCO.lev", 0x08), ("la", "la", 2, "d1_LA.lev", 0x18),
+    ("ny", "ny", 3, "d1_NEWYORK.lev", 0x20), ("newtown", "newtown", 4, "/DRIVER/LEVELS/CREDITS.LEV", 0x28),
+    ("interview", "interview", 5, "d1_IVIEW.lev", 0x10)]
+# C157 (b) fix (Polish 31.10.): FUN_80022818 loads the CITY's damage table file (name table 0x80086F00 by city index: Miami
+# DTM, SF DTF, Interview DTI, LA DTL, NY DTN, Newtown DTC) to 0x801F8BBC; the pointer tables 0x8008A6BC.. point at
+# 0x801F8BC0 = file offset 4 (a 4-byte header): packs_3 / 4 read LA's file for every city and 4 bytes early.
+D1_DT = {"miami": "DTM.BIN", "frisco": "DTF.BIN", "interview": "DTI.BIN", "la": "DTL.BIN", "ny": "DTN.BIN", "newtown": "DTC.BIN"}
+D1_CAR = dict(box_x=186, box_z=520, wall_x=169, box_y=90, wheel=73, shadow=(185, 520))
+# C192 (Polish 02.11.; user 'd2 cities 25': damage textures glitched on some cars): a Driver 1 AI model (cop / civilian, m < 5)
+# picked as the player in a Driver 1 map got Driver 1's PLAYER rule (+64 per stage, PDMG 0) on textures laid out for the AI
+# rule (+128 twin), and twins that did not fit were dropped (the shift then hit empty texels). CHI_POLISH_D1AIRULE=1: DMGR rule
+# word 2 (-> PDMG 2 = Driver 1's AI rule, no plugin change), every texture of a damage-zone polygon packed by its used UV box
+# with its twin = the source columns (u + 128) & 255, twin items first. Driver 1 player models and Driver 2 packs unchanged.
+D1AIRULE = os.environ.get("CHI_POLISH_D1AIRULE", "") == "1"
+
+
+def d1_sources():
+    """{tag: LEV bytes}, DTL.BIN (Driver 1 disc image for CREDITS.LEV / DTL.BIN, read in memory)."""
+    import inputs, psxiso
+    out = {}
+    with psxiso.Disc(inputs.disc_path("d1")) as disc:
+        for tag, ntag, cid, src, base in D1_LEVELS:
+            out[tag] = disc.get(src) if src.startswith("/") else inputs.read(src)
+        dtl = {tag: disc.get("/DRIVER/%s" % D1_DT[tag]) for tag in D1_DT}
+        global D1_VOICES
+        D1_VOICES = disc.get("/DRIVER/SOUND/VOICES.BLK")
+    return out, dtl
+
+
+D1_VOICES = None
+D1_SND_RATE = int(os.environ.get("CHI_POLISH_D1SND_RATE", "11025"))   # engine / idle resample (D2 packs: CHI_CAR_SFX_RATE 11025)
+D1_HORN_RATE = int(os.environ.get("CHI_POLISH_D1HORN_RATE", "0"))     # 0 = Driver 1's own 22050
+
+
+def d1_sndb() -> bytes:
+    """C157 (b) sounds: Driver 1 has no per-car sound - every car of every city uses VOICES.BLK lump 0 (= SPU bank 0) sample 1
+    (engine loop, 57,744 B @ 22050), sample 2 (idle loop, 15,440 B @ 22050) and the player horn sample 8 (R1, 4,144 B @
+    22050; AI horns 6 / 7 / 8 by car id). SNDB in the Driver 2 packs' format (build_package.car_pack_sndb): u32 n, n x {kind
+    0 engine / 1 idle / 2 horn, rate, loop, size, VAG, pad 4}; engine / idle resampled to D1_SND_RATE."""
+    import vag
+    offs = struct.unpack_from("<11I", D1_VOICES, 0)
+    blk = D1_VOICES[offs[0]:offs[1]]
+    cnt = struct.unpack_from("<I", blk, 0)[0]
+    body = blk[4 + 16 * cnt:]
+    smp = []
+    for kind, idx in ((0, 1), (1, 2), (2, 8)):
+        o, size, loop, rate = struct.unpack_from("<4I", blk, 4 + 16 * idx)
+        data = body[o:o + size]
+        want = D1_SND_RATE if kind < 2 else (D1_HORN_RATE or rate)
+        if want and want != rate:
+            data, rate = vag.convert(data, rate, want, bool(loop)), want
+        smp.append(struct.pack("<4I", kind, rate, loop, len(data)) + data + bytes(-len(data) % 4))
+    return struct.pack("<I", len(smp)) + b"".join(smp)
+
+
+def d1_rows_dtl(dtl: bytes, player: bool, idx: int) -> bytes:
+    """DTL.BIN (0x801F8BC0): player verts 5 x 300 B @0, civ verts 4 x 300 @0x5DC, player polys 5 x 420 @0xA8C, civ polys
+    4 x 420 @0x12C0 (exe pointer tables 0x8008A6BC / DC / FC / 0x8008A71C, the same for every city)."""
+    v = 4 + (0 if player else 0x5DC) + 300 * idx
+    p = 4 + (0xA8C if player else 0x12C0) + 420 * idx
+    return dtl[v:v + 300] + dtl[p:p + 420]
+
+
+def _skyline2d(specs, top, rows, veto):
+    """specs: [(w, h, twin)]; free x placement (twin: the item also occupies x + 128, so x <= 128 - w), lowest y first.
+    top: per-column fill (modified). Returns [(x, y, twin_used)] or None for an item that does not fit (others placed)."""
+    out = []
+    for w, h, twin in specs:
+        best = None
+        for use_twin in ((True, False) if twin else (False,)):
+            xmax = (128 - w) if use_twin else (256 - w)
+            for x in range(0, xmax + 1, 4):
+                cols = [(x, x + w)] + ([(x + 128, x + 128 + w)] if use_twin else [])
+                y = max([rows[0]] + [top[c] for a, b in cols for c in range(a, b)])
+                if y + h > rows[1] or any(veto(a, b, y, h) for a, b in cols):
+                    continue
+                if best is None or (y, x) < (best[1], best[0]):
+                    best = (x, y, use_twin, cols)
+            if best:
+                break
+        if best is None:
+            out.append(None)
+            continue
+        x, y, ut, cols = best
+        for a, b in cols:
+            for c in range(a, b):
+                top[c] = y + h
+        out.append((x, y, ut))
+    return out
+
+
+def page_a_general(items, pages, ti, pb, main_details, twin_ok, used=None, wrap=False, half=True):
+    """C157 (b) Driver 1 cars: page A = the minor page's used half (whole width, stages / twins kept) when there is one,
+    the other textures by a free 2D column skyline (+ their u+128 twin when twin_ok(p, d)), leftovers into empty texels of A's
+    bottom half, then B, then A's top-left quarter (flag 16), halved up to 3 x. Returns (pa, pb, remap, info).
+    C192 (CHI_POLISH_D1AIRULE): used = {(p, d): (x, y, w, h)} the UV box the polygons really use (packed instead of the whole
+    detail rect); wrap = the twin is the source's columns (u + 128) & 255 (Driver 1's byte add: a texture at u >= 128 has its
+    twin at u - 128), and the twin items are placed first."""
+    import collections
+    from texpages import Page
+    _rect = lambda p, d: (ti.details[p][d][2], ti.details[p][d][3], ti.details[p][d][4] or 256, ti.details[p][d][5] or 256)
+    rect = (lambda p, d: used.get((p, d)) or _rect(p, d)) if used else _rect
+    twin_rows = (lambda p, x, y, w, h: [bytes(pages[p].get((x + 128 + i) & 255, y + j) for i in range(w)) for j in range(h)]) if wrap \
+        else (lambda p, x, y, w, h: pages[p].rect(x + 128, y, w, h))
+    pa = Page([], bytearray(128 * 256))
+    remap, info = {}, {"mode": "blank", "top": False, "twinned": set(), "rects": []}
+    rest = list(items)
+    top = [128] * 256
+    if items and half:
+        p0, _n = collections.Counter(p for p, _d in items).most_common(1)[0]
+        mine = [it for it in items if it[0] == p0]
+        for lo in (0, 128):
+            if len(mine) > 1 and all(lo <= y and y + h <= lo + 128 for _x, y, _w, h in (rect(*it) for it in mine)):
+                src = pages[p0]
+                pa.texels[128 * 128:] = src.texels[lo * 128:(lo + 128) * 128]
+                for p, d in mine:                       # only the used CLUTs (a damage stage keeps its polygon's CLUT)
+                    x, y, w, h = rect(p, d)
+                    remap[(p, d)] = (PAGE_A, len(pa.cluts), x, y - lo + 128, x, y, w, h, w, h)
+                    pa.cluts.append(src.cluts[d])
+                for e in ti.details[p0]:
+                    x, y, w, h = e[2], e[3], e[4] or 256, e[5] or 256
+                    if lo <= y < lo + 128:
+                        info["rects"].append((x, y - lo + 128, w, min(h, lo + 128 - y)))
+                for x in range(256):
+                    for r in range(255, 127, -1):
+                        if pa.get(x, r):
+                            top[x] = r + 1
+                            break
+                info.update(mode="half %d of page %d" % (lo, p0), twinned=set(mine))
+                rest = [it for it in items if it[0] != p0]
+                break
+    order = sorted(rest, key=lambda it: -(rect(*it)[2] * rect(*it)[3]))
+    if wrap:                                           # C192: the twin items first (tallest first), then the rest
+        order = sorted(rest, key=lambda it: (not twin_ok(*it), -rect(*it)[3], -rect(*it)[2]))
+    specs = [(rect(*it)[2], rect(*it)[3], twin_ok(*it)) for it in order]
+    pos = _skyline2d(specs, top, (128, 256), lambda a, b, y, h: False) if order else []
+    left = []
+    for it, sp, ps in zip(order, specs, pos):
+        if ps is None or len(pa.cluts) >= 31:
+            left.append(it)
+            continue
+        p, d = it
+        x, y, w, h = rect(p, d)
+        nx, ny, ut = ps
+        pa.blit(nx, ny, pages[p].rect(x, y, w, h))
+        info["rects"].append((nx, ny, w, h))
+        if ut:
+            pa.blit(nx + 128, ny, twin_rows(p, x, y, w, h))
+            info["rects"].append((nx + 128, ny, w, h))
+            info["twinned"].add(it)
+        remap[it] = (PAGE_A, len(pa.cluts), nx, ny, x, y, w, h, w, h)
+        pa.cluts.append(pages[p].cluts[d])
+        info["mode"] = info["mode"].replace("blank", "") + " +2d"
+    if left:
+        pa, r1 = place_free(pa, info["rects"], left, pages, ti, PAGE_A, 128)
+        remap.update(r1)
+        left = [it for it in left if it not in r1]
+    if left:
+        brects = []
+        for e in main_details:
+            x, y, w, h = e[2], e[3], e[4] or 256, e[5] or 256
+            brects += [(x, y, w, h)] + ([(x + 128, y, w, h)] if x + 128 + w <= 256 else [])
+        pb, r2 = place_free(pb, brects, left, pages, ti, PAGE_B)
+        remap.update(r2)
+        left = [it for it in left if it not in r2]
+    if left:
+        pa, r3 = place_free(pa, info["rects"] + [(128, 0, 128, 128)], left, pages, ti, PAGE_A, 0)
+        remap.update(r3)
+        info["top"] = info["top"] or bool(r3)
+        left = [it for it in left if it not in r3]
+    info["left"] = left
+    if wrap and half and info["mode"].startswith("half") and any(twin_ok(*it) and it not in info["twinned"] for it in items):
+        return page_a_general(items, pages, ti, pb, main_details, twin_ok, used, wrap, half=False)   # C192: no room for a twin
+    return pa, pb, remap, info
+
+
+# C157 (b) Interview m06 / m08 (Polish 31.10.): IVIEW.LEV's texture table names their pairs (pages 62 / 63 = the '1' car set
+# 1BON_.. / 1BCK.., page 75 = the '5' set 5BCK..) but ships no texels for them, and every polygon names detail 0 of its
+# page. The polygons' UVs follow Driver 1's standard player-car page template (the DM0 column), so they are retextured from
+# the city level that ships that set: each polygon gets the detail whose rectangle holds its UVs. m07's pair (72 / 73) has
+# no names: not retextured (left out, see NOTES).
+D1_RETEX = {}
+# C173 decision (Strategy 01.11., user rule "add them if truly different"; shape study design/previews/out/cars/beta_compare.png):
+# m06 / m08 are scaled early copies of Miami's Cutlass / San Francisco m05 -> dropped as duplicates (CHI_POLISH_IV68=1 packs them
+# again); m07 is a distinct body -> packs_6 build it with CHI_POLISH_IV7=ny8 (option A).
+if os.environ.get("CHI_POLISH_IV68") == "1":
+    D1_RETEX.update({("interview", 6): ("miami", {62: 75, 63: 76}), ("interview", 8): ("frisco", {74: 61, 75: 62})})
+if os.environ.get("CHI_POLISH_IV7") in ("ny8", "grey"):   # option (not decided): m07 with New York m08's '8' set (closest size)
+    D1_RETEX[("interview", 7)] = ("ny", {72: 68, 73: 69})
+# C213 (e) (Infrastructure #38 06.11., user review of probe 41: 'remove the colour model we added, use the default grey'):
+# CHI_POLISH_IV7=grey keeps m07's geometry, UV mapping and the body move of 'ny8' but paints every texel one flat grey (every
+# non-transparent CLUT entry of its pages = IV7_GREY, the STP bit kept), i.e. the untextured grey shell IVIEW.LEV ships.
+IV7_GREY = (165, 165, 165)
+
+
+def grey_cluts(cluts):
+    g = (IV7_GREY[0] >> 3) | ((IV7_GREY[1] >> 3) << 5) | ((IV7_GREY[2] >> 3) << 10)
+    out = []
+    for c in cluts:
+        e = list(struct.unpack("<16H", c))
+        out.append(struct.pack("<16H", *[v if v == 0 else (v & 0x8000) | g for v in e]))
+    return out
+
+
+def retexture(blob: bytes, pagemap: dict, src_ti, under_from, under_to) -> bytes:
+    """Polygons on pagemap pages -> the source page and the detail whose rect holds all their UVs (DM0 column first);
+    the underside (under_from (page, detail, x, y)) -> under_to with the UVs moved by the rect offset."""
+    b = bytearray(blob)
+    for q, t in _polys(blob):
+        if t not in UVOFF or b[q + 1] == 0xFF:
+            continue
+        off, n = UVOFF[t]
+        uv = [(b[q + off + 2 * k], b[q + off + 2 * k + 1]) for k in range(n)]
+        pg = b[q + 1]
+        if pg in pagemap:
+            sp = pagemap[pg]
+            hit = None
+            for k, e in sorted(enumerate(src_ti.details[sp]), key=lambda ke: ke[1][2]):
+                x, y, w, h = e[2], e[3], e[4] or 256, e[5] or 256
+                if all(x <= u < x + w and y <= v < y + h for u, v in uv):
+                    hit = k
+                    break
+            dx = 0
+            if hit is not None and src_ti.details[sp][hit][2] > 0:     # a damage stage column (DM1..3): its DM0 twin instead
+                e = src_ti.details[sp][hit]
+                twin = next((k for k, f in enumerate(src_ti.details[sp]) if f[2] == 0 and f[3] == e[3] and f[4] == e[4] and f[5] == e[5]), None)
+                if twin is not None:
+                    hit, dx = twin, -e[2]
+            b[q + 1], b[q + 2] = sp, hit if hit is not None else 0
+            if dx:
+                for k in range(n):
+                    b[q + off + 2 * k] = uv[k][0] + dx
+        elif under_from and (pg, b[q + 2]) == under_from[:2]:
+            dx, dy = under_to[2] - under_from[2], under_to[3] - under_from[3]
+            b[q + 1], b[q + 2] = under_to[0], under_to[1]
+            for k in range(n):
+                b[q + off + 2 * k] = max(0, min(255, uv[k][0] + dx))
+                b[q + off + 2 * k + 1] = max(0, min(255, uv[k][1] + dy))
+    return bytes(b)
+
+
+def build_d1(outdir: str, only=None) -> list:
+    import polish_cars as pc, polish_cosmetics as cos
+    from levfile import Lev
+    from models import Model
+    from texpages import read_pages, encode_compressed, Page
+    names = _car_names()                                  # (C502: CHI_C502=1 overlays the researched names)
+    levs, dtl = d1_sources()
+    sndb = d1_sndb()
+    print("d1 SNDB: %d B (engine / idle %d Hz, horn %s)" % (len(sndb), D1_SND_RATE, D1_HORN_RATE or "22050"))
+    out, seen, srcinfo = [], {}, {}
+    for tag, ntag, cid, src, base in D1_LEVELS:
+        if only and tag not in only:
+            continue
+        lev = Lev.parse(levs[tag])
+        cm = lev.loadtime.get(28).data
+        ti, pages = read_pages(lev)
+        tnames = lev.loadtime.get(5).data
+        tname = lambda p, d: tnames[ti.details[p][d][1]: tnames.index(b"\0", ti.details[p][d][1])].decode("latin-1")
+        rows = cos.exe_rows(base)
+        ents = pc._entries(cm)
+        for m in range(13):
+            e = ents[m]
+            if e[0] == -1:
+                continue
+            nm = names.get("d1_%s_m%02d.png" % (ntag, m), {}).get("name", "")
+            if m > 9 or m in (3, 4):
+                print("d1 %s m%02d: lump entry outside the car slots, skipped" % (tag, m))
+                continue
+            if ("placeholder" in nm.lower() or "untextured" in nm.lower()) and (tag, m) not in D1_RETEX:
+                print("d1 %s m%02d: '%s' skipped" % (tag, m, nm))
+                continue
+            player = m >= 5
+            blob = lambda k: pc._model_bytes(cm, e[k]) if e[k] != -1 else None
+            clean, dmg, low = blob(0), blob(1), blob(2)
+            ti_m, pages_m, tname_m = ti, pages, tname
+            if (tag, m) in D1_RETEX:
+                stag, pmap = D1_RETEX[(tag, m)]
+                if stag not in srcinfo:
+                    sl = Lev.parse(levs[stag]); st, sp_ = read_pages(sl); sn = sl.loadtime.get(5).data
+                    srcinfo[stag] = (st, sp_, (lambda st_, sn_: lambda p, d: sn_[st_.details[p][d][1]: sn_.index(b"\0", st_.details[p][d][1])].decode("latin-1"))(st, sn))
+                ti_m, pages_m, tname_m = srcinfo[stag]
+                uf = next(((p, d, e[2], e[3]) for p, dl in enumerate(ti.details) for d, e in enumerate(dl) if tname(p, d) == "UNDER"), None)
+                ut = next(((p, d, e[2], e[3]) for p, dl in enumerate(ti_m.details) for d, e in enumerate(dl) if tname_m(p, d) == "UNDER" and p in pages_m), None)
+                clean, dmg, low = (retexture(x, pmap, ti_m, uf, ut) if x else x for x in (clean, dmg, low))
+                # the beta models sit on their origin (y -272..-40) while Driver 1's cars are centred on it (-128..128) and
+                # the Interview rows ride like them (-165): bodies floated ~170 above the wheels -> body bottom to y 128
+                _cm = Model.parse(-1, clean)
+                dy = 128 - max(struct.unpack_from("<h", clean, _cm.vertices + 8 * i + 2)[0] for i in range(_cm.num_vertices))
+                clean, dmg, low = (pc.shift_model(x, (0, 0, dy)) if x else x for x in (clean, dmg, low))
+                nm = "%s (beta, %s paint)" % (nm.split(" (untextured")[0], stag)
+                print("d1 %s m%02d: retextured from %s pages %s, underside %s -> %s, body moved down %d" % (tag, m, stag, pmap, uf, ut, dy))
+            _mm = Model.parse(-1, clean)                 # same geometry as an earlier pack (Interview's cars): skipped
+            geo = (bytes(clean[_mm.vertices:_mm.vertices + 8 * _mm.num_vertices]), _mm.num_polys)
+            if geo in seen and m != 0 and "police" not in nm.lower():
+                print("d1 %s m%02d: '%s' = %s (same geometry), skipped" % (tag, m, nm, seen[geo]))
+                continue
+            seen.setdefault(geo, "d1_%s_m%02d" % (tag, m))
+            cnt = {}
+            refs = texrefs(clean, cnt) | (texrefs(low) if low else set()) | (texrefs(dmg) if dmg else set())
+            remap, a_items, badref = {}, [], []
+            for p, d in sorted(refs):                  # polygons naming a detail the page does not have (keep as they are)
+                if p >= len(ti_m.details) or d >= len(ti_m.details[p]):
+                    badref.append((p, d))
+            refs = {r for r in refs if r not in badref}
+            if refs:
+                main = max({p for p, d in refs}, key=lambda p: cnt.get(p, 0))
+                for p, d in sorted(refs):
+                    x, y, w, h = ti_m.details[p][d][2], ti_m.details[p][d][3], ti_m.details[p][d][4] or 256, ti_m.details[p][d][5] or 256
+                    if p == main and d < 31:
+                        remap[(p, d)] = (PAGE_B, d, x, y, x, y, w, h, w, h)
+                    else:
+                        a_items.append((p, d))
+                pb = pages_m[main]
+                if len(pb.cluts) > 31:
+                    pb = Page(list(pb.cluts[:31]), pb.texels)
+                pb = Page(list(pb.cluts), bytearray(pb.texels))
+            else:
+                main, pb = -1, Page([], bytearray(128 * 256))
+
+            def twin_ok(p, d):
+                x, y, w, h = ti_m.details[p][d][2], ti_m.details[p][d][3], ti_m.details[p][d][4] or 256, ti_m.details[p][d][5] or 256
+                return (not player) and x + 128 + w <= 256 and any(any(r) for r in pages_m[p].rect(x + 128, y, w, h))
+            airule = D1AIRULE and not player
+            used = None
+            if airule:                                 # C192: every texture of a damage-zone polygon gets its (wrapped) twin
+                dm_rows = d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1)
+                zone = set()
+                for k in range(6):
+                    for v in dm_rows[300 + 70 * k: 370 + 70 * k]:
+                        if v == 0xFF:
+                            break
+                        zone.add(v)
+                need, used = set(), {}
+                for bl, zoned in ((clean, True), (dmg, False), (low, False)):
+                    if not bl:
+                        continue
+                    for i, (q, t) in enumerate(_polys(bl)):
+                        if t not in UVOFF or bl[q + 1] == 0xFF:
+                            continue
+                        key = (bl[q + 1], bl[q + 2])
+                        off, n = UVOFF[t]
+                        us = [bl[q + off + 2 * k] for k in range(n)]
+                        vs = [bl[q + off + 2 * k + 1] for k in range(n)]
+                        b0 = used.get(key, (255, 255, 0, 0))
+                        used[key] = (min(b0[0], min(us)), min(b0[1], min(vs)), max(b0[2], max(us)), max(b0[3], max(vs)))
+                        if zoned and i in zone:
+                            need.add(key)
+                used = {k: (b[0], b[1], b[2] - b[0] + 1, b[3] - b[1] + 1) for k, b in used.items()}
+                twin_ok = lambda p, d: (p, d) in need
+            pa, pb, ra, ainfo = page_a_general(a_items, pages_m, ti_m, pb, ti_m.details[main] if main >= 0 else [], twin_ok,
+                                               used=used, wrap=airule)
+            for p, d in badref + ainfo["left"]:
+                remap[(p, d)] = (PAGE_B, 0, 0, 0, 0, 0, 256, 256, 256, 256)
+            if badref or ainfo["left"]:
+                print("d1 %s m%02d: textures not packed (drawn with B's CLUT 0): bad refs %s, no room %s" % (tag, m, badref, ainfo["left"]))
+            remap.update(ra)
+            mcln = remap_polys(clean, remap)
+            mdmg = remap_polys(dmg, remap) if dmg else None
+            mlow = remap_polys(low, remap) if low else None
+            cosr = rows[m - 5] if player else rows[5 + m]
+            # C192: rule word 2 for an AI model = PDMG 2 in a Driver 1 map (plugin C177 row: a Driver 1 pack's rule word 2 ->
+            # player cap 1, +128) = Driver 1's own AI rule; word 0 = Driver 1's player rule (+64 per stage, cap 3)
+            dmgr = struct.pack("<I", 2 if airule else 0) + d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1)
+            # LVLR (Driver 2 rule words): player choices 0 = +64 per stage (Driver 1's player rule, stages on the special pages
+            # kept), AI models 1 = their +128 twin at level 2 (Driver 1's AI rule); 3 = no damage copy in the pack
+            if player:
+                staged = {(r[0], r[1]) for k, r in remap.items() if r[0] == PAGE_B and k[0] == main or k in ainfo["twinned"]}
+            elif airule:                               # C192: B is verbatim, so its (wrapped) twins are Driver 1's own
+                staged = {(r[0], r[1]) for k, r in remap.items() if (r[0] == PAGE_B and k[0] == main) or k in ainfo["twinned"]}
+            else:
+                staged = {(r[0], r[1]) for k, r in remap.items() if (r[0] == PAGE_B and k[0] == main and twin_ok(*k)) or k in ainfo["twinned"]}
+            lvlr = bytearray([0 if player else 1] * 256)
+            for i, (q, ty) in enumerate(_polys(mcln)):
+                if i < 256 and ty in TEXTURED and (mcln[q + 1], mcln[q + 2]) not in staged:
+                    lvlr[i] = 3
+            sx, sz = D1_CAR["shadow"]
+            shdw = struct.pack("<i", -1) + b"".join(struct.pack("<2i", a, b) for a, b in ((sx, sz), (-sx, sz), (sx, -sz), (-sx, -sz))) + \
+                struct.pack("<3i", sx, sz, 4096)
+            cbox = struct.pack("<5h", D1_CAR["box_x"], D1_CAR["box_z"], 0, D1_CAR["wall_x"], D1_CAR["box_y"])
+            name = font_safe(nm or "%s car %d" % (tag, m))
+            flags = (1 if ("police" in name.lower() or m == 0) else 0) | (2 if "taxi" in name.lower() else 0) | \
+                (8 if main in {p for p, _ in ti_m.permanent} else 0) | (16 if ainfo["top"] else 0)
+            info = struct.pack("<5i", 1, cid, m, flags, -1) + name.encode("latin-1", "replace")[:47].ljust(48, b"\0")
+            ch = [chunk("INFO", info), chunk("MCLN", struct.pack("<i", len(mcln)) + mcln)]
+            if mdmg:
+                ch.append(chunk("MDMG", struct.pack("<i", len(mdmg)) + mdmg))
+            if mlow:
+                ch.append(chunk("MLOW", struct.pack("<i", len(mlow)) + mlow))
+            if (tag, m) == ("interview", 7) and os.environ.get("CHI_POLISH_IV7") == "grey":   # C213 (e): the grey shell
+                pa, pb = Page(grey_cluts(pa.cluts), pa.texels), Page(grey_cluts(pb.cluts), pb.texels)
+                print("d1 %s m%02d: painted flat grey %s (CHI_POLISH_IV7=grey)" % (tag, m, IV7_GREY))
+            blk_a, blk_b = encode_compressed(pa), encode_compressed(pb)
+            ch += [chunk("PGA ", blk_a), chunk("PGB ", blk_b), chunk("COSR", cosr), chunk("WHEL", struct.pack("<h", D1_CAR["wheel"])),
+                   chunk("CBOX", cbox), chunk("SHDW", shdw), chunk("DMGR", dmgr), chunk("LVLR", bytes(lvlr)), chunk("SNDB", sndb),
+                   chunk("HNDL", struct.pack("<2h", 224, 1120))]   # C165: Driver 1 = a regular Driver 2 car (TWST 0)
+            data = b"CPK1" + struct.pack("<II", 1, len(ch)) + b"".join(ch)
+            fn = "d1_%s_m%02d.cpk" % (tag, m)
+            open(os.path.join(outdir, fn), "wb").write(data)
+            out.append(fn)
+            mm = Model.parse(-1, clean)
+            print("%s: %d B, '%s' flags %d | B = page %d (%d CLUTs) | A = %s (%d CLUTs, top %s) | %d v / %d p, dmg %s, low %s | A items %s" % (
+                fn, len(data), name, flags, main, len(pb.cluts), ainfo["mode"], len(pa.cluts), ainfo["top"], mm.num_vertices,
+                mm.num_polys, "y" if dmg else "-", "y" if low else "-", [tname_m(*it) for it in a_items][:6]))
+    return out
+
+
 def main():
     import argparse
     ap = argparse.ArgumentParser()
@@ -372,6 +796,8 @@ def main():
     ap.add_argument("--city", default=",".join(CITIES))
     ap.add_argument("--models")
     ap.add_argument("--worker", action="store_true")
+    ap.add_argument("--d1", default="", help="Driver 1 cities too (all, or tags: miami,frisco,la,ny,newtown,interview)")
+    ap.add_argument("--no-d2", action="store_true")
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     if a.worker:
@@ -381,7 +807,9 @@ def main():
     for k, v in RECIPE.items():
         env0.setdefault(k, v)
     rc = 0
-    for c in a.city.split(","):
+    if a.d1:
+        build_d1(a.outdir, None if a.d1 == "all" else set(a.d1.split(",")))
+    for c in ([] if a.no_d2 else a.city.split(",")):
         env = dict(env0, CHI_CITY=c, CHI_D2_LEV="day")
         cmd = [sys.executable, os.path.abspath(__file__), a.outdir, "--worker"] + (["--models", a.models] if a.models else [])
         rc |= subprocess.call(cmd, cwd=HERE, env=env)

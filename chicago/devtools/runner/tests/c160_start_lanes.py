@@ -21,8 +21,12 @@ def run(s):
     lanes = {1: collections.Counter(), -1: collections.Counter()}
     closest = (1e9, None)
     t0 = time.time()
+    pre_felony = None
     while time.time() - t0 < SECS:
         r = s.ram(CARS, CAR_SIZE * 23)
+        if pre_felony is None:                       # C129 (Infrastructure #11): the push before any felony = traffic's
+            if s.word(0x80097708):
+                pre_felony = abs(struct.unpack_from("<i", r, 0x18)[0] - px) + abs(struct.unpack_from("<i", r, 0x20)[0] - pz)
         for i in range(1, 23):
             x, y, z = struct.unpack_from("<3i", r, CAR_SIZE * i + 0x18)
             if (x, z) == (0, 0):
@@ -47,4 +51,8 @@ def run(s):
     s.record("closest", detail="dist %.0f (car, lateral, dir, along) %s" % closest)
     moved = abs(q[0] - px) + abs(q[2] - pz)
     s.record("player moved", detail="%d" % moved)
-    s.check("parked player not pushed by traffic", moved < 100, str(moved))
+    # a wrong-way felony (Driver 1 / Driver 2 event 8: Driver 2's Havana start lies in its oncoming lane) brings a patrol cop
+    # that pursues and rams: police, not traffic -> the check counts the push before the first felony
+    pushed = moved if pre_felony is None else pre_felony
+    s.record("felony", detail="first felony after a push of %s (None = no felony)" % pre_felony)
+    s.check("parked player not pushed by traffic (before any felony)", pushed < 100, str(pushed))

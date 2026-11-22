@@ -1,0 +1,341 @@
+# overlay-replace (C224, Infrastructure #55, 07.11.): the whole driver.personal manifest of every build (manifest_overlay.cmake
+# copies it over the staged mods/preloaded copy; mods/preloaded itself is untouched). Feature ids are unchanged, so every
+# mods/state.toml keeps working. Plain-language texts for players; the technical texts are in driver_personal/docs/
+# MODS_ADVANCED.md. Gone: 'Start at City Select' (quick-city-select, user 07.11.) and 'On foot (Driver 2)' (now part of
+# Driver 1 Pro in the driver.chicago package, which then owns the driver.on-foot plugin). Groups: Developer, Quality of
+# Life, Performance (no Gameplay group, user 07.11.).
+format_version = 5
+id = "driver.personal"
+version = "1.0.0"
+name = "Driver - Extras"
+author = "local"
+description = "Extras for this Driver install: skip the intro, unlock everything, rewind, a steadier frame rate and tools for bug reports."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-00842"
+
+[[feature]]
+id = "dev-mode"
+name = "Developer Mode"
+description = "Shows a small info panel in the top-right corner (F10 hides it). Also adds a car reset: F5, or L3 + Triangle on a controller, puts your car back on its wheels and repairs it."
+group = "Developer"
+default_enabled = false
+
+[[plugin]]
+feature = "dev-mode"
+id = "driver.dev-mode"
+
+[[feature]]
+id = "dev-tools"
+name = "Bug report recording"
+description = "Keeps a log of each session and lets you save a snapshot when something goes wrong (F9, or L3 + R3 on a controller), so problems can be reported and fixed. Leave it on unless you want every last bit of speed."
+group = "Developer"
+default_enabled = true
+
+[[plugin]]
+feature = "dev-tools"
+id = "driver.dev-tools"
+
+[[feature]]
+id = "rewind"
+name = "Rewind"
+description = "Made a mistake? Go back a few seconds and try again: press F8, or Select + R3 on a controller, pick a moment and confirm. With the default settings you can go back about 12 seconds; more steps or a shorter time between them reach further or finer but use more memory."
+group = "Developer"
+default_enabled = true
+
+[[plugin]]
+feature = "rewind"
+id = "driver.rewind"
+
+[[option]]
+feature = "rewind"
+id = "depth"
+label = "Steps kept"
+type = "choice"
+default = "50"
+
+[[option.choice]]
+value = "50"
+label = "50 (default)"
+
+[[option.choice]]
+value = "100"
+label = "100"
+
+[[option.choice]]
+value = "150"
+label = "150"
+
+[[option.choice]]
+value = "200"
+label = "200"
+
+[[option]]
+feature = "rewind"
+id = "interval"
+label = "Time between steps"
+type = "choice"
+default = "15"
+
+[[option.choice]]
+value = "1"
+label = "Every frame (finest, most memory per second)"
+
+[[option.choice]]
+value = "4"
+label = "Every 4 frames"
+
+[[option.choice]]
+value = "8"
+label = "Every 8 frames"
+
+[[option.choice]]
+value = "12"
+label = "Every 12 frames"
+
+[[option.choice]]
+value = "15"
+label = "Every 15 frames (default)"
+
+[[feature]]
+id = "unlock-all"
+name = "Unlock All"
+description = "Opens all cheats and all four Driver 1 cities right away, as if you had finished the story. Your story progress is not changed."
+group = "Quality of Life"
+default_enabled = false
+
+[[plugin]]
+feature = "unlock-all"
+id = "driver.unlock-all"
+
+# C288 (Infrastructure #86, user 09.11., Q109): a developer / cheat list of every story mission. driver.chicago adds the
+# row 'Select Mission' to the Undercover screen while Unlock All is on and this option is ticked (Driver 1 Pro + the
+# Driver 2 story switch CHI_U2 only); normal play keeps the stories in order.
+[[option]]
+feature = "unlock-all"
+id = "select-mission"
+label = "Select Mission"
+description = "Adds 'Select Mission' to the Undercover menu: every Driver 1 and Driver 2 story mission, by city, to play straight away. For testing; the stories themselves stay in order."
+type = "boolean"
+default = "false"
+
+[[feature]]
+id = "skip-intro"
+name = "Skip Intro"
+description = "Starts the game straight at the loading screen before the main menu: no logos, no intro movie, no memory card check screen. Story cutscenes still play."
+group = "Quality of Life"
+default_enabled = false
+
+[[plugin]]
+feature = "skip-intro"
+id = "driver.skip-intro"
+
+# C224: Driver 1's boot (main 0x8002452C): three still screens loaded + faded by 0x800508B0 (GFX\CPRIGHT / GT / REF.TIM, a
+# 250-vsync wait each), the memory card check (MCARD.BIN 0x800EC89C), the intro movie (PlayMovie 0x8006D610 + the re-init
+# 0x8006D56C), then FRONTEND.BIN, whose first-boot branch (0x800967C0 != 0) shows GFX\MLOAD.TIM (the loading screen) with
+# the bar. Skip Intro: the first still screen IS the loading screen (string patch), shown at once (fade start = the
+# first-boot word, 0x7A instead of 1, so 3 frames instead of 64), the display stays on into FRONTEND's own MLOAD (same
+# picture, its fade-in and display-off skipped while the word is set), the other screens, the card check and the movie +
+# re-init are not called. Later loading screens (word 0) fade as before. PS1-native (guarded exe words); the BIOS logo
+# skip (plugin driver.skip-intro) is host-only.
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024560
+expected = "01 00 02 24"   # li v0, 1 -> 0x7A: first-boot word 0x800967C0 (FRONTEND tests != 0)
+replace = "7a 00 02 24"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800508C0
+expected = "ff 00 15 24"   # li s5, 0xFF -> lw s5, 0x50(gp): s5 = the first-boot word
+replace = "50 00 95 8f"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800508FC
+expected = "21 20 00 00"   # SetDispMask(0) -> SetDispMask(word != 0): picture stays up
+replace = "2b 20 15 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80050B54
+expected = "21 a8 00 00"   # fade-in start 0 -> the word (0x7A: 3 frames; 0 later = as before)
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80010258
+expected = "47 46 58 5c 43 50 52 49 47 48 54 2e 54 49 4d 00"   # "GFX\\CPRIGHT.TIM" -> "GFX\\MLOAD.TIM"
+replace = "47 46 58 5c 4d 4c 4f 41 44 2e 54 49 4d 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800245E4
+expected = "fa 00 02 2a"   # slti v0, s0, 250 -> 1 (copyright wait)
+replace = "01 00 02 2a"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024670
+expected = "fa 00 02 2a"   # slti v0, s0, 250 -> 1 (GT logo wait)
+replace = "01 00 02 2a"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246BC
+expected = "fa 00 02 2a"   # slti v0, s0, 250 -> 1 (Reflections logo wait)
+replace = "01 00 02 2a"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024640
+expected = "2c 42 01 0c"   # jal 0x800508B0 (first screen fade-out) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x8002465C
+expected = "2c 42 01 0c"   # jal 0x800508B0 (GT logo) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024688
+expected = "2c 42 01 0c"   # jal 0x800508B0 (GT fade-out) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246A8
+expected = "2c 42 01 0c"   # jal 0x800508B0 (Reflections logo) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246D4
+expected = "2c 42 01 0c"   # jal 0x800508B0 (Reflections fade-out) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024648
+expected = "56 d0 01 0c"   # jal 0x80074158 (display off) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024690
+expected = "56 d0 01 0c"   # jal 0x80074158 (display off) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246DC
+expected = "56 d0 01 0c"   # jal 0x80074158 (display off) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246F0
+expected = "8a 43 01 0c"   # jal Loadfile(MCARD.BIN) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246F8
+expected = "27 b2 03 0c"   # jal 0x800EC89C (memory card check screen) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024710
+expected = "84 b5 01 0c"   # jal PlayMovie 0x8006D610 (intro movie) -> nop
+replace = "00 00 00 00"
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024720
+expected = "5b b5 01 0c"   # jal 0x8006D56C (re-init after the movie) -> nop
+replace = "00 00 00 00"
+
+[[feature]]
+id = "uncap-gpu"
+name = "Steady frame rate (Uncap CPU)"
+description = "Keeps busy scenes (heavy traffic, downtown Chicago) at a steady 30 frames per second by letting the emulated console run faster only when it needs to. Menus and loading screens stay at normal speed. Needs a reasonably fast PC. Off = the speed of a real PlayStation."
+group = "Performance"
+default_enabled = false
+
+[[plugin]]
+feature = "uncap-gpu"
+id = "driver.uncap-gpu"
+
+# driver.uncap-gpu also hooks VSync 0x80079B00 (frame-wait skip, game.toml mod_function_entry_funcs)
+
+[[feature]]
+id = "extra-draw"
+name = "Extra draw distance"
+description = "Shows buildings, roads and cars one and a half times farther away. Needs a fast PC: the game speeds itself up while this is on."
+group = "Performance"
+default_enabled = false
+
+[[plugin]]
+feature = "extra-draw"
+id = "driver.extra-draw"
+
+[[feature]]
+id = "hires-tex"
+name = "Max Quality (PC only)"
+description = "For a PC only. The Driver 2 cities get all their original detail: buildings, signs and streets as sharp as in Driver 2, and every background sound of the city (waves, harbour, city noise) instead of just one at a time. A real PlayStation cannot do this, so it stays off there. Works with the OpenGL and Vulkan renderers. Choose it before you start the game."
+group = "Performance"
+default_enabled = false
+
+[[plugin]]
+feature = "hires-tex"
+id = "driver.hires-tex"
+
+# driver_personal C598 (Infrastructure #200, user probe 56 F7): two separate edge-smoothing options for our Vulkan renderer
+# (PC only; runtime gpu_vk_renderer.c aa_record / shaders/aa.comp; PSX_C598_AA is the same switch for tests).
+[[feature]]
+id = "smooth-edges"
+name = "Smooth edges (anti-aliasing)"
+description = "Softens the jagged, stair-stepped look of slanted edges (roofs, lane lines, car outlines) with a quick smoothing step over the finished picture. Costs almost no speed. Off = the sharp PlayStation look. Only for the Vulkan renderer (ours); choose it before you start the game."
+group = "Visual"
+default_enabled = false
+
+[[plugin]]
+feature = "smooth-edges"
+id = "driver.smooth-edges"
+
+[[feature]]
+id = "supersample-edges"
+name = "Extra-smooth edges (supersampling)"
+description = "The cleanest edges: the game is drawn at a much higher resolution (twice your chosen resolution, at least 8x) and shrunk to fit your screen. Needs a strong graphics card: it uses about 400 MB more graphics memory (at 16x about 1.5 GB); if the card has too little, the resolution is lowered automatically. If both edge options are on, this one is used. Only for the Vulkan renderer (ours); choose it before you start the game."
+group = "Visual"
+default_enabled = false
+
+[[plugin]]
+feature = "supersample-edges"
+id = "driver.supersample-edges"

@@ -1,0 +1,175 @@
+--- base/src/cdrom.c
++++ psxrecomp/runtime/src/cdrom.c
+@@ -560,6 +560,30 @@
+     g_instant_max_per_frame = per_frame;
+ }
+ int cdrom_get_instant_rate(void) { return g_instant_max_per_frame; }
++int cdrom_get_game_speed(void) { return g_game_divisor; }
++
++/* C211 (driver.personal, 06.11.): frame-locked DATA reads for bit-exact game replays. While the lock is on, the disc
++ * stands still between the windows a plugin opens (cdrom_lock_credit_set): a window lets `credit` more sectors come
++ * (< 0 = unlimited), so how far a background load has got at any game frame no longer depends on how many vblanks
++ * the earlier frames took (Uncap / host speed / the replay camera's drawing). XA / CD-DA cadence is never held. Disc
++ * time is fictional here, so this is host-only (a real drive cannot stop between sectors). */
++static int s_lock_on;
++static int s_lock_credit;
++static uint64_t s_lock_sectors, s_lock_lease;
++/* The lock holds only while its lease runs (the plugin renews it at every game step / known game wait); away from
++ * the game (loading, menus, a busy spool wait) it lapses by itself and the drive runs at the configured speed. */
++static int lock_active(void) { return s_lock_on && psx_cycle_count < s_lock_lease; }
++static int lock_frozen(void) {
++    return lock_active() && s_lock_credit == 0 && !xa_stream_active && !(mode_reg & 0x68u);
++}
++void cdrom_lock_set(int on) { s_lock_on = on ? 1 : 0; if (!on) s_lock_credit = 0; }
++void cdrom_lock_lease(uint32_t cycles) { s_lock_lease = psx_cycle_count + cycles; }
++int  cdrom_lock_active(void) { return lock_active(); }
++int  cdrom_lock_on(void) { return s_lock_on; }
++void cdrom_lock_credit_set(int credit) { s_lock_credit = credit; }
++int  cdrom_lock_credit_get(void) { return s_lock_credit; }
++uint64_t cdrom_lock_sectors(void) { return s_lock_sectors; }
++int  cdrom_lock_reading(void) { return reading; }
+ 
+ static int instant_period(void) {
+     int p = VBLANK_CYCLES_NTSC / g_instant_max_per_frame;
+@@ -573,11 +597,16 @@
+     return p < CDROM_MIN_DELAY ? CDROM_MIN_DELAY : p;
+ }
+ 
++static int lock_period(void) {   /* C211: the lock's windows run at 64 sectors per vblank (C212's instant rate) */
++    int p = VBLANK_CYCLES_NTSC / 64;
++    return p < CDROM_MIN_DELAY ? CDROM_MIN_DELAY : p;
++}
+ static int apply_speed(int delay) {
+     /* XA streaming (FMV / CDDA background music): preserve authentic timing.
+      * FMVs interleave XA audio + MDEC video — speeding up sector delivery
+      * would cause both to play faster than the display refresh rate. */
+     if (xa_stream_active) return delay;
++    if (lock_active() && !(mode_reg & 0x68u)) return lock_period();   /* C211: lock windows run fast */
+     if (g_disc_speed_divisor == 0) return instant_period(); /* bounded 'instant' */
+     int d = delay / g_disc_speed_divisor;
+     return d < CDROM_MIN_DELAY ? CDROM_MIN_DELAY : d;
+@@ -2633,18 +2662,29 @@
+ 
+ static int accelerated_read_active(void) {
+     if (xa_stream_active || (mode_reg & 0x68u)) return 0;
++    if (lock_active()) return 1;        /* C211: lock windows are fictional cadence too */
+     return g_disc_speed_divisor != 1;   /* 0 = instant, >1 = divided */
+ }
+ 
+ static int accelerated_consumer_blocked(void) {
+     if (!accelerated_read_active()) return 0;
+     if (pending_dataready) return 1;
++    /* C211: under the lock never refill the buffer under a running sector DMA (fictional cadence: the guest's copy of
++     * this sector must finish before the next one lands; the hold below is still capped at the authentic period) */
++    if (lock_active() && irq_flag != 0 && dma_cdrom_transfer_active()) return 1;
+     if (irq_flag != 0 && !dma_cdrom_transfer_active()) return 1;
+     return 0;
+ }
+ 
++/* C211: nothing in flight between the drive and the guest (no unacked or pended INT, no command response due). */
++int cdrom_lock_quiet(void) {
++    return irq_flag == 0 && !pending_dataready && pending_present_due == 0 && !pending.pending && !queued_cmd.pending &&
++           !dma_cdrom_transfer_active();
++}
++
+ static void process_read_stream(uint32_t cycles) {
+     if (!reading) return;
++    if (lock_frozen()) return;   /* C211: disc time stands still outside a window */
+ 
+     if (warm_route_consumer_blocked()) {
+         s_warm_route_consumer_waits++;
+@@ -2674,6 +2714,9 @@
+     }
+ 
+     if (read_delay <= 0) {
++        if (s_lock_on && s_lock_credit > 0 && !xa_stream_active && !(mode_reg & 0x68u)) {
++            s_lock_credit--; s_lock_sectors++;   /* C211: one sector of this window */
++        }
+         uint64_t timing_seq = cd_timing_begin_sector(
+             msf_to_lba(read_min, read_sec, read_sect));
+         if (irq_flag == 0) {
+@@ -3040,7 +3083,7 @@
+         if (d < best) best = d;
+     }
+     /* Active sector read: next data-ready in read_delay cycles. */
+-    if (reading && !warm_route_consumer_blocked() &&
++    if (reading && !warm_route_consumer_blocked() && !lock_frozen() &&
+         read_delay > 0 && (uint32_t)read_delay < best)
+         best = (uint32_t)read_delay;
+     return best;
+--- base/include/cdrom.h
++++ psxrecomp/runtime/include/cdrom.h
+@@ -51,6 +51,19 @@
+  * command, and the turbo-through-loads predicate (step 4). */
+ void cdrom_set_instant_rate(int per_frame);
+ int  cdrom_get_instant_rate(void);
++/* Configured game speed divisor (cd-speed option; 0 = instant). */
++int  cdrom_get_game_speed(void);
++/* C211 (driver.personal): frame-locked data reads. With the lock on, non-XA reads advance only while the window
++ * credit is non-zero (sectors still allowed; < 0 = unlimited). Plugins open windows at fixed guest points. */
++void cdrom_lock_set(int on);
++void cdrom_lock_lease(uint32_t cycles);   /* the lock lapses unless renewed within `cycles` */
++int  cdrom_lock_active(void);
++int  cdrom_lock_on(void);
++void cdrom_lock_credit_set(int credit);
++int  cdrom_lock_credit_get(void);
++int  cdrom_lock_quiet(void);
++int  cdrom_lock_reading(void);
++uint64_t cdrom_lock_sectors(void);
+ 
+ /* Strict, config-driven warm-load route accelerator. Up to 16 routes may be
+  * registered after cdrom_init. A route arms only after arm_lba and activates
+--- base/src/psx_cycles.c
++++ psxrecomp/runtime/src/psx_cycles.c
+@@ -52,6 +52,40 @@
+     psx_advance_cycles_scaled(d);
+     return d;
+ }
++/* C211 (driver.personal, 06.11.): one frame-locked CD window at a hooked function entry (resume_pc = that entry, a
++ * block leader). The CD lock (cdrom_lock_*) holds the disc between windows; here the plugin lets `credit` more sectors
++ * come (< 0 = until the drive is idle) and guest time runs on, IRQ by IRQ, exactly as a spinning guest would take them,
++ * until the window is spent and nothing is in flight (or the drive stops, or max_cycles). Called at the same guest
++ * point of every game frame, a background load has then got exactly as far in a replay as it had live. Returns the
++ * cycles run, -1 when refused (device service / lockstep / an IRQ the guest cannot take here). */
++int psx_cd_lock_pump(struct CPUState* cpu, uint32_t resume_pc, int credit, uint32_t max_cycles) {
++    extern uint32_t i_stat, i_mask;
++    if (!cpu || psx_in_device_service || g_ls_replay_active || g_event_step_conservative) return -1;
++    psx_cyc_batch_flush();
++    uint64_t start = psx_cycle_count;
++    cdrom_lock_credit_set(credit);
++    int ret = 0;
++    for (int guard = 0; guard < 200000; guard++) {
++        psx_cyc_batch_flush();
++        if (i_stat & i_mask) {
++            uint32_t sr = cpu->cop0[12];
++            if (!(sr & 1u) || !(sr & (1u << 10))) { ret = -4; break; }   /* IEc / IM2 off: cannot take it here */
++            if (psx_interrupt_delivery_needed(cpu)) psx_check_interrupts_at(cpu, resume_pc);
++            else psx_advance_cycles_scaled(8u);                           /* post-exception cooldown */
++            if (psx_cycle_count - start >= (uint64_t)max_cycles) { ret = -2; break; }
++            continue;
++        }
++        if (cdrom_lock_quiet() && (cdrom_lock_credit_get() == 0 || !cdrom_lock_reading())) break;
++        if (psx_cycle_count - start >= (uint64_t)max_cycles) { ret = -2; break; }
++        uint32_t d = psx_idle_cycles_to_next_observable_event();
++        if (d == 0u) d = 8u;
++        if (d > 4096u) d = 4096u;
++        psx_advance_cycles_scaled(d);
++    }
++    cdrom_lock_credit_set(0);
++    uint64_t run = psx_cycle_count - start;
++    return ret < 0 && ret != -2 ? ret : (int)(run > 0x7FFFFFFFull ? 0x7FFFFFFF : run);
++}
+ uint32_t g_psx_cyc_batch = 0;
+ uint32_t g_psx_cyc_batch_limit = 0;
+ int      g_psx_cyc_bb_defer = 0;
+--- base/include/psx_cycles.h
++++ psxrecomp/runtime/include/psx_cycles.h
+@@ -76,6 +76,8 @@
+ void psx_set_cpu_overclock_percent(uint32_t percent);   /* 100 = off; clamped to 100..400 */
+ uint32_t psx_get_cpu_overclock_percent(void);
+ uint32_t psx_skip_to_next_vblank_if_overclocked(void);   /* C92 frame-wait skip, see psx_cycles.c */
++struct CPUState;
++int psx_cd_lock_pump(struct CPUState* cpu, uint32_t resume_pc, int credit, uint32_t max_cycles);   /* C211, see psx_cycles.c */
+ 
+ /* Advance guest time. Overlay DLLs forward this through their callback shim;
+  * normal runtime/generated code keeps the common production path inlined. */

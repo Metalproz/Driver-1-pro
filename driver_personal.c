@@ -117,12 +117,21 @@ static void copy_file(const char* from, const char* to) {
     fclose(in);
 }
 
+/* C459 (Infrastructure #164, latent-bug audit; runtime, default OFF until tested): the freeze watchdog's "-hang" /
+ * "-hoststall" snapshot runs on the WATCHDOG thread; the renderer syncs below record / submit Vulkan work (ensure_cpu:
+ * flush_cpu_upload / flush_tex_batch / flush_geometry) and clear the main thread's g_gr_fence_needed while the emulation
+ * thread and the C225 worker keep drawing (Vulkan has no cross-thread locking; GL has no context on that thread) -> a
+ * snapshot taken while the title bar is held >= 3 s or a guest hang could crash the game. CHI_C459=1: off the emulation
+ * thread the image is read from the CPU VRAM copy without a renderer sync (a hang snapshot may show a slightly older frame). */
+/* Default ON since C519 (#178, Strategy 18.11.): host-stall snapshot with C459 off crashed 4/5 (0xC0000005 in the renderer
+ * sync on the watchdog thread), on 5/5 alive. CHI_C459=0 turns it off. */
+static int c459_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C459"); v = !(e && *e == '0'); } return v; }
 /* Native-resolution capture of the display area from VRAM (works headless). */
-static void write_native_png(const char* path) {
+static void write_native_png(const char* path, int main_thread) {
     GpuDisplayInfo di;
     gpu_get_display_info(&di);
     if (di.disabled || di.width == 0 || di.height == 0) return;
-    if (!di.depth24) {
+    if (!di.depth24 && (main_thread || !c459_on())) {
         gl_renderer_sync_cpu();
         vk_renderer_sync_cpu();
     }
@@ -232,7 +241,7 @@ static void dev_dump(const char* tag, int main_thread) {
     snprintf(path, sizeof(path), "%s/regs.json", dir);
     write_regs_json(path);
     snprintf(path, sizeof(path), "%s/screen_native.png", dir);
-    write_native_png(path);
+    write_native_png(path, main_thread);
     /* What the player sees (filters/upscale); fulfilled on the next present. */
     snprintf(path, sizeof(path), "%s/screen.png", dir);
     if (main_thread)
@@ -285,26 +294,61 @@ extern void psx_debug_add_write_guard(uint32_t lo, uint32_t hi);
 /* C116 (user 27.10.): "Developer recording tools" (feature dev-tools, default on) owns the runtime's developer tools:
  * TCP debug server, recorders / rings, freeze heartbeat (psx_mod_request_dev_tools). Off = none of that background
  * work, and no F9 / dump.request snapshot (it needs the recorders). Developer Mode keeps its log, overlay and keys. */
+/* C179 (user 01.11.): each option does exactly what it says. Developer recording tools = ALL recording: runtime tools above,
+ * the session log, the freeze watchdog thread, the write guards, snapshots (F9 / L3 + R3, dev/dump.request) and the test
+ * requests (dev/flip.request). Developer Mode = only the info panel + the car reset (dev_mode_vblank). Rewind = its own. */
 static int s_dev_tools_on;
+static void dev_session_log_start(void);
 static void dev_tools_activate(void) {
     s_dev_tools_on = 1;
     psx_mod_request_dev_tools();
+    dev_session_log_start();
 }
 
 /* C130 (user R65): "Rewind" is its own Mods setting (feature rewind, default on). The runtime applies the launcher's rewind
  * switch after mod activation, so the choice is applied on the first vblank by driver_personal_rewind_vblank() (called from
  * driver.chicago's always-on model-table vblank): feature on = rewind on, off = rewind off, whatever the launcher says. */
 static int s_rewind_feature;
-static void rewind_activate(void) { s_rewind_feature = 1; }
+/* C224 (user 07.11.): the launcher's Settings rows Rewind / Rewind buffer / Rewind interval are gone; the buffer and the
+ * interval are options of this Mods feature ('depth' 50 / 100 / 150 / 200, 'interval' 1 / 4 / 8 / 12 / 15 frames; the
+ * Mods values, default 50 / 15, replace settings.toml's; an older manifest without the options = settings.toml as before).
+ * PSX_REWIND_DEPTH / PSX_REWIND_INTERVAL (env) still win. */
+static uint32_t s_rewind_depth, s_rewind_interval;
+static uint32_t rewind_option(const char* id) {
+    char v[16] = {0};
+    if (!psx_mod_option_value(DP_PACKAGE_ID, "rewind", id, v, sizeof v)) return 0;
+    return (uint32_t)strtoul(v, NULL, 10);
+}
+static void rewind_activate(void) {
+    s_rewind_feature = 1;
+    s_rewind_depth = rewind_option("depth");
+    s_rewind_interval = rewind_option("interval");
+}
 void driver_personal_rewind_vblank(void) {
     static int done;
     if (done) return;
     done = 1;
-    psx_rewind_set_enabled(s_rewind_feature);
-    fprintf(stdout, "driver.personal: rewind %s (Mods setting)\n", s_rewind_feature ? "on" : "off");
+    if (s_rewind_feature && (s_rewind_depth || s_rewind_interval)) {
+        psx_rewind_apply_enabled(0);                  /* free a ring the launcher's values may have sized */
+        if (s_rewind_depth && !getenv("PSX_REWIND_DEPTH")) psx_rewind_set_depth(s_rewind_depth);
+        if (s_rewind_interval && !getenv("PSX_REWIND_INTERVAL")) psx_rewind_set_interval(s_rewind_interval);
+    }
+    psx_rewind_apply_enabled(s_rewind_feature);   /* C179: configure or free the ring */
+    fprintf(stdout, "driver.personal: rewind %s (Mods setting, depth %u, interval %u)\n", s_rewind_feature ? "on" : "off",
+            (unsigned)s_rewind_depth, (unsigned)s_rewind_interval);
 }
 
-static void dev_mode_activate(void) {
+/* C224 (user 07.11.): Skip Intro starts straight at the loading screen. The guest part is the manifest's guarded exe
+ * patches (PS1-native); this plugin adds the host part: the PlayStation BIOS start-up logo is skipped too (the runtime's
+ * HLE boot-skip, as settings.toml fast_boot = true). Host-only (M8: a real PS1 always shows the BIOS logo). */
+static void skip_intro_activate(void) {
+    psx_mod_request_boot_skip();
+    fprintf(stdout, "driver.personal: skip intro (BIOS logo skipped)\n");
+}
+
+static int s_dev_mode_on;
+static void dev_mode_activate(void) { s_dev_mode_on = 1; }
+static void dev_session_log_start(void) {
     char ts[32], path[1300];
     dp_timestamp(ts, sizeof(ts));
     snprintf(path, sizeof(path), "%s/dev", dp_app_dir());
@@ -319,9 +363,8 @@ static void dev_mode_activate(void) {
     _dup2(_fileno(stdout), _fileno(stderr));
 #endif
     setvbuf(stderr, NULL, _IONBF, 0);
-    fprintf(stdout, "driver.personal: developer mode on, log %s\n", path);
+    fprintf(stdout, "driver.personal: developer recording tools on, log %s\n", path);
     fprintf(stdout, "driver.personal: F9 or L3+R3 (controller) = snapshot; TCP debug server on 127.0.0.1:4370 (if built in)\n");
-    fprintf(stdout, "driver.personal: F10 = overlay on/off; F5 or L3+Triangle = put the car back on its wheels and repair it\n");
 #if defined(_WIN32)
     CreateThread(NULL, 0, freeze_watchdog_thread, NULL, 0, NULL);
 #endif
@@ -354,13 +397,35 @@ static int dump_requested(void) {
 #define WATCHDOG_POLL_MS 500u
 
 #if defined(_WIN32)
+/* C412 (#140, user probe 50 14.11. 02:08): the counter also stops when the HOST stops running the guest: the emulation
+ * thread blocked in Windows (~5 s in PeekMessage while the game sat in the pause menu) or the runtime shutting down. Then
+ * the guest's cycle counter stands still too, unlike a guest hang (a guest loop keeps burning cycles). With the switch on
+ * such a snapshot is tagged '-hoststall' (the runner notes it like '-stall' instead of failing), and nothing is written
+ * once the process is exiting (atexit). CHI_C412_WD: 1 on, 0 off; default ON since the #140 test (=0 off). */
+#define C412_WD_DEFAULT 1
+static volatile int s_c412_exiting;
+static void c412_wd_atexit(void) { s_c412_exiting = 1; }
+static int c412_wd_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("CHI_C412_WD");
+        v = (e && *e) ? (*e != '0') : C412_WD_DEFAULT;
+    }
+    return v;
+}
+extern uint64_t psx_get_cycle_count(void);
+
 static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
     (void)arg;
-    uint32_t last = 0, still_ms = 0, moves = 0;
+    uint32_t last = 0, still_ms = 0, moves = 0, host_still_ms = 0;   /* C412: guest cycles frozen for host_still_ms */
+    uint64_t cyc_prev = 0;
     int fired = 0;
+    if (c412_wd_on()) atexit(c412_wd_atexit);
     for (;;) {
         Sleep(WATCHDOG_POLL_MS);
         if (!g_psx_ram || !psx_mod_game_started())
+            continue;
+        if (s_c412_exiting)            /* C412: the process is exiting: no snapshot of the teardown */
             continue;
         if (psx_rewind_is_open()) {   /* rewind browser pauses the game */
             still_ms = 0;
@@ -368,6 +433,9 @@ static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
         }
         uint32_t cur;
         memcpy(&cur, g_psx_ram + (VSYNC_COUNTER & 0x1FFFFFu), 4);
+        uint64_t cyc = psx_get_cycle_count();
+        host_still_ms = (cyc == cyc_prev) ? host_still_ms + WATCHDOG_POLL_MS : 0;
+        cyc_prev = cyc;
         if (cur != last) {
             last = cur;
             still_ms = 0;
@@ -391,6 +459,14 @@ static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
             continue;
         fired = 1;
         moves = 0;
+        if (c412_wd_on() && host_still_ms + WATCHDOG_POLL_MS >= WATCHDOG_MS) {
+            /* C412: the guest's cycle counter stood still as well: the host is not running the emulation (blocked in
+             * an OS call / suspended / shutting down), not a guest hang */
+            fprintf(stdout, "driver.personal: game VBlank counter stuck for %u ms and the emulation thread ran no guest "
+                    "cycles for %u ms (host stall, not a game hang), writing a snapshot\n", WATCHDOG_MS, host_still_ms);
+            dev_dump("-hoststall", 0);
+            continue;
+        }
         fprintf(stdout, "driver.personal: game VBlank counter stuck for %u ms, writing a snapshot\n", WATCHDOG_MS);
         dev_dump("-hang", 0);
     }
@@ -659,19 +735,25 @@ static void overlay_update(void) {
     host_osd_set_panel(text);
 }
 
-static void dev_mode_vblank(void) {
+/* C179: snapshots and the test request files belong to Developer recording tools (works without Developer Mode) */
+static void dev_tools_vblank(void) {
+    if (!s_dev_tools_on) return;
     s_vblanks++;
     int down = dump_key_down();
-    if ((down && !s_dump_key_was_down) || dump_requested()) {
-        if (s_dev_tools_on) dev_dump("", 1);
-        else {
-            fprintf(stdout, "driver.personal: snapshot skipped: Developer recording tools are off (Mods)\n");
-            host_osd_push("Snapshot off: turn on Developer recording tools in Mods", 2500);
-        }
-    }
+    if ((down && !s_dump_key_was_down) || dump_requested())
+        dev_dump("", 1);
     s_dump_key_was_down = down;
+    if (file_requested("flip.request"))
+        flip_car();
+    if (!s_dev_mode_on && s_flip_hold > 0) {           /* the reset's hold frames without Developer Mode's vblank */
+        s_flip_hold--;
+        flip_apply();
+    }
+}
 
-    down = key_down(VK_F10);
+static void dev_mode_vblank(void) {
+    if (!s_dev_mode_on) return;
+    int down = key_down(VK_F10);
     if (down && !s_overlay_key_was_down) {
         s_overlay_on = !s_overlay_on;
         if (!s_overlay_on)
@@ -680,7 +762,7 @@ static void dev_mode_vblank(void) {
     s_overlay_key_was_down = down;
 
     down = psx_host_controller_l3_combo_held(3) || key_down(VK_F5);
-    if ((down && !s_flip_key_was_down) || file_requested("flip.request"))
+    if (down && !s_flip_key_was_down)
         flip_car();
     s_flip_key_was_down = down;
     if (s_flip_hold > 0) {
@@ -693,6 +775,10 @@ static void dev_mode_vblank(void) {
 PSX_MOD_CONSTRUCTOR(driver_personal_register) {
     psx_mod_register_activation_plugin("driver.dev-tools", dev_tools_activate);
     psx_mod_register_activation_plugin("driver.rewind", rewind_activate);
+    psx_mod_register_activation_plugin("driver.skip-intro", skip_intro_activate);   /* C224 */
     psx_mod_register_activation_plugin("driver.dev-mode", dev_mode_activate);
     psx_mod_register_vblank_plugin("driver.dev-mode", dev_mode_vblank);
+    psx_mod_register_vblank_plugin("driver.dev-tools", dev_tools_vblank);   /* C179 */
 }
+
+#include "chicago/c391/c391_prefetch.c"   /* C391 (#148): package prefetch off the emulation thread (CHI_C391_PREFETCH, default off) */

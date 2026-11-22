@@ -13,7 +13,7 @@ CITY = os.environ.get("CITY", "vegas")
 SECS = float(os.environ.get("SECS", "12"))
 SECOND = os.environ.get("SECOND", "miami")   # the Driver 1 city afterwards: miami | la
 TAB = 0x800BCA74
-WORDS = {0x8004CCB4: (0x00621823, 0x24031000), 0x8004CC84: (0x00473823, 0x2407F830)}   # (Driver 1, D2 siren)
+WORDS = {0x8004CCB4: (0x00621823, 0x00021823), 0x8004CC84: (0x00473823, 0x00473823)}   # (Driver 1, D2 siren; C169: the wind-down kept, no per-car detune)
 D2ROWS = {"chicago": 0, "havana": 1, "vegas": 2, "rio": 3}
 
 
@@ -62,7 +62,7 @@ def run(s):
     if sp[0]:
         s.check("special engine inside the freed mission block", b4 <= sp[0] < b4 + 0x21800, "%05X" % sp[0])
     w = {a: s.word(a) for a in WORDS}
-    s.check("siren code words = D2 constants", all(w[a] == WORDS[a][1] for a in WORDS), str({hex(a): hex(v) for a, v in w.items()}))
+    s.check("siren code words = D2 siren words (C169)", all(w[a] == WORDS[a][1] for a in WORDS), str({hex(a): hex(v) for a, v in w.items()}))
     # the player's horn (R1 -> entry 8 on channel 4; the plugin retargets it to the player's D2 horn, slot 27 / 25)
     t = table(s)
     ph = t[27][0] if t[27][1] else t[25][0]
@@ -116,6 +116,7 @@ def run(s):
         s.press("down", gap=0.8); s.press("down", gap=0.8)
     s.press("cross"); time.sleep(3)
     s.press("cross")                                    # Day / Night screen (LA without a day level: none)
+    s.car_list_pick(d2=True, city=SECOND)               # C177: Driver 1 maps have the car list too (own car)
     time.sleep(4)
     s.wait_for(s.in_level, 120, "in level (%s)" % SECOND)
     s.wait_world(what=SECOND)

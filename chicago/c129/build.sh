@@ -8,28 +8,37 @@ cd "$(dirname "$0")"
 mkdir -p out
 TC=D:/recomps/tools/gcc-mipsel-none-elf-12.3.0/bin
 GCC=$TC/mipsel-none-elf-g++
-HOSTBIN=$HOME/.local/share/retcomm/toolchains/cmake-clang-v1/latest/bin
+HOSTBIN=${RETCOMM_HOME:-$HOME/.local/share/retcomm}/toolchains/cmake-clang-v1/latest/bin
 HOSTCXX=$HOSTBIN/clang++
 HOSTCC=$HOSTBIN/clang
 MFLAGS="-O2 -march=r3000 -mtune=r3000 -mabi=32 -msoft-float -mno-abicalls -fno-pic -G0 -mno-gpopt -fno-exceptions -fno-rtti -ffreestanding -fno-builtin"
-for f in d2civ compat mips_main; do $GCC $MFLAGS -c $f.cpp -o out/${f}_mips.o; done
+for f in d2civ d2civ_ctrl compat mips_main; do $GCC $MFLAGS -c $f.cpp -o out/${f}_mips.o; done
+$GCC $MFLAGS -c d2lead_mips.cpp -o out/d2lead_mips.o   # [C268 #90] the lead AI core (M8 size check, not linked into the harness)
 $TC/mipsel-none-elf-gcc -march=r3000 -mabi=32 -c crt0.s -o out/crt0_mips.o
-$TC/mipsel-none-elf-ld -T link.ld -o out/c129_mips.elf out/crt0_mips.o out/mips_main_mips.o out/d2civ_mips.o out/compat_mips.o
+$TC/mipsel-none-elf-ld -T link.ld -o out/c129_mips.elf out/crt0_mips.o out/mips_main_mips.o out/d2civ_mips.o out/d2civ_ctrl_mips.o out/compat_mips.o
 $TC/mipsel-none-elf-objcopy -O binary out/c129_mips.elf out/c129_mips.bin
-$TC/mipsel-none-elf-size out/d2civ_mips.o out/compat_mips.o out/c129_mips.elf
-$HOSTCXX -O1 -std=c++17 -fno-exceptions -Wno-everything -o out/host_main.exe host_main.cpp d2civ.cpp compat.cpp
+$TC/mipsel-none-elf-size out/d2civ_mips.o out/d2civ_ctrl_mips.o out/compat_mips.o out/c129_mips.elf
+$HOSTCXX -O1 -std=c++17 -fno-exceptions -Wno-everything -o out/host_main.exe host_main.cpp d2civ.cpp d2civ_ctrl.cpp compat.cpp
 $HOSTCC -O2 -Wno-everything -o out/mipsrun.exe mipsrun.c
 for c in ${@:-VEGAS}; do
     python export_roads.py $c out
 done
 # Las Vegas test routes (C129 study: 3+ diagonals, 3+ large curves, chains through junctions)
 ROUTES="199 201 202 204 205 0x4004 0x4001 0x4005 0x4007 0x4009"
+CTRL="-1:1800:143285:10:621193 -1:1800:-102900:10:414665"     # phase 3 controller runs (Las Vegas start, boulevard)
 if [ -f out/vegas_roads.bin ]; then
     : > out/vegas_ref_paths.txt
     MARGS=""
     for r in $ROUTES; do
         out/host_main.exe out/vegas_roads.bin out/rcossin.bin $r 2400 40 30 >> out/vegas_ref_paths.txt
         MARGS="$MARGS $r:2400:40:30:-1"
+    done
+    for c in $CTRL; do
+        IFS=: read -r a f bx e bz <<EOF2
+$c
+EOF2
+        out/host_main.exe out/vegas_roads.bin out/rcossin.bin -1 $f $bx $e $bz >> out/vegas_ref_paths.txt
+        MARGS="$MARGS $c"
     done
     out/mipsrun.exe out/c129_mips.bin out/vegas_roads.bin out/rcossin.bin $MARGS > out/vegas_mips_paths.txt
     grep -c "" out/vegas_ref_paths.txt

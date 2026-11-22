@@ -256,7 +256,7 @@ static int s_guard_v1 = -1, s_guard_gain = 10;
  * began EVERY launch at the configured speed and walked down 1000 -> 825 -> 650 -> ... -> 125 % over ~95 s of play at
  * 73-95 % emulation speed (laptop simulation, runner c189_coldstart). Now:
  * (1) the speed this machine sustains is remembered across launches in a small host file next to the settings,
- *     oc_host_<COMPUTERNAME>.txt (one file per machine: the user plays one OneDrive folder on two PCs), with the failing
+ *     oc_host_<COMPUTERNAME>.txt (C632: oc_host_<hash>.txt; one file per machine: one OneDrive folder on two PCs), with the failing
  *     speed and its back-off; a launch starts at the remembered speed, never above it;
  * (2) a machine without a file starts at 100 % (exact PS1 speed, no lag) and explores upwards +25 per 5 full-speed
  *     in-level seconds until its first miss (afterwards +25 per 15 s as in C178, not onto a recently failing speed);
@@ -316,6 +316,38 @@ static void c189_save(void) {
         if (rename(tmp, s_c189_path) != 0) fprintf(stdout, "driver.personal: C461 %s not swapped in (kept as .tmp)\n", s_c189_path);
     }
 }
+/* C632 (Infrastructure #203, user privacy request 22.11.; runtime): the per-machine Uncap memory was named after the PC
+ * (oc_host_<the PC name>.txt). Now oc_host_<8 lowercase hex>.txt, hex = FNV-1a 32-bit of the same (sanitised) name
+ * string, "host" when there is none; still one file per machine (one OneDrive folder on two PCs). The .tmp companion
+ * (C461) follows the main name. Migration on init: when neither the hashed file nor its .tmp exists but the old
+ * PC-named file (or its .tmp) does, it is renamed once (one stdout line, no PC name in it); a failed rename reads the
+ * old file instead and removes it only after the hashed file was written. Default ON since #203's test (privacy fix,
+ * Strategy pre-approved); CHI_C632=0: the PC-named file exactly as before.
+ * Host-only (no overclock on a PS1; nothing for M8). */
+static char s_c632_old[128];                            /* old file to read when its rename failed */
+static int c632_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C632"); v = !(e && *e == '0'); } return v; }
+static int c632_exists(const char* p) { FILE* f = fopen(p, "rb"); if (!f) return 0; fclose(f); return 1; }
+static void c632_path(const char* nm) {
+    uint32_t h = c201_fnv(nm, nm + strlen(nm));
+    snprintf(s_c189_path, sizeof(s_c189_path), "oc_host_%08x.txt", (unsigned)h);
+    char old[sizeof(s_c189_path)], oldtmp[sizeof(s_c189_path) + 8], newtmp[sizeof(s_c189_path) + 8];
+    snprintf(old, sizeof(old), "oc_host_%s.txt", nm);
+    snprintf(oldtmp, sizeof(oldtmp), "%s.tmp", old);
+    snprintf(newtmp, sizeof(newtmp), "%s.tmp", s_c189_path);
+    if (strcmp(old, s_c189_path) == 0 || c632_exists(s_c189_path) || c632_exists(newtmp)) return;
+    int had = c632_exists(old), hadtmp = c632_exists(oldtmp), moved = 0;
+    if (!had && !hadtmp) return;
+    if (had) {
+        if (rename(old, s_c189_path) == 0) moved++;
+        else snprintf(s_c632_old, sizeof(s_c632_old), "%s", old);
+    }
+    if (hadtmp && !s_c632_old[0]) {                     /* (main rename failed: keep the pair together, read the main) */
+        if (rename(oldtmp, newtmp) == 0) moved++;
+        else if (!had) snprintf(s_c632_old, sizeof(s_c632_old), "%s", oldtmp);
+    }
+    fprintf(stdout, "driver.personal: C632 old PC-named Uncap file -> %s (%d of %d renamed%s)\n", s_c189_path, moved,
+            had + hadtmp, s_c632_old[0] ? "; rename failed, read once from the old file" : "");
+}
 static void c189_init(void) {
     const char* e = getenv("CHI_C189");
     s_c189 = !(e && e[0] == '0');
@@ -329,13 +361,15 @@ static void c189_init(void) {
     for (const char* p = m ? m : "host"; *p && n < 47; p++)
         name[n++] = ((*p >= 'A' && *p <= 'Z') || (*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-') ? *p : '_';
     name[n] = 0;
-    snprintf(s_c189_path, sizeof(s_c189_path), "oc_host_%s.txt", n ? name : "host");
+    if (c632_on()) c632_path(n ? name : "host");          /* C632: oc_host_<hash>.txt, old PC-named file migrated */
+    else snprintf(s_c189_path, sizeof(s_c189_path), "oc_host_%s.txt", n ? name : "host");
     FILE* f = fopen(s_c189_path, "r");
     if (!f && c461_on()) {                                /* C461: a save cut between remove and rename */
         char tmp[sizeof(s_c189_path) + 8];
         snprintf(tmp, sizeof(tmp), "%s.tmp", s_c189_path);
         f = fopen(tmp, "r");
     }
+    if (!f && s_c632_old[0]) f = fopen(s_c632_old, "r");  /* C632: rename failed -> read the old file this once */
     int ok = 0, fail = 0; unsigned wait = 60u, explore = 1u;
     const char* how = f ? "settled" : "new machine";
     if (s_c201 > 0) {
@@ -404,6 +438,12 @@ static void c189_init(void) {
                  s_c189_fail, (unsigned)s_c189_fail_s, how, s_c201 > 0 ? s_c201_desc : "-", s_uncap_on ? "on" : "off",
                  s_xd_pct ? "on" : "off");
     if (s_c201 > 0) c189_save();                         /* the setup line exists from the start */
+    if (s_c632_old[0] && c632_exists(s_c189_path)) {     /* C632: the new file is in place -> the old one may go */
+        int rm = remove(s_c632_old) == 0;
+        fprintf(stdout, "driver.personal: C632 old PC-named Uncap file %s (its content now in %s)\n",
+                rm ? "removed" : "could not be removed (kept)", s_c189_path);
+        s_c632_old[0] = 0;
+    }
 }
 static void overclock_guard(int menu) {
     static uint32_t last_upd, good, menu_seen, hold, probe, vn, need = 10u, short_logged, warm;

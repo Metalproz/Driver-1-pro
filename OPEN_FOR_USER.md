@@ -5,6 +5,7 @@ as they come up, and answered items move to "Answered" with the date. Ask "what'
 Every section is ordered by impact: what changes the engine / the whole game most comes first.
 
 ## Decisions waiting for you
+- **Old GitHub repo driver-8-cities** (22.11.): it stays public with your real email in its old commits. Delete it, archive it, or make it private? Recommendation: delete it once Driver-1-pro is up (the new repo has the full, cleaned history).
 
 - **C532 / C533 'Stop the truck' (Havana, the bomb truck)**: we played it in story mode with videos on: the truck's damage bar disappears once you take the truck, and after the garage door closes 'Mission Complete' appears. Next time the damage bar stays or the mission doesn't end, please take a snapshot right then.
 

@@ -21281,3 +21281,32 @@ i184_batter.py (gang chasers: damage / pursuers / gBatterPlayer / cop words; FEL
   zero-area); LAIR crops with the changed regions boxed (lair_marked.png: at the ramp / deep poses the differences are small
   pieces of other floors - most of the 'see-through' look was C602's unsorted walls).
 - **Final levels:** work/var_infra201_f_* = s1 env + CHI_C604_LEV + CHI_C623_FLAT + CHI_C602_DEEP + CHI_C625_TRI.
+
+## #203 C632: Uncap memory file no longer named after the PC (Infrastructure #203, 22.11.; user privacy request)
+- **Was:** C189 / C201 kept the per-machine Uncap CPU memory in `oc_host_<the PC name>.txt` next to the settings (+ the C461
+  `.tmp` companion), so the PC name sat in the OneDrive folder.
+- **Now (driver_gameplay.c c632_on / c632_path / c632_exists, called from c189_init; runtime switch CHI_C632, default ON
+  since this test, Strategy pre-approved; CHI_C632=0 = exactly the old name and code path):** `oc_host_<8 lowercase hex>.txt`,
+  hex = FNV-1a 32-bit (c201_fnv) of the same sanitised name string as before (CHI_C189_HOST / COMPUTERNAME / HOSTNAME,
+  [A-Za-z0-9-] kept, others '_', max 47 bytes; "host" when none -> `oc_host_affea56f.txt`). Still one file per machine
+  (two PCs on one OneDrive folder). The `.tmp` follows the main name.
+- **Migration (init, once):** neither the hashed file nor its .tmp exists but the old PC-named file and / or its .tmp does ->
+  rename (main, then the .tmp only when the main rename worked); one stdout line `C632 old PC-named Uncap file -> <new>
+  (n of m renamed)` without the PC name. A failed rename (file locked) reads the old file once, the init save (C201) writes
+  the hashed file, then the old file is removed only when the hashed one exists (`... removed` / `could not be removed
+  (kept)`). The old file is never deleted without the new one in place; a kept leftover is not touched again.
+- **Tools:** runner/tests/c202_nm.py `oc_host_name()` (same sanitise + hash; CHI_C632=0 -> old name); s0_laptop
+  s0_measure / s0_c310 / s0_c310b / s0_c310c.ps1 `Get-OcHostFile $dir $exe`: hashed name (ANSI bytes, same rule) when the exe
+  contains the string `oc_host_%08x.txt` and CHI_C632 is not 0, else the old name (older probe exes keep working); it does
+  the same one-time rename. s0_c310c computes it after loading s0_env.txt (run_env may carry CHI_C632). c310*_publish.py
+  already copy `oc_host_*.txt` (both names): unchanged. Python / PowerShell / game hashes agree (TESTPC-1 -> 89956e8e, the
+  PC name -> the same hex in all three).
+- **Tests (private build devtest/infra203/build = the tree + C632; copy devtest/infra203/run, own cards, port 4469, headless,
+  silent, Uncap on so c189_init runs, CHI_C189_HOST=TESTPC-1 unless noted; seed = a settled setup line ok=175 fail=250):**
+  default-OFF build: no env -> `oc_host_TESTPC-1.txt` created; CHI_C632=1 -> renamed (1 of 1). Default-ON build:
+  (a) old file -> after: only `oc_host_89956e8e.txt`, log "start at CPU 175 % (failing 250 %, ... settled)" = read;
+  (b) fresh -> `oc_host_89956e8e.txt` created (100 %, exploring); (c) CHI_C632=0 -> `oc_host_TESTPC-1.txt` read + kept, no
+  hashed file; tmp (only the old .tmp, CHI_C461=1) -> renamed, read at 175 %; real PC name -> hashed file, old gone;
+  lock (old file held open) -> "0 of 1 renamed; read once", 175 % read, hashed file written, old kept (could not be removed).
+  The content changes 89 -> 91 B only by the game's own CRLF rewrite (same as case c = today). Logs devtest/infra203/r2-r4.out.
+- Host-only (no overclock on a PS1; M8: nothing to port). No guest code touched: classic Driver 1 bit-exact unaffected.

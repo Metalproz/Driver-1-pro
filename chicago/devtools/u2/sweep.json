@@ -205,10 +205,41 @@
   "when": "2026-11-22 13:06"
  },
  "16": {
-  "error": "StepFailed: timeout waiting for Undercover screen",
+  "car": "pack 00020101, want 00020101 (header player car model 1 palette 0)",
+  "car_ok": true,
+  "city": "CITY 3 variant 3 (want 3)",
+  "city_ok": true,
+  "cops": "cop cap 2, script copMax 2 (header max 2)",
+  "cops_ok": true,
+  "foot": "type 1, header on foot False",
+  "foot_ok": true,
+  "heading": "car 0 257 vs played intro's end 256",
+  "heading_ok": true,
+  "marker": "target 8, marker 161",
   "mission": 16,
-  "run": "20261122-130222-u2_sweep",
-  "when": "2026-11-22 13:07"
+  "msgs": [
+   "Get to the docks and follow up the Rosanna Soto clue."
+  ],
+  "notes": [
+   "cops 256 3096",
+   "cops 257 3096",
+   "cops 258 0",
+   "cops 259 2",
+   "cutscene (not in U1) 0 0",
+   "cutscene 0 released (player D2 315742, 133120) dir 256",
+   "cutscene 0 starts (intro, 260 frames), stream cars 0 1 2 3",
+   "cutscene 0: 0 civilians pinged out (PingOutAllCivCarsAndCopCars)",
+   "cutscene 0: CutsceneEvent 1 (cutscene 260 frames)"
+  ],
+  "run": "20261122-205246-u2_sweep",
+  "start": "player D2 (315742, 133902) vs played intro's end (315742, 133120): 782 (start on a leaving deck: up to 8000 carried)",
+  "start_ok": true,
+  "state": 1,
+  "timer": "status 218 s at core frame 32, header 220 s",
+  "timer_ok": true,
+  "weather": "dusk (D2 time 2 weather 0 -> want dusk)",
+  "weather_ok": true,
+  "when": "2026-11-22 20:54"
  },
  "17": {
   "car": "pack 00020101, want 00020101 (header player car model 1 palette 0, on foot)",
@@ -624,10 +655,37 @@
   "when": "2026-11-22 13:23"
  },
  "28": {
-  "error": "StepFailed: timeout waiting for Undercover screen",
+  "car": "pack ffffffff, want ffffffff (header player car model 1 palette 0, on foot)",
+  "car_ok": true,
+  "city": "CITY 3 variant 6 (want 6)",
+  "city_ok": true,
+  "cops": "cop cap 0, script copMax 0 (header max 0)",
+  "cops_ok": true,
+  "foot": "type 2, header on foot True",
+  "foot_ok": true,
+  "heading": "car 0 3200 vs played intro's end (on foot) 3200 (on foot: not checked)",
+  "heading_ok": true,
+  "marker": "target 2, marker 161",
   "mission": 28,
-  "run": "20261122-131632-u2_sweep",
-  "when": "2026-11-22 13:24"
+  "msgs": [
+   "Find the car and get the keys."
+  ],
+  "notes": [
+   "cutscene (not in U1) 0 0",
+   "cutscene 0 released (player D2 143463, -129350) dir 3200",
+   "cutscene 0 starts (intro, 260 frames), stream cars 1 2 -1",
+   "cutscene 0: 0 civilians pinged out (PingOutAllCivCarsAndCopCars)",
+   "unsupported 2 2"
+  ],
+  "run": "20261122-205246-u2_sweep",
+  "start": "player D2 (143463, -129350) vs played intro's end (on foot) (143463, -129350): 0",
+  "start_ok": true,
+  "state": 1,
+  "timer": "status 239 s at core frame 26, header 240 s",
+  "timer_ok": true,
+  "weather": "dusk (D2 time 2 weather 0 -> want dusk)",
+  "weather_ok": true,
+  "when": "2026-11-22 20:56"
  },
  "29": {
   "car": "pack ffffffff, want ffffffff (header player car model 1 palette 0, on foot)",

@@ -63,6 +63,30 @@ $dir = $LocalRoot
 $env:S0_DISC_ROOT = $DiscRoot                         # fixpaths.ps1 of the local copy points the discs here
 $exe = Join-Path $dir "Driver_Recompiled.exe"
 if (-not (Test-Path $exe)) { Status "NOT RUN: the local copy has no Driver_Recompiled.exe ($dir)."; exit 1 }
+# C632 (Infrastructure #203): the Uncap memory file the game uses. An exe with C632 (and CHI_C632 not 0) names it
+# oc_host_<8 hex>.txt = FNV-1a 32-bit of the sanitised PC name (driver_gameplay.c c632_path) and renames the old
+# PC-named file once; an older exe (or CHI_C632=0) uses oc_host_<the PC name>.txt. This does the same rename.
+function Get-OcHostFile([string]$folder, [string]$exePath) {
+    $m = $env:CHI_C189_HOST; if (-not $m) { $m = $env:COMPUTERNAME }; if (-not $m) { $m = $env:HOSTNAME }; if (-not $m) { $m = "host" }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($b in [System.Text.Encoding]::Default.GetBytes($m)) {
+        if ($sb.Length -ge 47) { break }
+        if (($b -ge 65 -and $b -le 90) -or ($b -ge 97 -and $b -le 122) -or ($b -ge 48 -and $b -le 57) -or $b -eq 45) { [void]$sb.Append([char]$b) } else { [void]$sb.Append('_') }
+    }
+    $nm = $sb.ToString(); if (-not $nm) { $nm = "host" }
+    $old = Join-Path $folder ("oc_host_" + $nm + ".txt")
+    $c632 = $env:CHI_C632 -ne "0"
+    if ($c632) { try { $c632 = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exePath)).Contains("oc_host_%08x.txt") } catch { $c632 = $false } }
+    if (-not $c632) { return $old }
+    [long]$h = 2166136261
+    foreach ($b in [System.Text.Encoding]::ASCII.GetBytes($nm)) { $h = (($h -bxor $b) * 16777619) % 4294967296 }
+    $new = Join-Path $folder ("oc_host_" + $h.ToString("x8") + ".txt")
+    if (-not (Test-Path $new) -and -not (Test-Path ($new + ".tmp"))) {
+        if (Test-Path $old) { Move-Item $old $new -ErrorAction SilentlyContinue }
+        if (-not (Test-Path $old) -and (Test-Path ($old + ".tmp"))) { Move-Item ($old + ".tmp") ($new + ".tmp") -ErrorAction SilentlyContinue }
+    }
+    return $new
+}
 function Copy-Back {                                  # results / logs -> this OneDrive folder
     & robocopy.exe (Join-Path $dir "s0_logs") (Join-Path $home0 "s0_logs") /E /R:2 /W:2 /NJH /NJS /NFL /NDL /NP | Out-Null
 }
@@ -252,8 +276,6 @@ $bat0 = Get-CimInstance Win32_Battery -ErrorAction SilentlyContinue | Select-Obj
 $src = $(if ($bat0 -and $bat0.BatteryStatus -ne 2 -and $bat0.BatteryStatus -ne 6) { "battery" } else { "ac" })   # 2 = on AC (6-9 charging)
 $tag = "{0}_{1:HHmm}" -f $src, (Get-Date)
 $logs = Join-Path (Join-Path $dir "s0_logs") $tag; New-Item -ItemType Directory -Force $logs | Out-Null
-$ocFile = Join-Path $dir ("oc_host_" + $env:COMPUTERNAME + ".txt")   # the Uncap memory: seeded before every row
-$ocOrig = $(if (Test-Path $ocFile) { [System.IO.File]::ReadAllText($ocFile) } else { $null })
 function Seed-Oc([int]$pct) {
     # every setup line of this PC starts at $pct (no failing speed); a 'v1' line gives a setup the file does not know yet
     # (e.g. a new power mode) the same start (driver_gameplay.c C201: new setup -> 'exploring from the v1 speed')
@@ -273,6 +295,8 @@ if ($Hidden) {                                        # desktop tests: a real wi
     $env:PSX_HIDDEN_WINDOW = "1"; $env:SDL_WINDOW_ACTIVATE_WHEN_SHOWN = "0"; $env:SDL_WINDOW_NO_ACTIVATION_WHEN_SHOWN = "1"; $NoFocus = $true
 }
 if (Test-Path (Join-Path $dir "fixpaths.ps1")) { & (Join-Path $dir "fixpaths.ps1") | Out-Null }
+$ocFile = Get-OcHostFile $dir $exe   # the Uncap memory: seeded before every row (after the run_env: CHI_C632)
+$ocOrig = $(if (Test-Path $ocFile) { [System.IO.File]::ReadAllText($ocFile) } else { $null })
 $orig = [System.IO.File]::ReadAllText($settings)
 $configs = @(
     @{ city = "chicago"; oc = ""; seed = 200; what = "Chicago, old Uncap ceiling rule, start at CPU 200 %" },

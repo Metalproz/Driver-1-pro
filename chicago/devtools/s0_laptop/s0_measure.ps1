@@ -16,6 +16,30 @@ $dir = Split-Path -Parent $MyInvocation.MyCommand.Path
 Set-Location $dir
 $exe = Join-Path $dir "Driver_Recompiled.exe"
 if (-not (Test-Path $exe)) { Write-Host "Driver_Recompiled.exe not found next to this script."; exit 1 }
+# C632 (Infrastructure #203): the Uncap memory file the game uses. An exe with C632 (and CHI_C632 not 0) names it
+# oc_host_<8 hex>.txt = FNV-1a 32-bit of the sanitised PC name (driver_gameplay.c c632_path) and renames the old
+# PC-named file once; an older exe (or CHI_C632=0) uses oc_host_<the PC name>.txt. This does the same rename.
+function Get-OcHostFile([string]$folder, [string]$exePath) {
+    $m = $env:CHI_C189_HOST; if (-not $m) { $m = $env:COMPUTERNAME }; if (-not $m) { $m = $env:HOSTNAME }; if (-not $m) { $m = "host" }
+    $sb = New-Object System.Text.StringBuilder
+    foreach ($b in [System.Text.Encoding]::Default.GetBytes($m)) {
+        if ($sb.Length -ge 47) { break }
+        if (($b -ge 65 -and $b -le 90) -or ($b -ge 97 -and $b -le 122) -or ($b -ge 48 -and $b -le 57) -or $b -eq 45) { [void]$sb.Append([char]$b) } else { [void]$sb.Append('_') }
+    }
+    $nm = $sb.ToString(); if (-not $nm) { $nm = "host" }
+    $old = Join-Path $folder ("oc_host_" + $nm + ".txt")
+    $c632 = $env:CHI_C632 -ne "0"
+    if ($c632) { try { $c632 = [System.Text.Encoding]::ASCII.GetString([System.IO.File]::ReadAllBytes($exePath)).Contains("oc_host_%08x.txt") } catch { $c632 = $false } }
+    if (-not $c632) { return $old }
+    [long]$h = 2166136261
+    foreach ($b in [System.Text.Encoding]::ASCII.GetBytes($nm)) { $h = (($h -bxor $b) * 16777619) % 4294967296 }
+    $new = Join-Path $folder ("oc_host_" + $h.ToString("x8") + ".txt")
+    if (-not (Test-Path $new) -and -not (Test-Path ($new + ".tmp"))) {
+        if (Test-Path $old) { Move-Item $old $new -ErrorAction SilentlyContinue }
+        if (-not (Test-Path $old) -and (Test-Path ($old + ".tmp"))) { Move-Item ($old + ".tmp") ($new + ".tmp") -ErrorAction SilentlyContinue }
+    }
+    return $new
+}
 $running = @(Get-Process -Name Driver_Recompiled -ErrorAction SilentlyContinue)
 if ($AllowOtherGames) { $running = @($running | Where-Object { $_.Path -and ($_.Path -ieq $exe) }) }
 if ($running.Count -gt 0) {
@@ -265,7 +289,7 @@ try {
         Write-Host "  closing the game."
         if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; Start-Sleep -Seconds 2 }
         try { $row.log = @(Get-Content $log -ErrorAction Stop | Where-Object { $_ -match 'C201|C189|C195|vulkan: device|OpenGL GPU|vulkan-beetle: device|Uncap CPU|CPU ceiling' } | Select-Object -First 40 | ForEach-Object { [string]$_ }) } catch { }
-        $oc = Join-Path $dir ("oc_host_" + $env:COMPUTERNAME + ".txt")   # Uncap CPU speed memory after this row (C189 / C201)
+        $oc = Get-OcHostFile $dir $exe   # Uncap CPU speed memory after this row (C189 / C201)
         if (Test-Path $oc) { $row.oc_host = @(Get-Content $oc | ForEach-Object { [string]$_ }) }
         $results += [pscustomobject]$row
         $p = $null

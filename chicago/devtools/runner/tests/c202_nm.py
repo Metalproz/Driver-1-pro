@@ -82,12 +82,26 @@ def _sampler(port, pid, copy_dir, t0):
 _orig_launch = dt.launch
 
 
+def oc_host_name():
+    """The game's Uncap memory file name (driver_gameplay.c c189_init / C632 c632_path): the PC name (CHI_C189_HOST,
+    COMPUTERNAME, HOSTNAME, else 'host') sanitised to [A-Za-z0-9-] (others '_', max 47 bytes); C632 (default on):
+    oc_host_<FNV-1a 32-bit of it, 8 lowercase hex>.txt, CHI_C632=0: oc_host_<name>.txt."""
+    m = os.environ.get("CHI_C189_HOST") or os.environ.get("COMPUTERNAME") or os.environ.get("HOSTNAME") or "host"
+    raw = m.encode("mbcs" if os.name == "nt" else "utf-8", "replace")[:47]
+    nm = bytes(c if (65 <= c <= 90 or 97 <= c <= 122 or 48 <= c <= 57 or c == 45) else 95 for c in raw).decode() or "host"
+    if os.environ.get("CHI_C632", "") == "0":
+        return "oc_host_%s.txt" % nm
+    h = 2166136261
+    for c in nm.encode():
+        h = ((h ^ c) * 16777619) & 0xFFFFFFFF
+    return "oc_host_%08x.txt" % h
+
+
 def _launch(name, port, timeout=90):
-    """OCFILE=path: copy that Uncap memory file into the copy as oc_host_<CHI_C189_HOST or COMPUTERNAME>.txt before the
-    launch (C202: the user's desktop file 'ok=150 fail=175' = the state the new candidate meets)."""
+    """OCFILE=path: copy that Uncap memory file into the copy under the game's name for it (oc_host_name(), C632) before
+    the launch (C202: the user's desktop file 'ok=150 fail=175' = the state the new candidate meets)."""
     if os.environ.get("OCFILE"):
-        host = os.environ.get("CHI_C189_HOST") or os.environ.get("COMPUTERNAME", "PC")
-        (dt.TEST / name / ("oc_host_%s.txt" % host)).write_bytes(Path(os.environ["OCFILE"]).read_bytes())
+        (dt.TEST / name / oc_host_name()).write_bytes(Path(os.environ["OCFILE"]).read_bytes())
     return _orig_launch(name, port, timeout)
 
 

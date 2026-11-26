@@ -722,7 +722,7 @@ static void c364_body_impl(struct CPUState* cpu) {
             gte_execute(cpu, 0x4A280030u);         /* RTPT */
             if ((int32_t)(cpu->gte_ctrl[31] & nearcull) < 0) { nnear++; continue; }   /* C66: the RTPT FLAG x NEARCULL rejects it */
             gte_execute(cpu, 0x4B400006u);         /* NCLIP */
-            if ((int32_t)cpu->gte_data[24] < 0) { nback++; continue; }
+            if ((chi_c642_mirr() ? -(int32_t)cpu->gte_data[24] : (int32_t)cpu->gte_data[24]) < 0) { nback++; continue; }   /* #215 C642: MIRROR flips the winding */
             uint32_t xy0 = cpu->gte_data[12], xy1 = cpu->gte_data[13], xy2 = cpu->gte_data[14], xy3 = 0u;
             if (g[gi].quad) {
                 uint32_t vd = verts + 8u * (vi >> 24);
@@ -972,7 +972,7 @@ static int c496_far(struct CPUState* cpu) {
         if (v[0] >= nv || v[1] >= nv || v[2] >= nv || (quad && v[3] >= nv)) continue;
         cpu->gte_data[12] = sxy[v[0]]; cpu->gte_data[13] = sxy[v[1]]; cpu->gte_data[14] = sxy[v[2]];
         gte_execute(cpu, 0x4B400006u);                  /* NCLIP (FUN_8007B1E8) */
-        if ((int32_t)cpu->gte_data[24] <= 0) continue;
+        if ((chi_c642_mirr() ? -(int32_t)cpu->gte_data[24] : (int32_t)cpu->gte_data[24]) <= 0) continue;   /* #215 C642: MIRROR flips the winding */
         uint32_t words = gt ? (quad ? 13u : 10u) : (quad ? 10u : 8u);
         if (ptr + 4u * words > limit) break;
         uint32_t clut;                                   /* GT handlers: the car palette when 0x80096990 > 1; FT: the texture's */

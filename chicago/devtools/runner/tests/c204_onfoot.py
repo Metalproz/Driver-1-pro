@@ -84,7 +84,7 @@ def run(s):
         s.check("on-foot camera words", st2["cam"] == (1122, -290), str(st2["cam"]))
         s.check("no felony on foot (Driver 2)", st2["felony"] == 0, str(st2["felony"]))
     s.screenshot("running")
-    s.hold("right"); time.sleep(0.7); s.hold("cross"); time.sleep(1.0); s.release()
+    s.hold(os.environ.get("TURN", "right")); time.sleep(0.7); s.hold("cross"); time.sleep(1.0); s.release()   # #215: TURN=left (MIRROR route checks)
     time.sleep(5.0)
     s.screenshot("standing")
     s.hold("square"); time.sleep(1.0); s.release(); time.sleep(0.5)

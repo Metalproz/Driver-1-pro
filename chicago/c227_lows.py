@@ -35,6 +35,10 @@ EXTRA = os.path.join(HERE, "work", "design_src", "lowpoly", "interview", "c227_i
 # dark triangles (type 0, the low models' own flat type) = the high model's look.
 ABSENT_PAGES = {2: {62, 63, 74, 75}}
 FLAT_RGB = (18, 18, 22)
+# C651 (Infrastructure #217, 24.11.): model quads are in ring order (0,1,2)+(0,2,3) (fit_model, Driver 1's own data); the
+# (1,3,2) split above made the second triangle a bowtie -> holes in Interview e06 / e08's flattened lows (coverage 0.51 /
+# 0.57). CHI_C651_FLAT=1 (package build): ring-order split. Default OFF.
+C651_FLAT = os.environ.get("CHI_C651_FLAT", "0") == "1"
 
 
 def flatten(m, absent):
@@ -47,7 +51,7 @@ def flatten(m, absent):
         t = m[q] & 31; sz = PS[t] or 4
         if t in UVS and m[q + 1] in absent:
             v = m[q + 4:q + 4 + UVS[t][1]]
-            tris = [(v[0], v[1], v[2])] + ([(v[1], v[3], v[2])] if len(v) == 4 else [])
+            tris = [(v[0], v[1], v[2])] + ([((v[0], v[2], v[3]) if C651_FLAT else (v[1], v[3], v[2]))] if len(v) == 4 else [])
             out += [bytes([0, a, b, c]) + bytes(FLAT_RGB) + b"\x10" for a, b, c in tris]
         else:
             out.append(m[q:q + sz])

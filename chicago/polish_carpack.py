@@ -396,6 +396,55 @@ D1_CAR = dict(box_x=186, box_z=520, wall_x=169, box_y=90, wheel=73, shadow=(185,
 # word 2 (-> PDMG 2 = Driver 1's AI rule, no plugin change), every texture of a damage-zone polygon packed by its used UV box
 # with its twin = the source columns (u + 128) & 255, twin items first. Driver 1 player models and Driver 2 packs unchanged.
 D1AIRULE = os.environ.get("CHI_POLISH_D1AIRULE", "") == "1"
+# C651 (Infrastructure #217, 24.11., Strategy: user 'decent quality' undersides; BEYOND DRIVER 1): the Los Angeles pickup (LA lump
+# model 1, 'Chevrolet C10') is the only Driver 1 car whose bottom is 18 flat black polygons instead of the UNDER texture every
+# other Driver 1 car has. CHI_C651_PICKUP=1 (pack build): those polygons become textured ones on LA's UNDER (64 x 64; UVs =
+# the bottom's x / z extent mapped onto the texture like LA's own sedans, u along x, v along z), same vertices / order / count
+# (damage rows stay valid); UNDER is kept out of the C192 zone twins (no damage copy: LVLR 3 = no shift). Default OFF.
+C651_PICKUP = os.environ.get("CHI_C651_PICKUP", "0") == "1"
+C651_PICKUP_CARS = {("la", 1)}
+
+
+def c651_bottom(clean: bytes, under, col: bytes = bytes((0, 7, 0, 0x18))) -> bytes:
+    """the flat (type 0 / 1) horizontal polygons whose vertices all lie low (y >= 75 % of the body's lowest point) ->
+    FT3 / FT4 on `under` = (page, detail, x, y, w, h); vertices, polygon order and count unchanged. Returns the new blob."""
+    from models import Model
+    m = Model.parse(-1, clean)
+    if m.poly_block + 1 > len(clean) or any(o > m.poly_block for o in (m.vertices, m.normals) if o):
+        return clean
+    V = [struct.unpack_from("<3h", clean, m.vertices + 8 * i) for i in range(m.num_vertices)]
+    ymax = max(v[1] for v in V)
+    pol = list(_polys(clean))
+    bot = []
+    for q, t in pol:
+        if t in (0, 1):
+            vi = list(clean[q + 1:q + 4]) if t == 0 else list(clean[q + 4:q + 8])
+            a_, b_, c_ = (V[j] for j in vi[:3])
+            u_ = [b_[k] - a_[k] for k in range(3)]; w_ = [c_[k] - a_[k] for k in range(3)]
+            n_ = (u_[1] * w_[2] - u_[2] * w_[1], u_[2] * w_[0] - u_[0] * w_[2], u_[0] * w_[1] - u_[1] * w_[0])
+            ln_ = (n_[0] ** 2 + n_[1] ** 2 + n_[2] ** 2) ** 0.5 or 1.0
+            if all(V[j][1] >= 0.75 * ymax for j in vi) and abs(n_[1]) / ln_ > 0.9:   # flat, horizontal, at the bottom
+                bot.append((q, t, vi))
+    if not bot:
+        return clean
+    xs = [V[j][0] for _q, _t, vi in bot for j in vi]; zs = [V[j][2] for _q, _t, vi in bot for j in vi]
+    x0, x1, z0, z1 = min(xs), max(xs), min(zs), max(zs)
+    p, d, ux, uy, uw, uh = under
+    uv = lambda j: bytes((ux + round((V[j][0] - x0) * (uw - 1) / max(1, x1 - x0)), uy + round((V[j][2] - z0) * (uh - 1) / max(1, z1 - z0))))
+    out, nb = bytearray(), set(q for q, _t, _v in bot)
+    from models import POLY_SIZES
+    for q, t in pol:
+        if q not in nb:
+            out += clean[q:q + POLY_SIZES[t]]
+            continue
+        vi = list(clean[q + 1:q + 4]) if t == 0 else list(clean[q + 4:q + 8])
+        if t == 0:
+            out += bytes((20, p, d, 0, vi[0], vi[1], vi[2], 0)) + uv(vi[0]) + uv(vi[1]) + uv(vi[2]) + bytes(2) + col
+        else:
+            out += bytes((21, p, d, 0, vi[0], vi[1], vi[2], vi[3])) + uv(vi[0]) + uv(vi[1]) + uv(vi[2]) + uv(vi[3]) + col
+    b = bytearray(clean[:m.poly_block]) + out
+    print("C651: %d flat bottom polygons -> UNDER (page %d detail %d), x %d..%d z %d..%d" % (len(bot), p, d, x0, x1, z0, z1))
+    return bytes(b)
 
 
 def d1_sources():
@@ -674,6 +723,11 @@ def build_d1(outdir: str, only=None) -> list:
                 clean, dmg, low = (pc.shift_model(x, (0, 0, dy)) if x else x for x in (clean, dmg, low))
                 nm = "%s (beta, %s paint)" % (nm.split(" (untextured")[0], stag)
                 print("d1 %s m%02d: retextured from %s pages %s, underside %s -> %s, body moved down %d" % (tag, m, stag, pmap, uf, ut, dy))
+            if C651_PICKUP and (tag, m) in C651_PICKUP_CARS:   # C651: the pickup's flat black bottom -> the city's UNDER
+                ud = next(((p, d, e[2], e[3], e[4] or 256, e[5] or 256) for p, dl in enumerate(ti.details) for d, e in enumerate(dl)
+                           if tname(p, d) == "UNDER"), None)
+                if ud:
+                    clean = c651_bottom(clean, ud)
             _mm = Model.parse(-1, clean)                 # same geometry as an earlier pack (Interview's cars): skipped
             geo = (bytes(clean[_mm.vertices:_mm.vertices + 8 * _mm.num_vertices]), _mm.num_polys)
             if geo in seen and m != 0 and "police" not in nm.lower():
@@ -728,7 +782,7 @@ def build_d1(outdir: str, only=None) -> list:
                         vs = [bl[q + off + 2 * k + 1] for k in range(n)]
                         b0 = used.get(key, (255, 255, 0, 0))
                         used[key] = (min(b0[0], min(us)), min(b0[1], min(vs)), max(b0[2], max(us)), max(b0[3], max(vs)))
-                        if zoned and i in zone:
+                        if zoned and i in zone and not (C651_PICKUP and (tag, m) in C651_PICKUP_CARS and tname_m(*key) == "UNDER"):
                             need.add(key)
                 used = {k: (b[0], b[1], b[2] - b[0] + 1, b[3] - b[1] + 1) for k, b in used.items()}
                 twin_ok = lambda p, d: (p, d) in need

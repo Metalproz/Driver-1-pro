@@ -81,6 +81,25 @@ def compare(s, tag, v0, r0, v1, r1):
         s.record("C622 %s: %s words differing" % (tag, name), detail="%d (per-city code words: compare the set with a clean run, vdiff.py)" % n)
 
 
+def c646_icons(s, tag, v):
+    """C646 (#210, additive): Driver 1's director icons (C360's 32 x 128 block, assets/c360_icons.bin) must not sit in any
+    texture page while the main menu runs (user probe 58 snap 193525: EDIT / ZOOM / OK over the title screen)"""
+    import numpy as np
+    f = s.copy_dir / "mods" / "packages" / "driver.chicago" / "0.1.0" / "assets" / "c360_icons.bin"
+    try:
+        b = f.read_bytes()
+    except OSError:
+        s.record("C646 %s: no c360_icons.bin" % tag); return
+    img = np.frombuffer(b[8 + 20 * 16:8 + 20 * 16 + 128 * 32 * 2], dtype="<u2").reshape(128, 32)
+    hits = []
+    for y in (0, 256):
+        for x in range(512 + 32, 1024, 64):
+            blk = v[y:y + 128, x:x + 32]
+            same = float((blk == img).mean())
+            if same > 0.9: hits.append("(%d,%d) %.0f%%" % (x, y, 100 * same))
+    s.check("C646 %s: no director icons in the menu's VRAM" % tag, not hits, " ".join(hits) or "none")
+
+
 def gp0_scan(s, i, rect=(320, 0, 527, 255)):
     """the GP0 ring of the last SCANF runtime frames: every VRAM upload (A0), VRAM copy (80) and fill (02) touching rect"""
     x0, y0, x1, y1 = [int(v) for v in os.environ.get("SCANRECT", "").split(",")] if os.environ.get("SCANRECT") else rect
@@ -141,4 +160,5 @@ def run(s):
         if os.environ.get("SCAN") == "1": gp0_scan(s, i)
         v1, r1 = capture(s, "after%d" % i)
         compare(s, "demo %d" % i, v0, r0, v1, r1)
+        c646_icons(s, "demo %d" % i, v1)
     s.check("C622 alive", s.alive(), "")

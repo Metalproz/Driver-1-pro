@@ -543,8 +543,14 @@ int u2_frame(U2State* s, const U2Env* e, const U2Player* p) {
     if (s->msg_timer[0]) s->msg_timer[0]--;
     if (s->msg_timer[1]) s->msg_timer[1]--;
     if (s->chase_hit_delay) s->chase_hit_delay--;
-    handle_timer(s, e, &s->timer[0]);
-    handle_timer(s, e, &s->timer[1]);
+    for (int i = 0; i < 2; i++) {
+        /* C631 (#204, FREEZE TIMER cheat, beyond Driver 2): a countdown that fails the mission when it runs out stops; timers that
+         * complete on running out, count up, or carry M30 / M35's detonator sequence (bomb timer, 3 planted) run as Driver 2 */
+        U2Timer* t = &s->timer[i];
+        if (p->freeze_timer && !(t->flags & (TIMER_COUNTER | TIMER_COMPLETE_ON_OUT))
+            && !((U2_HDR_TIMERFLAGS(H(s)) & MTF_BOMB_TIMER) && s->det_count >= 3)) continue;
+        handle_timer(s, e, t);
+    }
     handle_threads(s, e, p);
     return 1;
 }

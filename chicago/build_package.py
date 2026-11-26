@@ -1566,6 +1566,18 @@ def car_packs_assets(pkg):
             t = os.path.join(os.environ["CHI_C309_TRACKS"], n)
             if os.path.exists(t):
                 shutil.copy2(t, c309_dir)
+        # C665 (Infrastructure #226 25.11.): the demos' own replays REPLAYS/ATTRACT.400..403 from the user's Driver 2 disc ->
+        # assets/c309/attract40N.rpl (pad stream + PLAYBACKCAMERA records for the rebuilt demos, runtime CHI_C665; disc-derived,
+        # never git); never fails the package (no disc: the C309 path plays)
+        try:
+            import psxiso
+            img = inputs.disc_path("d2_disc1", required=False) or inputs.disc_path("d2_disc2", required=False)
+            if img:
+                with psxiso.Disc(img) as d2disc:
+                    for k in range(400, 404):
+                        open(os.path.join(c309_dir, "attract%d.rpl" % k), "wb").write(d2disc.get("DRIVER2/REPLAYS/ATTRACT.%d" % k))
+        except Exception as e:
+            print("C665 attract replays not copied: %s" % e)
     # C360 (Infrastructure #116 11.11.): Driver 1's 20 Film Director icons (Los Angeles' first pair page, the player's Driver 1
     # disc) for the Driver 2 cities' director (runtime CHI_C360_ICONS; disc-derived, made here, never git); inert without the switch
     try:
@@ -1946,6 +1958,33 @@ def main():
             print("C277 Pro Miami decks: %s at LBA %d (%d quads)" % (os.path.basename(src_), cl, struct.unpack_from("<I", tb, 4)[0]))
         else:
             for f_ in (c277_lev, c277_bin):
+                if os.path.exists(f_):
+                    os.remove(f_)
+        # C667 (Infrastructure #227, 25.11.): LA airport traffic roads (c667_la_airport.py: 7 roads / 7 junctions, Driver 1's
+        # formats; beyond the original). CHI_C667_LEV=1 (opt-in): the player's LA.LEV and the LA day level (CHI_LA_DAY_LEV)
+        # patched -> assets/la_c667_night.lev / la_c667_day.lev after the last relocated file; assets/c667_la.bin = 'C667', 1,
+        # the night level's 8 entry words, the day level's 8 (0 = none). The plugin (CHI_C667=1) points entry 3 at them in
+        # LA's non-classic Take a Ride / Driving Games. Off: package unchanged.
+        c667_bin = os.path.join(PKG, "assets", "c667_la.bin")
+        c667_files = [os.path.join(PKG, "assets", "la_c667_%s.lev" % t_) for t_ in ("night", "day")]
+        if os.environ.get("CHI_C667_LEV") == "1":
+            import c667_la_airport
+            ents_ = []
+            for t_, src_ in (("night", inputs.path("d1_LA.lev")), ("day", os.environ.get("CHI_LA_DAY_LEV"))):
+                if not src_:
+                    ents_.append([0] * 8)
+                    continue
+                dst_ = os.path.join(PKG, "assets", "la_c667_%s.lev" % t_)
+                open(dst_, "wb").write(c667_la_airport.patch(open(src_, "rb").read()))
+                cl = prev_lba + (os.path.getsize(prev_file) // 2048 // 1000 + 1) * 1000
+                ch = struct.unpack_from("<8I", open(dst_, "rb").read(40), 8)
+                ents_.append(sum(([cl * 2048 + ch[2 * k], ch[2 * k + 1]] for k in range(4)), []))
+                hav_assets.append((cl, dst_))
+                prev_lba, prev_file = cl, dst_
+                print("C667 LA airport traffic %s: %s at LBA %d" % (t_, os.path.basename(src_), cl))
+            open(c667_bin, "wb").write(b"C667" + struct.pack("<17I", 1, *ents_[0], *ents_[1]))
+        else:
+            for f_ in c667_files + [c667_bin]:
                 if os.path.exists(f_):
                     os.remove(f_)
         # C37 phase 1 (17.10.): Driver 2's own road surface blocks for the plugin's MapHeight / FindSurfaceD2 hook

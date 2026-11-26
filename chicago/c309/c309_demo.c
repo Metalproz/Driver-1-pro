@@ -52,9 +52,39 @@ static void c328p_restore(int vram);
 static void c328t_restore(int vram);
 static int c622_on(void);
 static int c621_snd_on(void);
+static int c649_log_on(void);
+static int c649_cops_live(void);                          /* C649 COPS (#212) */
+static int c665_live(void);                               /* C665 (#226, c665_demo.c): the rebuilt demo path (CHI_C665) */
+static void c665_begin(int d); static void c665_pre(void); static void c665_post(void); static void c665_end(void);
+static int c665_len(void); static int c665_song(void);
+extern void c129_set_demo_nopark(int on);                /* C649 DRIVE (#212, chicago/c129/c129_plugin.cpp) */
 extern void c129_set_demo_fast(int slot);                 /* C621 round 5 (chicago/c129/c129_plugin.cpp, CHI_C621_CIV only) */
 static int c621_cam_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C621_CAM"); v = e && *e == '1'; } return v; }
 static int s_c621_ai, s_c621_k;
+/* C649 (#212): the C621 rules' state, file scope so a demo start can reset it (was function-local: carried from the last demo) */
+static int32_t s_c649_lastd = -1, s_c649_hist[8][3]; static int s_c649_lasti = -1, s_c649_hn, s_c649_offr, s_c649_wait;
+/* C649 (Infrastructure #212, user probe 58 23.11.: "the traffic needs a set seed / be scripted the same way every time"; CHI_C649=1,
+ * default OFF). Driver 2 starts every game - its attract demos too - from fixed random state: main.c State_GameInit / InitGameVariables (the level start
+ * before a replay plays) srand(0x1234) + RandomInit(0xd431, 0x350b1), FrameCnt = 0, CameraCnt = 0 (convert.c Random2 =
+ * f(CameraCnt) drives civ_ai.c), and LoadAttractReplay / InitCivCars clear the civ globals. Ours carried state from whatever ran
+ * before: the run 'demo 401 three times in one session' (runner c649_demo) diverged from the takeover on - play 1 (after the boot)
+ * vs plays 2 / 3: C621's lane-snap wait counter + recover history (function statics), and the C129 core / phase-3 bookkeeping
+ * (c129_level_reset only at a city change or a frame-counter restart seen inside phase 3, which in a demo starts only at the
+ * takeover). With the switch, at each Driver 2 demo start: Driver 1's rand() seed (BIOS word 0x80009010, whose value at the frame
+ * counter restart is C211's per-step seed base) is pinned to Driver 2's 0x1234 at every VSync until the demo's first frame
+ * (the level load in between), the C621 state is cleared, and at the takeover the C129 core gets Driver 2's InitCivCars state
+ * (c129_level_reset + the phase-3 tables, CameraCnt 0 at the takeover = Driver 2's Random2 sequence from its start). */
+static int s_c649_still; static int s_c649_skid_last, s_c649_lasth = -1, s_c649_d2skid; static int s_c649_spin; static int s_c649_crash_lastf; static int32_t s_c649_zsum;                                      /* the recorded player's Driver 2 wheelspin this frame (C649 SND) */
+static int c649_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C649"); v = e && *e == '1'; } return v; }
+static int s_c649_seeded;
+static void c649_demo_reset(void) {
+    s_c649_still = 0;
+    s_c649_seeded = 0;
+    s_c649_crash_lastf = -100; s_c649_zsum = -1;
+    s_c649_spin = 0; s_c649_skid_last = -1; s_c649_lasth = -1; s_c649_d2skid = 0;
+    s_c649_lastd = -1; s_c649_lasti = -1; s_c649_hn = 0; s_c649_offr = 0; s_c649_wait = 0;
+    memset(s_c649_hist, 0, sizeof s_c649_hist);
+}
 static void c621_car0(void);
 static void c621_camera(const uint8_t* f);
 static int c328c_on(void);
@@ -143,7 +173,7 @@ static int c359_pool_fix(void) { static int v = -1; if (v < 0) { const char* e =
  * VISIBLE player car (the puppet / the AI car); the pitch stays Driver 1's (car 0 carries the puppet's speeds). Host-only (M8: the
  * same distance from the puppet in the guest's sound update). */
 static void c621_engine_vol(void) {
-    if (!c621_snd_on() || s_c309_run < 0) return;
+    if (!c621_snd_on() || s_c309_run < 0 || c665_live()) return;   /* (C665: car 0 is the demo car, Driver 1's own engine) */
     int k = s_c621_ai ? s_c621_k : (s_c309_pslot >= 0 ? s_c309_map[s_c309_pslot] : 0);
     if (k <= 0) return;
     uint32_t car = U2_CAR((uint32_t)k);
@@ -168,9 +198,65 @@ static void c621_engine_vol(void) {
         spu_write(0x1F801C00u + 16u * v, o); spu_write(0x1F801C02u + 16u * v, o);
     }
 }
+/* C649 SND (#212, user probe 58: "sounds don't play, e.g. when doing burnouts"; CHI_C649_SND=1, default OFF): the demo car's
+ * SKID / burnout sound. Driver 1 keys the player's skid loop on channel 3 from car 0 only (FUN_8002054C(0): any wheel on the
+ * ground (+0x78..+0x84) and wheelspin (+0x100) or rear slip |+0x110| > 16000 -> FUN_8004DDA8(3, car 0 +0xC8, .., skid - 10000,
+ * 0x1000), else FUN_8004DB84(3, -10000); off while it rains (0x80096AA8 / A9) = Driver 2 handling.c CheckCarEffects: skidsound
+ * 13000 with cp->wheelspin, else (rear_vel - 11100) / 2 + 1 over 15000, none in rain (gWeather 1 / 2)). In a demo car 0 is
+ * parked 30000 above (C328 P2T) -> its wheels never touch the ground -> channel 3 silent through every burnout / slide.
+ * Every VSync of a running demo: the same rule on the VISIBLE player car (the puppet: Driver 1's own slip of the puppet's
+ * physics step + Driver 2's recorded wheelspin = revs held at ControlCarRevs' 20160 in gear 0 with thrust; the AI car after the
+ * takeover: its own words) -> channel 3's volume = Driver 1's 3D volume (FUN_8004E67C: base = skid, distance from the listener)
+ * written like C621's engine (channel + SPU voice). Host-only (M8: the same rule in the guest's sound update, car k for 0). */
+static int c649_snd_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C649_SND"); v = e && *e == '1'; } return v; }
+static int s_c649_skid_last = -1;
+static void c649_skid(void) {
+    if (!c649_snd_on() || s_c309_run < 0 || s_c309_frame <= 0 || c665_live()) return;   /* (C665: Driver 1's own skid on car 0) */
+    int k = s_c621_ai ? s_c621_k : (s_c309_pslot >= 0 ? s_c309_map[s_c309_pslot] : 0);
+    if (k <= 0) return;
+    uint32_t car = U2_CAR((uint32_t)k);
+    int ground = 0;
+    for (uint32_t w = 0; w < 4u; w++) ground |= psx_mod_read_byte(car + 0x78u + 4u * w) != 0;
+    int spin = s_c621_ai ? psx_mod_read_word(car + 0x100u) != 0u : s_c649_spin;
+    int32_t rear = (int32_t)psx_mod_read_word(car + 0x110u); if (rear < 0) rear = -rear;
+    int32_t skid = 0;
+    if (!s_c621_ai) { if (ground) skid = s_c649_d2skid; }      /* the puppet: Driver 2's rule on the recording (its Driver 1 slip
+                                                               * words are not the recorded slide: the pose is written each frame) */
+    else if (ground && (spin || rear > 16000)) { skid = spin ? 13000 : (rear - 16000) / 2 + 1; if (skid > 13000) skid = 13000; }
+    if (psx_mod_read_byte(0x80096AA8u) || psx_mod_read_byte(0x80096AA9u)) skid = 0;    /* rain / snow: none (D1 + D2) */
+    uint32_t cb = 0x800BD498u + 0x84u * 3u;
+    uint32_t mask = psx_mod_read_word(cb) & 0xFFFFFFu, v = 0;
+    while (v < 24u && !(mask & (1u << v))) v++;
+    if (v >= 24u) return;
+    uint32_t out = 0;
+    if (skid > 0) {                                            /* FUN_8004E67C with base = skid (10000 + (skid - 10000)) */
+        int32_t lx = (int32_t)psx_mod_read_word(0x800BDCD8u), ly = (int32_t)psx_mod_read_word(0x800BDCDCu), lz = (int32_t)psx_mod_read_word(0x800BDCE0u);
+        int64_t dx = (int32_t)psx_mod_read_word(car + 0x18u) - lx, dy = -(int32_t)psx_mod_read_word(car + 0x1Cu) + ly, dz = (int32_t)psx_mod_read_word(car + 0x20u) - lz;
+        int32_t d = (int32_t)sqrt((double)(dx * dx + dy * dy + dz * dz));
+        if (d < 0x400) d = 0x400;
+        int32_t f = 0x914000 / (d + 0x514), far = d - 9000;
+        if (far > 0x1000) far = 0x1000;
+        if (far > 0) f = f * (0x1000 - far) >> 12;
+        int32_t vv = (f * skid) >> 12;
+        if (vv > 10000) vv = 10000;
+        if (vv < 0) vv = 0;
+        out = (uint32_t)(((vv + (vv >> 7) + (vv >> 3) + (vv >> 1)) * (int32_t)psx_mod_read_word(0x80096C7Cu)) >> 14);
+        if (out > 0x3FFFu) out = 0x3FFFu;
+    }
+    if (skid == 0 && s_c649_skid_last <= 0) { s_c649_skid_last = 0; return; }   /* silent and was silent: Driver 1's own write stays */
+    psx_mod_write_half(cb + 8u, (uint16_t)out); psx_mod_write_half(cb + 10u, (uint16_t)out);
+    spu_write(0x1F801C00u + 16u * v, out); spu_write(0x1F801C02u + 16u * v, out);
+    if (c649_log_on() && (skid > 0) != (s_c649_skid_last > 0))
+        fprintf(stdout, "driver.chicago: C649K f%d skid %s car %d (%s, rear %d, vol %u, sample %05X)\n", s_c309_frame, skid > 0 ? "on" : "off", k,
+                spin ? "wheelspin" : "slide", (int)rear, (unsigned)out, (unsigned)psx_mod_read_word(cb + 0x1Cu));
+    s_c649_skid_last = skid;
+}
 static void c309_vsync_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     c621_engine_vol();                                        /* C621 round 6: the demo car's engine audible (CHI_C621_SND) */
+    c649_skid();                                              /* C649: the demo car's skid / burnout sound (CHI_C649_SND) */
+    if ((c649_on() || c665_live()) && s_c309_run >= 0 && s_c309_frame == 0 && psx_mod_read_word(0x80096844u) == 1u)
+        psx_mod_write_word(0x80009010u, 0x1234u);              /* C649: Driver 2 srand(0x1234) (main.c InitGameVariables) until the first frame */
     if (psx_mod_read_word(0x80096844u) == 0u) s_c359_decided = 0;
     if ((s_c309_run >= 0 || s_c309_armed >= 0) && psx_mod_read_word(0x80096844u) == 0u) {   /* back in the menus */
         s_c309_armed = -1;
@@ -213,6 +299,8 @@ static void c309_parse_begin(uint32_t parsed) {
     s_c309_run = s_c309_armed; s_c309_armed = -1;
     C309Trk* t = &s_c309_trk[s_c309_run];
     c309_cam_reset(); s_c309_held = 0;
+    if (c649_on()) c649_demo_reset();                         /* C649: no state from the last demo */
+    c665_begin(s_c309_run);                                   /* C665 (#226, CHI_C665): the rebuilt path for this demo */
     s_c309_frame = 0; s_c309_yset = 0; s_c309_fc_last = 0xFFFFFFFFu; s_c309_hold_left = 0;
     memset(s_c309_map, 0, sizeof s_c309_map);
     s_c309_wx_save = s_wx; s_c309_wxmap_save = s_wx_map;
@@ -429,6 +517,7 @@ static void c309_draw_entry(struct CPUState* cpu, uint32_t address) {
     c336_frame();                                            /* C336: Driver 2's traffic-light cycle (D2 cities) */
     if (s_c309_run < 0) return;
     c309_cam_check();
+    if (c665_live()) return;                                 /* C665: the camera words are Driver 2's records' (c665_camera) */
     if (c328_on() && s_c309_frame >= 1) {
         const uint8_t* f = c309_frame_ptr(&s_c309_trk[s_c309_run], s_c309_frame);
         if (f[24] == 2) {                              /* view 2: the camera car's body is not drawn (P2T: the player's puppet) */
@@ -444,6 +533,7 @@ static void c309_draw_entry(struct CPUState* cpu, uint32_t address) {
 static void c309_end(const char* why) {
     if (s_c309_run < 0) return;
     c309_cam_summary();                                      /* C328: the camera score of this run */
+    c665_end();                                               /* C665 (#226) */
     for (int s = 0; s < 24; s++) s_c309_map[s] = 0;         /* the level ends: Driver 1 clears its records itself */
     if (s_c309_wx_save >= -1) { s_wx = s_c309_wx_save; s_wx_map = s_c309_wxmap_save; }
     fprintf(stdout, "driver.chicago: C309 demo %d ended at track frame %d (%s)\n", s_c309_trk[s_c309_run].demo, s_c309_frame, why);
@@ -451,6 +541,7 @@ static void c309_end(const char* why) {
     s_c309_run = -1;
     s_c621_ai = 0;                                            /* C621: the AI car ends with the demo */
     c129_set_demo_fast(-1);
+    c129_set_demo_nopark(0);                                  /* C649 DRIVE */
     /* C622 (Infrastructure #197, probe 56 F37, CHI_C622=1, default OFF): the 'menu' end is seen at the first VSync with the demo
      * word 0 = FRONTEND already loaded its pages: the level's saved CLUTs / effect texels written back now land in the
      * frontend's VRAM (the slot-3 CLUT rows of 400's player model at (336..351, 244..246) = the menu picture's texel rows
@@ -600,8 +691,10 @@ static void c497_aim(const uint8_t* f) {
  * rule; C581's key-on path, position = the puppet), unless channel 2 was keyed within 2 frames. Host-only like C581 (M8: the
  * same check in guest code at the demo's sound update). */
 static int c621_snd_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C621_SND"); v = e && *e == '1'; } return v; }
+static int s_c649_crash_lastf = -100;                       /* C649: was a function static -> after a demo every crash up to the
+                                                               * last demo's last crash frame + 2 was swallowed (reset per demo) */
 static void c621_crash(uint32_t car, uint32_t impact) {
-    static int lastf = -100;
+#define lastf s_c649_crash_lastf
     if (s_c309_frame - lastf < 3) return;
     uint32_t mask = psx_mod_read_word(0x800BD498u + 0x84u * 2u) & 0xFFFFFFu, v = 0;
     while (v < 24u && !(mask & (1u << v))) v++;
@@ -626,7 +719,19 @@ static void c621_crash(uint32_t car, uint32_t impact) {
     spu_write(vr + 0u, out); spu_write(vr + 2u, out); spu_write(vr + 4u, p); spu_write(vr + 6u, (addr >> 3) & 0xFFFFu);
     spu_write(v < 16u ? 0x1F801D88u : 0x1F801D8Au, 1u << (v & 15u));
     lastf = s_c309_frame;
+#undef lastf
     fprintf(stdout, "driver.chicago: C621 f%d crash sound (damage +%u, vol %u, pitch %u)\n", s_c309_frame, (unsigned)impact, (unsigned)out, (unsigned)pitch);
+}
+/* C649 SND: the demo car's own crashes after the takeover (Driver 1 keys channel 2 only for car 0's hits; the AI car is a traffic
+ * record): a rise of its Driver 1 damage zones (+0x114..+0x128; the total +0x17C is held at 0 by C621) of >= 100 in one frame
+ * keys the crash sample like the recorded crashes (Driver 2 CollisionSound rule, c621_crash) */
+static int32_t s_c649_zsum = -1;
+static void c649_ai_crash(void) {
+    if (!c649_snd_on() || !s_c621_ai) { s_c649_zsum = -1; return; }
+    uint32_t car = U2_CAR((uint32_t)s_c621_k); int32_t z = 0;
+    for (uint32_t o = 0x114u; o < 0x12Cu; o += 4u) z += (int32_t)psx_mod_read_word(car + o) & 0xFFFF;
+    if (s_c649_zsum >= 0 && z - s_c649_zsum >= 100) c621_crash(car, (uint32_t)(z - s_c649_zsum));
+    s_c649_zsum = z;
 }
 static void c309_apply(int i, int post) {
     C309Trk* t = &s_c309_trk[s_c309_run];
@@ -638,6 +743,7 @@ static void c309_apply(int i, int post) {
         int slot = q[0];
         if (slot >= 24) continue;
         seen[slot] = 1;
+        if (c649_traffic_live() && q[1] != 1) continue;      /* C649 TRAFFIC: the civ driver has the cars */
         if (q[1] == 1) {                                       /* the player's car = Driver 1's car 0 */
             if (!s_c309_yset) {                               /* car-origin height: Driver 1 y = Driver 2 y x 1.32 + K (K ~ 90 measured:
                                                                * Chicago 400 / 401 95 / 73, Havana 402 / 403 88 at the level start) */
@@ -648,11 +754,28 @@ static void c309_apply(int i, int post) {
                         (int)psx_mod_read_word(U2_CAR0 + 0x1Cu), (int)c309_i32(q + 8), (int)lround(c309_i32(q + 8) * (s_d2sf_scale / 65536.0)));
             }
             s_c309_pal = 1 + q[3];
+            if (post) {                                       /* C649 SND: Driver 2's CheckCarEffects skidsound of the recorded player:
+                                                               * wheelspin (ControlCarRevs holds revs at 20160 in gear 0 with thrust) ->
+                                                               * 13000; else wheelforces.c rear_vel = |oldSpeed / 64 x slidevel / 64| (the
+                                                               * rear axle's side velocity: recorded linear velocity across the heading
+                                                               * minus the yaw rate x 200) > 15000 -> (rear_vel - 11100) / 2 + 1 */
+                int spin = c309_i16(q + 44) == 20160 && q[48] == 0 && c309_i16(q + 46) > 0 && q[49] == 0;
+                int dh = c309_i16(q + 66) & 4095;
+                double a = dh * 6.283185307179586 / 4096.0, w = 0.0;
+                if (s_c649_lasth >= 0) w = (((dh - s_c649_lasth + 2048) & 4095) - 2048) * 6.283185307179586 / 4096.0;
+                s_c649_lasth = dh;
+                double lat = c309_i32(q + 68) * cos(a) - c309_i32(q + 76) * sin(a) - w * 200.0 * 4096.0;
+                int32_t sp = c309_i32(q + 40); if (sp < 0) sp = -sp;
+                int32_t os = (sp * 3) >> 1; os = os < 32 ? os * -72 + 3696 : 1424 - os;
+                int32_t rv = (int32_t)fabs((double)(os / 64) * (double)((int32_t)lat / 64));
+                s_c649_d2skid = spin ? 13000 : rv > 15000 ? (rv - 11100) / 2 + 1 : 0;
+                if (s_c649_d2skid > 13000) s_c649_d2skid = 13000;
+                s_c649_spin = spin;
+            }
             if (post && c621_snd_on() && !s_c621_ai && s_c309_pslot >= 0 && s_c309_map[s_c309_pslot] > 0) {   /* C621: the recorded crash */
-                static int32_t lastd = -1; static int lasti = -1;
                 int32_t dm = (uint16_t)c309_i16(q + 50);
-                if (lasti >= 0 && i == lasti + 1 && dm - lastd >= 100) c621_crash(U2_CAR((uint32_t)s_c309_map[s_c309_pslot]), (uint32_t)(dm - lastd));
-                if (i != lasti) { lastd = dm; lasti = i; }
+                if (s_c649_lasti >= 0 && i == s_c649_lasti + 1 && dm - s_c649_lastd >= 100) c621_crash(U2_CAR((uint32_t)s_c309_map[s_c309_pslot]), (uint32_t)(dm - s_c649_lastd));
+                if (i != s_c649_lasti) { s_c649_lastd = dm; s_c649_lasti = i; }
             }
             s_c309_pslot = slot;
             if (s_c621_ai) { c621_car0(); continue; }        /* C621 AI: car 0 follows the AI car (its record = the player slot's) */
@@ -666,7 +789,12 @@ static void c309_apply(int i, int post) {
             psx_mod_write_word(U2_CAR0 + 0x28u, psx_mod_read_word(U2_CAR0 + 0x1Cu) << 4);
         }
         int k = s_c309_map[slot];
-        if (k && (psx_mod_read_byte(U2_REC(k - 1) + 1u) == 0 || psx_mod_read_byte(U2_REC(k - 1)) + 1 != k)) k = 0;   /* Driver 1 took it */
+        if (k && (psx_mod_read_byte(U2_REC(k - 1) + 1u) == 0 || psx_mod_read_byte(U2_REC(k - 1)) + 1 != k)) {   /* Driver 1 took it */
+            if (c649_log_on())                                 /* C649 test aid: Driver 1 freed / re-used a puppet's record */
+                fprintf(stdout, "driver.chicago: C649T f%d slot %d car %d taken by Driver 1 (state %u, rec %u) ai %d\n", i, slot, k,
+                        (unsigned)psx_mod_read_byte(U2_REC(k - 1) + 1u), (unsigned)psx_mod_read_byte(U2_REC(k - 1)), s_c621_ai);
+            k = 0;
+        }
         if (!k) {
             static const int8_t type_of[4] = { 1, 2, 3, 0 };   /* resident slot -> car type (missions 400..403: residentModels 1 2 3 0 10) */
             int model = q[2] < 4 ? u2_resident_of(type_of[q[2]]) : 5;   /* type -> Driver 1 model (type + 1; cop = 1), special 5 */
@@ -703,7 +831,16 @@ static void c309_apply(int i, int post) {
         }
     }
     for (int s = 0; s < 24; s++)
-        if (s_c309_map[s] && !seen[s]) { c309_free(s_c309_map[s]); s_c309_map[s] = 0; }
+        if (s_c309_map[s] && !seen[s] && !c649_traffic_live()) {
+            if (post && c649_log_on()) {                       /* C649 test aid: a puppet leaving the track near the camera */
+                uint32_t vc = U2_CAR((uint32_t)s_c309_map[s]);
+                double dx = (int32_t)psx_mod_read_word(vc + 0x18u) - (double)(int32_t)psx_mod_read_word(0x8008A8F0u);
+                double dz = (int32_t)psx_mod_read_word(vc + 0x20u) - (double)(int32_t)psx_mod_read_word(0x8008A8F8u);
+                if (dx * dx + dz * dz < 8000.0 * 8000.0)
+                    fprintf(stdout, "driver.chicago: C649V f%d slot %d car %d freed %.0f from the camera (ai %d)\n", i, s, s_c309_map[s], sqrt(dx * dx + dz * dz), s_c621_ai);
+            }
+            c309_free(s_c309_map[s]); s_c309_map[s] = 0;
+        }
     if (post && c328_p2t() && !s_c621_ai && s_c309_pslot >= 0 && s_c309_map[s_c309_pslot] > 0) {
         /* C328 (f) the player puppet's shadow = the player's: Driver 1 draws a car's shadow through its 4 wheel ground points
          * (+0x88 / 98 / A8 / B8); car 0 (same x / z / heading, hidden above) gets them from the player physics' ground probe
@@ -714,8 +851,14 @@ static void c309_apply(int i, int post) {
     }
     if (c328_p2t()) psx_mod_write_word(0x80096874u, 1u);    /* C328 P2T: car 0 not drawn (DrawCar body / wheels + its shadow skip car 0
                                                                * while 0x80096874 = 1, Driver 1's flag of the Training levels 0xAA / 0xAD) */
+    if (c649_cops_live()) {                                   /* C649 COPS: the recorded pursuit goes on after the takeover */
+        psx_mod_write_word(0x800976F8u, 1u); psx_mod_write_word(0x80097760u, 0);
+        if ((int32_t)psx_mod_read_word(0x80097708u) < 0x1000) psx_mod_write_word(0x80097708u, 0x1000u);
+        psx_mod_write_word(0x80097744u, 0u); psx_mod_write_word(0x8009770Cu, 2u);
+    } else {
     psx_mod_write_word(0x800976F8u, 0);                       /* cops off (Driver 2's demos: no felony pursuit of the puppet) */
     psx_mod_write_word(0x80097760u, 0);
+    }
     if (post && s_c621_ai) c621_camera(f);                   /* C621: the AI car's tripods */
     else if (post) {                                         /* the camera of this frame (drawn next) */
         double sc = s_d2sf_scale / 65536.0;
@@ -790,6 +933,91 @@ static int s_c621_take = -1, s_c621_failed, s_c621_civ;
 static int c621_civ_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C621_CIV"); v = e && *e == '1'; } return v; }
 static int c621_civ_live(void) { return s_c621_ai && s_c621_civ; }
 static int c621_civ_car(void) { return s_c621_k; }
+/* C649 TRAFFIC (#212, user probe 58: "sometimes cars disappear"; CHI_C649_TRAFFIC=1 with CHI_C649 + CHI_C621_AI + CHI_C621_CIV,
+ * default OFF). After the takeover the recording no longer fits the scene: its cars keep REDRIVER2's paths around the stalled
+ * recorded player, and once the demo car drove off Driver 1's despawner freed those puppet records far from car 0 (which follows
+ * the demo car) every frame while c309_apply re-made them (runner c649_demo, 'C649T': 401 / 402 / 403 from f898 / f1138 / f1502,
+ * up to 800 frames per slot) = cars blinking out of the picture, and no new traffic ever came where the demo car drives.
+ * Driver 2's demos have no recorded traffic at all: civ_ai.c (PingInCivCar / PingOutCar / CivControl) makes it every frame from
+ * the fixed seed. With the switch, at the takeover every recorded car is handed to C129's civ driver where it stands
+ * (c129_resync = InitCivState at its spot, as the demo car; a car with no lane under it stays a parked Driver 1 car), the
+ * recording stops posing cars, and the C129 phase-3 frame runs as in Take a Ride (PingIn round the demo car, Driver 2's ping-out
+ * distance, C451's out-of-view rule) - SHARED EDIT driver_chicago.c (two conditions, inert when off). Recorded pursuit cops
+ * become patrol cars (their chase target was the recorded car) - flagged. Host-only like C129 (M8: the C129 core builds for mipsel). */
+/* C649 DRIVE (#212, user probe 58: "the script just stops"; CHI_C649_DRIVE=1 with CHI_C621_CIV, default OFF): the demo car is
+ * Driver 2's PLAYER in the original demo (its pads, no civ rules), but C129's civ driver stopped it like a civilian: 400 stood
+ * 300+ frames at a light (C129 ctrl 1 = WAIT_TRAFFIC_LIGHT), and civ_ai.c's 'try parking it' (Random2) can park it for good.
+ * With the switch the demo car never parks and does not wait at traffic lights (c129_plugin.cpp c129_set_demo_nopark, SHARED
+ * EDIT additive); yields and the obstacle checks stay. Beyond Driver 2's civ rules (= its player), flagged. */
+static int c649_drive_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C649_DRIVE"); v = e && *e == '1'; } return v; }
+extern void c129_set_demo_nopark(int on);
+static int c649_traffic_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C649_TRAFFIC"); v = e && *e == '1'; } return v; }
+static int s_c649_traffic;
+static uint8_t s_c649_kept[23];                               /* cars with no lane under them at the takeover: retried each frame (90) */
+static int c649_traffic_live(void) { return s_c621_ai && s_c621_civ && s_c649_traffic; }
+/* C649 COPS (#212 round 2, Strategy 23.11.: "in Driver 2's demos the cops chase"; CHI_C649_COPS=1 with CHI_C649_TRAFFIC, default
+ * OFF). Driver 2's attract demos 402 / 403 hold a pursuit (track control type 3 from f598 / f767: cop_ai.c pursuit of the player);
+ * after the takeover the recorded chase target (the recorded car) is gone. With the switch every recorded PURSUING cop puppet
+ * (the track frame's control type 3) becomes a Driver 1 pursuit cop at the takeover: a cop slot (c261_make_cop = FUN_80063B74 +
+ * FUN_8001548C, slots 1..4) and AI state 4 (the pursuit handler 0x80065424, siren +0x12E), which chases car 0 = the demo car's
+ * x / z (C621 car 0 follows it). Per frame while the demo runs after that: cops on (0x800976F8 = 1) with the cop cap 0
+ * (0x80097760: the director makes no new cops), felony held high and the pursuit 'seen' kept (Nightmare's words: 0x80097708 >=
+ * 0x1000, 0x80097744 = 0, 0x8009770C = 2) so the chase never ends. Deterministic like the rest (Driver 1 code, the pinned seed).
+ * Driver 2's own pursuit (cop_ai.c) is not ported in C129; Driver 1's pursuit handler is the cops' driver - flagged. Host-only (M8:
+ * the same word writes in the guest demo step). */
+static int c649_cops_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C649_COPS"); v = e && *e == '1'; } return v; }
+static int s_c649_cops;
+static int c649_cops_live(void) { return c649_traffic_live() && s_c649_cops > 0; }
+/* a recorded car standing in a junction / off a lane at the takeover (c129_resync finds no lane there; 400: the car the recorded
+ * player hit at f360, left across the crossing, blocked the demo car for the rest of the demo) is retried every frame for 90
+ * frames as it rolls on (Driver 1's physics moves it); then it stays a parked Driver 1 car (Driver 1 despawns it far away) */
+static void c649_traffic_retry(void) {
+    if (!c649_traffic_live()) return;
+    for (int k = 1; k <= 22; k++) {
+        if (!s_c649_kept[k]) continue;
+        uint32_t rec = U2_REC((uint32_t)k - 1u), car = U2_CAR((uint32_t)k);
+        if (psx_mod_read_byte(rec + 1u) != 1u || psx_mod_read_byte(rec) + 1 != k) { s_c649_kept[k] = 0; continue; }
+        int pos[3] = { c3_d2((int32_t)psx_mod_read_word(car + 0x18u), 0), 0, c3_d2((int32_t)psx_mod_read_word(car + 0x20u), 1) };
+        if (c129_resync(k, pos, (int)(psx_mod_read_word(car + 0xF8u) & 4095u))) {
+            psx_mod_write_byte(rec + 1u, (uint8_t)C129_STATE); s_c3_mode[k - 1] = 2; s_c649_kept[k] = 0;
+            fprintf(stdout, "driver.chicago: C649 f%d traffic: car %d handed to the civ driver (lane reached)\n", s_c309_frame, k); fflush(stdout);
+        } else if (++s_c649_kept[k] > 90) s_c649_kept[k] = 0;
+    }
+}
+static void c649_traffic_take(void) {
+    int on = 0, kept = 0;
+    memset(s_c649_kept, 0, sizeof s_c649_kept);
+    s_c649_cops = 0;
+    uint8_t pursuer[24] = { 0 };                              /* COPS: the slots Driver 2 drives as pursuit cops (track control type 3) */
+    {
+        const uint8_t* f = c309_frame_ptr(&s_c309_trk[s_c309_run], s_c309_frame > 0 ? s_c309_frame : 1);
+        for (int c = 0; c < f[26]; c++) { const uint8_t* q = f + C309_FRM_B + C309_CAR_B * c; if (q[0] < 24 && q[1] == 3) pursuer[q[0]] = 1; }
+    }
+    for (int sl = 0; sl < 24; sl++) {
+        int k = s_c309_map[sl];
+        if (k <= 0 || sl == s_c309_pslot || k == s_c621_k) continue;
+        uint32_t rec = U2_REC((uint32_t)k - 1u), car = U2_CAR((uint32_t)k);
+        if (!psx_mod_read_byte(rec + 1u) || psx_mod_read_byte(rec) + 1 != k) continue;
+        if (c649_cops_on() && pursuer[sl] && psx_mod_read_byte(rec + 5u) == 0u && c261_make_cop(rec, car)) {
+            psx_mod_write_byte(rec + 8u, 0u);                 /* COPS: a Driver 1 pursuit cop (state 4, siren) chasing the demo car */
+            psx_mod_write_byte(rec + 1u, 4u); psx_mod_write_byte(car + 0x12Eu, 1u);
+            s_c3_mode[k - 1] = 3; s_c649_cops++;
+            continue;
+        }
+        psx_mod_write_byte(car + 0x12Eu, 0u);                 /* no siren (a recorded pursuit cop becomes a patrol car) */
+        int pos[3] = { c3_d2((int32_t)psx_mod_read_word(car + 0x18u), 0), 0, c3_d2((int32_t)psx_mod_read_word(car + 0x20u), 1) };
+        if (c129_resync(k, pos, (int)(psx_mod_read_word(car + 0xF8u) & 4095u))) {
+            psx_mod_write_byte(rec + 1u, (uint8_t)C129_STATE); s_c3_mode[k - 1] = 2; on++;
+        } else { psx_mod_write_byte(rec + 1u, 1u); s_c3_mode[k - 1] = 3; kept++; if (k <= 22) s_c649_kept[k] = 1; }
+    }
+    int pk = s_c309_pslot >= 0 ? s_c309_map[s_c309_pslot] : 0;
+    memset(s_c309_map, 0, sizeof s_c309_map);
+    if (s_c309_pslot >= 0) s_c309_map[s_c309_pslot] = (int8_t)pk;
+    s_c649_traffic = 1;
+    fprintf(stdout, "driver.chicago: C649 f%d traffic: %d recorded cars handed to Driver 2's civ driver, %d parked (no lane), %d pursuit cops chase the demo car; the recording poses no cars from now\n",
+            s_c309_frame, on, kept, s_c649_cops);
+    fflush(stdout);
+}
 static LEAD_SAVE s_c621_sv; static LEAD_PARAMETERS s_c621_lv; static const unsigned int* s_c621_jf; static int s_c621_nj;
 static U2State s_c621_m;
 static int32_t s_c621_cam[3]; static int s_c621_camset, s_c621_cuts;
@@ -831,16 +1059,28 @@ static void c621_start(void) {
     if (!s_d2sf) d2sf_load();
     u2_chase_assets(0);
     if (!s_d2sf || c129_city_sync() < 0 || !c621_params(t->level)) { c621_trim_now("no road data / lead parameters"); return; }
+    if (c649_on()) {                                         /* C649: Driver 2's InitCivCars state at the takeover (CameraCnt 0) */
+        for (int c = 1; c <= 22; c++) c129_release(c);
+        c129_level_reset();
+        memset(s_c3_mode, 0, sizeof s_c3_mode); memset(s_c3_last, 0, sizeof s_c3_last); memset(s_c3_pend, 0, sizeof s_c3_pend);
+        s_c3_fc = 0xFFFFFFFFu; s_c3_seen = 0xFFFFFFFFu; s_c3_cam = 0;
+        memset(&s_c621_sv, 0, sizeof s_c621_sv);
+        fprintf(stdout, "driver.chicago: C649 demo %d f%d: C129 core reset (Driver 2 InitCivCars, CameraCnt 0), seed %08X\n", t->demo, s_c309_frame,
+                (unsigned)psx_mod_read_word(0x80009010u));
+    }
     LEAD_CARDATA cp; LEAD_COS cos; LEAD_ENV env;
     memset(&cp, 0, sizeof cp);
     u2_lead_read(k, -1, &cp, &cos);
     c621_env(&env, &cp);
     s_c621_civ = c621_civ_on();
     if (s_c621_civ) c129_set_demo_fast(k);                  /* round 5: D2's top speedLimits class for the demo car (c129_plugin.cpp) */
+    c129_set_demo_nopark(s_c621_civ && c649_drive_on());     /* C649 DRIVE: no parking, no light waits for the demo car */
     if (!s_c621_civ) c129_lead_init(&s_c621_sv, &cp, &env, &s_c621_lv);
     uint32_t rec = U2_REC((uint32_t)k - 1u);
     psx_mod_write_byte(rec + 1u, (uint8_t)C129_STATE);
     s_c621_ai = 1; s_c621_k = k; s_c621_failed = 0; s_c621_camset = 0; s_c621_cuts = 0;
+    s_c649_traffic = 0;
+    if (s_c621_civ && c649_on() && c649_traffic_on()) c649_traffic_take();   /* C649 TRAFFIC: Driver 2's civ traffic from here */
     fprintf(stdout, "driver.chicago: C621 demo %d f%d: the AI takes the player car %d (road %#x, speed %d, %d junction words)\n",
             t->demo, s_c309_frame, k, s_c621_sv.l.currentRoad, cp.hd.speed, s_c621_nj);
     fflush(stdout);
@@ -857,17 +1097,16 @@ static void c621_drive(void) {
      * pose is kept; a rear wheel in water, or 90 frames off the roads below speed 20 -> back to the on-road pose of >= 1 s ago
      * (heading kept, at rest, the AI re-initialised) under a camera cut (the chase shot restarts behind it), log 'C621 recover' */
     {
-        static int32_t hist[8][3]; static int hn, offr;
         int onroad = !c261_on() || c261_road_in_cell(cp.hd.where.t[0], cp.hd.where.t[2]) >= 0;
         int wet = cp.hd.wheel[1].surface == 1 || cp.hd.wheel[3].surface == 1;
-        if (s_c621_camset == 0 && s_c621_cuts == 0) { hn = 0; offr = 0; }
-        offr = onroad ? 0 : offr + 1;
+        if (s_c621_camset == 0 && s_c621_cuts == 0) { s_c649_hn = 0; s_c649_offr = 0; }
+        s_c649_offr = onroad ? 0 : s_c649_offr + 1;
         if (onroad && !wet && (s_c309_frame % 10) == 0) {
-            int32_t* h = hist[hn++ & 7];
+            int32_t* h = s_c649_hist[s_c649_hn++ & 7];
             h[0] = (int32_t)psx_mod_read_word(car + 0x18u); h[1] = (int32_t)psx_mod_read_word(car + 0x20u); h[2] = (int32_t)(psx_mod_read_word(car + 0xF8u) & 4095u);
         }
-        if ((wet || (offr >= 90 && cp.hd.speed < 20)) && hn >= 3) {
-            const int32_t* h = hist[(hn - 3) & 7];
+        if ((wet || (s_c649_offr >= 90 && cp.hd.speed < 20)) && s_c649_hn >= 3) {
+            const int32_t* h = s_c649_hist[(s_c649_hn - 3) & 7];
             c3_place(car, h[0], h[1], h[2], INT32_MIN);
             for (uint32_t o = 0x40u; o < 0x58u; o += 4u) psx_mod_write_word(car + o, 0);
             psx_mod_write_word(car + 0x104u, 0); psx_mod_write_word(car + 0x108u, 0);
@@ -880,15 +1119,43 @@ static void c621_drive(void) {
             fprintf(stdout, "driver.chicago: C621 f%d recover (%s): car %d back to the road pose (%d, %d)\n", s_c309_frame,
                     wet ? "water" : "off the road", k, (int)h[0], (int)h[1]);
             fflush(stdout);
-            hn = 0; offr = 0;
+            s_c649_hn = 0; s_c649_offr = 0;
             return;
         }
     }
+    if (s_c621_civ && c649_drive_on()) {                     /* C649 DRIVE: blocked (a ramming pursuit cop pins it, a car across the
+                                                               * lane): Driver 2's player would drive off; the civ driver waits behind
+                                                               * the obstacle for good (402 + COPS: f949 to the end). Standing 45 frames
+                                                               * (at most once per 240 frames) -> the first lane spot 1200..4000 ahead (heading +-22 deg) under a camera
+                                                               * cut, as round 5's lane snap (beyond Driver 2, flagged) */
+        int32_t sp = (int32_t)psx_mod_read_word(car + 0x108u); if (sp < 0) sp = -sp;
+        s_c649_still = sp < 3 ? s_c649_still + 1 : 0;
+        if (s_c649_still >= 45) {
+            int32_t x0 = (int32_t)psx_mod_read_word(car + 0x18u), z0 = (int32_t)psx_mod_read_word(car + 0x20u);
+            int hd = (int)(psx_mod_read_word(car + 0xF8u) & 4095u), ok = 0;
+            static const int k_da[5] = { 0, 128, -128, 256, -256 };
+            for (int r = 1200; r <= 4000 && !ok; r += 200)
+                for (int a = 0; a < 5 && !ok; a++) {
+                    double an = ((hd + k_da[a]) & 4095) * 6.283185307179586 / 4096.0;
+                    int32_t x = x0 + (int32_t)lround(sin(an) * r), z = z0 + (int32_t)lround(sin(an + 1.5707963267948966) * r);
+                    if (c261_on() && c261_road_in_cell(c3_d2(x, 0), c3_d2(z, 1)) < 0) continue;
+                    int pos[3] = { c3_d2(x, 0), 0, c3_d2(z, 1) };
+                    if (!c129_resync(k, pos, hd)) continue;
+                    c3_place(car, x, z, hd, INT32_MIN);
+                    for (uint32_t o = 0x40u; o < 0x58u; o += 4u) psx_mod_write_word(car + o, 0);
+                    psx_mod_write_byte(U2_REC((uint32_t)k - 1u) + 1u, (uint8_t)C129_STATE); s_c3_mode[k - 1] = 2;
+                    s_c621_camset = 0; ok = 1;
+                    fprintf(stdout, "driver.chicago: C649 f%d demo car %d blocked %d frames: moved %d ahead to the lane spot (%d, %d) (camera cut)\n",
+                            s_c309_frame, k, s_c649_still, r, (int)x, (int)z);
+                }
+            s_c649_still = -195;                                  /* the next move at the earliest 240 frames later */
+            fflush(stdout);
+        }
+    }
     if (s_c621_civ) {                                         /* C129's lane driver writes the controls */
-        static int wait;
-        if (s_c3_mode[k - 1] == 2u) wait = 0;
-        else if (++wait > 20) {                               /* round 5: not on a Driver 2 lane -> the nearest lane spot under a camera cut */
-            wait = 0;
+        if (s_c3_mode[k - 1] == 2u) s_c649_wait = 0;
+        else if (++s_c649_wait > 20) {                               /* round 5: not on a Driver 2 lane -> the nearest lane spot under a camera cut */
+            s_c649_wait = 0;
             int32_t x0 = (int32_t)psx_mod_read_word(car + 0x18u), z0 = (int32_t)psx_mod_read_word(car + 0x20u);
             int hd = (int)(psx_mod_read_word(car + 0xF8u) & 4095u), ok = 0;
             for (int r = 200; r <= 6000 && !ok; r += 200)
@@ -1016,9 +1283,27 @@ static int c621_end(const C309Trk* t) {
     fflush(stdout);
     return end;
 }
+/* C649: the demo's first game step = Driver 2's InitGameVariables srand(0x1234). The VSync pin above leaves the level init's own
+ * rand() calls between the last loading VSync and this step (their count follows the loading's VSync timing: proof run play 2
+ * started from another seed), so here C211's per-step base (driver_gameplay.c, captured at the frame-counter restart) is set to
+ * 0x1234 and this step's seed re-derived with C211's mix - whichever of the two entry hooks runs first. */
+extern uint32_t chi_c211_mem(void);
+static int s_c649_seeded;
+static void c649_first_step(void) {
+    if (!c649_on() || s_c649_seeded || s_c309_frame != 0) return;
+    s_c649_seeded = 1;
+    uint32_t fc = psx_mod_read_word(0x800970D8u), m = chi_c211_mem(), x = 0x1234u;
+    if (m && psx_mod_read_word(m + 8u) == 0x31313243u && psx_mod_read_word(m + 4u) == fc) {   /* C211 ran first this step */
+        psx_mod_write_word(m, 0x1234u);
+        x = 0x1234u ^ (fc * 0x9E3779B9u); x ^= x >> 16; x *= 0x7FEB352Du; x ^= x >> 15;
+    }
+    psx_mod_write_word(0x80009010u, x);
+}
 static void c309_timestep_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
     if (!c309_alive()) { s_c621_ai = 0; return; }
+    if (c665_live()) { c665_pre(); if (c665_live()) return; }   /* C665: the demo car / traffic / camera of the rebuilt path */
+    c649_first_step();                                        /* C649: Driver 2's fixed seed from the first step */
     if (s_c621_take > 0 && !s_c621_ai && !s_c621_failed && s_c309_frame + 1 >= s_c621_take) c621_start();
     c309_apply(s_c309_hold_left > 0 ? s_c309_frame : s_c309_frame + 1, 0);
     if (s_c621_ai) c621_drive();
@@ -1045,6 +1330,72 @@ static void c621_snd_poll(void) {
                 (unsigned)psx_mod_read_half(0x800BD498u + 0x84u * ch + 0x14u), a);
     }
 }
+/* C649 (Infrastructure #212, user probe 58 23.11.: 'every demo identical every time') test aid CHI_C649_LOG=1: every 30th track
+ * frame after the physics one line 'C649D f<frame> fc <counter> h <hash> H <hash> ...': h = FNV-1a over every car's record
+ * state / model / x / y / z / heading (cars 0..23) + the camera; H = every live car's physics words + its AI record.
+ * Two runs of one demo are identical when every line matches. Also 'C649V' (a puppet freed within 8000 of the camera = a car
+ * vanishing in view) and 'C649S' (the demo car stands >= 60 frames after the takeover). Log only, no game state written. */
+static int c649_log_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C649_LOG"); v = e && *e == '1'; } return v; }
+static uint32_t c649_fnv(uint32_t h, uint32_t w) { for (int b = 0; b < 4; b++) { h ^= (w >> (8 * b)) & 0xFFu; h *= 16777619u; } return h; }
+static void c649_digest(void) {
+    if (!c649_log_on()) return;
+    {   /* CHI_C649_DUMP=f1,f2: the car array + records + the whole RAM 0x80010000..0x80200000 at those track frames -> c649_<run>_f<f>.bin (cwd) */
+        static int runs = 0, lastrun = -2; static int lastf = -1;
+        if (s_c309_frame < lastf || lastrun == -2) { runs++; }
+        lastrun = 0; lastf = s_c309_frame;
+        const char* e = getenv("CHI_C649_DUMP");
+        while (e && *e) {
+            if (atoi(e) == s_c309_frame) {
+                char p[64]; snprintf(p, sizeof p, "c649_%d_f%d.bin", runs, s_c309_frame);
+                FILE* fo = fopen(p, "wb");
+                if (fo) { for (uint32_t a = 0x80010000u; a < 0x80200000u; a += 4u) { uint32_t w = psx_mod_read_word(a); fwrite(&w, 4, 1, fo); } fclose(fo); }
+            }
+            e = strchr(e, ','); if (e) e++;
+        }
+    }
+    if ((s_c309_frame % 30) != 0) return;
+    uint32_t h = 2166136261u, H = 2166136261u;
+    for (uint32_t k = 0; k < 24u; k++) {
+        uint32_t car = U2_CAR(k);
+        uint32_t st = k ? psx_mod_read_byte(U2_REC(k - 1u) + 1u) : 0xFFu;
+        h = c649_fnv(h, st | (uint32_t)psx_mod_read_byte(car + 2u) << 8);
+        if (k && !st) continue;
+        h = c649_fnv(h, psx_mod_read_word(car + 0x18u)); h = c649_fnv(h, psx_mod_read_word(car + 0x1Cu));
+        h = c649_fnv(h, psx_mod_read_word(car + 0x20u)); h = c649_fnv(h, psx_mod_read_word(car + 0xF8u) & 4095u);
+    }
+    for (uint32_t a = 0x8008A8F0u; a <= 0x8008A8F8u; a += 4u) h = c649_fnv(h, psx_mod_read_word(a));
+    for (uint32_t k = 0; k < 25u; k++) {                      /* H: every live car's physics words (matrix, position, quaternion,
+                                                               * velocities, controls, speeds, slip) + its AI record */
+        if (k && (k > 22u || !psx_mod_read_byte(U2_REC(k - 1u) + 1u))) continue;
+        for (uint32_t o = 0x04u; o < 0x5Cu; o += 4u) H = c649_fnv(H, psx_mod_read_word(U2_CAR(k) + o));
+        for (uint32_t o = 0xF0u; o < 0x114u; o += 4u) H = c649_fnv(H, psx_mod_read_word(U2_CAR(k) + o));
+        if (k) for (uint32_t o = 0; o < 0x50u; o += 4u) H = c649_fnv(H, psx_mod_read_word(U2_REC(k - 1u) + o));
+    }
+    int k = s_c621_ai ? s_c621_k : (s_c309_pslot >= 0 ? s_c309_map[s_c309_pslot] : 0), n = 0;
+    for (int s = 0; s < 24; s++) n += s_c309_map[s] != 0;
+    uint32_t pc = U2_CAR((uint32_t)(k > 0 ? k : 0));
+    fprintf(stdout, "driver.chicago: C649D f%d fc %u h %08X H %08X car %d at %d %d sp %d ai %d puppets %d cam %d %d\n", s_c309_frame,
+            (unsigned)psx_mod_read_word(0x800970D8u), h, H, k, (int)psx_mod_read_word(pc + 0x18u), (int)psx_mod_read_word(pc + 0x20u),
+            (int)psx_mod_read_word(pc + 0x108u), s_c621_ai, n, (int)psx_mod_read_word(0x8008A8F0u), (int)psx_mod_read_word(0x8008A8F8u));
+    fflush(stdout);
+}
+static void c649_watch(void) {                                /* 'C649S': the demo car stands after the takeover */
+    static int still, told;
+    if (!c649_log_on()) return;
+    if (!s_c621_ai) { still = 0; told = 0; return; }
+    int32_t sp = (int32_t)psx_mod_read_word(U2_CAR((uint32_t)s_c621_k) + 0x108u); if (sp < 0) sp = -sp;
+    still = sp < 3 ? still + 1 : 0;
+    if (still == 60 || (still > 60 && still % 300 == 0)) {
+        uint32_t car = U2_CAR((uint32_t)s_c621_k);
+        int cs = -1, ts = -1, rd = -1, ln = -1, ms = -1;
+        if (s_c621_civ) c129_state(s_c621_k, &cs, &ts, &rd, &ln, &ms);
+        fprintf(stdout, "driver.chicago: C649S f%d demo car %d stands %d frames at %d %d (rec state %u, C129 ctrl %d thrust %d road %#x lane %d max %d, thrust word %d)\n",
+                s_c309_frame, s_c621_k, still, (int)psx_mod_read_word(car + 0x18u), (int)psx_mod_read_word(car + 0x20u),
+                (unsigned)psx_mod_read_byte(U2_REC((uint32_t)s_c621_k - 1u) + 1u), cs, ts, rd, ln, ms, (int)psx_mod_read_word(car + 0xF0u));
+        fflush(stdout);
+    }
+    (void)told;
+}
 static void c309_post_physics_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
     if (!c309_alive()) return;
@@ -1069,9 +1420,13 @@ static void c309_post_physics_entry(struct CPUState* cpu, uint32_t address) {
     }
     if (s_c309_frame == 1) {                                  /* Driver 1 ends the demo at frame_counter >= this (ControlReplay) */
         uint32_t lp = psx_mod_read_word(0x80097668u) | 0x80000000u;
-        if ((lp >> 24) == 0x80u) psx_mod_write_word(lp, fc + (uint32_t)c621_end(t));
+        if ((lp >> 24) == 0x80u) psx_mod_write_word(lp, fc + (uint32_t)(c665_live() ? c665_len() : c621_end(t)));
     }
+    if (c665_live()) { c665_post(); c649_digest(); return; }  /* C665: Driver 2's replay pose / camera (no puppets, no takeover) */
     c309_apply(s_c309_frame, 1);
+    c649_traffic_retry();                                     /* C649 TRAFFIC: cars left in a junction at the takeover */
+    c649_ai_crash();                                          /* C649 SND: the demo car's own crashes after the takeover */
+    c649_digest(); c649_watch();                              /* C649 test aid (CHI_C649_LOG) */
     if (c309_log() && (s_c309_frame % 60) == 1)
         fprintf(stdout, "driver.chicago: C309 f%d fc %u player %d %d %d cam %d %d %d\n", s_c309_frame, (unsigned)fc,
                 (int)psx_mod_read_word(U2_CAR0 + 0x18u), (int)psx_mod_read_word(U2_CAR0 + 0x1Cu), (int)psx_mod_read_word(U2_CAR0 + 0x20u),
@@ -1080,7 +1435,7 @@ static void c309_post_physics_entry(struct CPUState* cpu, uint32_t address) {
 /* Driver 1's spawn picker: no candidates while a Driver 2 demo runs (its traffic = the puppets) */
 static void c309_pick_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
-    if (s_c309_run >= 0) psx_mod_write_word(0x80096FD4u, 0u);
+    if (s_c309_run >= 0 && !c649_traffic_live() && !c665_live()) psx_mod_write_word(0x80096FD4u, 0u);   /* (C665: C129's traffic) */   /* (C649 TRAFFIC: Driver 2's PingIn feeds it) */
 }
 /* the player car's paint (Driver 2 palette 0..4 -> Driver 1's palette word 0x80096990: 1 = base, 2..5 = variants): Driver 1
  * draws car 0 with palette word 0 (base); C204's taken-car way (c204_drawcar_entry): the word around car 0's body draw */
@@ -1271,6 +1626,7 @@ static void c328fx_debris_entry(struct CPUState* cpu, uint32_t address) {
     int d = s_c309_trk[s_c309_run].demo - 400;
     if (d < 0 || d > 3 || !c328fx_load(d)) return;
     c328t_apply(s_c309_trk[s_c309_run].level);
+    if (c665_live()) return;                                 /* C665: Driver 1's own effects (Driver 2's sprites), no recorded ones */
     const uint8_t* f = c328fx_frame(d, s_c309_frame);
     if (!f) return;
     int ns = f[8], nd = f[9], nl = f[10];
@@ -1321,7 +1677,7 @@ static int32_t s_c328tt_num[4], s_c328tt_off[4];
 static int s_c328tt_at = 0, s_c328tt_demo = -1;
 static void c328fx_tracks_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
-    if (s_c309_run < 0 || !c328c_on() || s_c309_frame < 1) return;
+    if (s_c309_run < 0 || !c328c_on() || s_c309_frame < 1 || c665_live()) return;   /* (C665: no recorded tracks / peds) */
     int d = s_c309_trk[s_c309_run].demo - 400;
     if (d < 0 || d > 3 || !c328fx_load(d)) return;
     if (s_c328tt_demo != d || s_c309_frame < s_c328tt_at) {
@@ -1403,7 +1759,7 @@ static int c328ped_load(int d) {
 static int32_t c328ped_yoff(void) { static int v = -99999; if (v == -99999) { const char* e = getenv("CHI_C328_PEDY"); v = e && *e ? atoi(e) : 172; } return v; }   /* Driver 1 walker y = Driver 2 y x 1.32 + 130 x 1.32 (C204's walker offset; runner 401 f699) */
 static void c328ped_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
-    if (s_c309_run < 0 || !c328c_on() || s_c309_frame < 1) return;
+    if (s_c309_run < 0 || !c328c_on() || s_c309_frame < 1 || c665_live()) return;   /* (C665: no recorded tracks / peds) */
     int d = s_c309_trk[s_c309_run].demo - 400;
     if (d < 0 || d > 3 || !c328ped_load(d)) return;
     C328Ped* x = &s_c328ped[d];
@@ -1468,6 +1824,7 @@ static uint32_t c309_spc_override(void) {
     uint32_t m = c309_frame_ptr(t, 1)[27];
     return m >= 4u && m <= 15u ? m : 0u;              /* (4 = Chicago's van: CHI_C316_VAN asset entry) */
 }
+#include "c665_demo.c"   /* C665 (#226): the rebuilt Driver 2 demos (CHI_C665, default OFF) */
 static void c309_register(void) {
     psx_mod_register_function_entry_plugin("driver.chicago-slot", 0x800307FCu, c309_draw_entry);   /* C328: camera check */
     psx_mod_register_function_entry_plugin("driver.chicago-slot", 0x8003A698u, c309_drawcar_entry);

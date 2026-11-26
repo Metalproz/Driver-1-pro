@@ -20,7 +20,12 @@ WORDS = {"inv": (0x8009681C, 1), "imm": (0x80096820, 1), "rear": (0x8009D8DC, 1)
          "ppu": (0x800937F8, 0x30), "spdu": (0x800933CC, 2),        # C252 PING PONG ULTRA / ULTRA SPEED
          "tank": (0x80093990, 1), "onehit": (0x80093990, 2),         # C286 TANK / ONE HIT (DMGX, exe c286)
          "highg": (0x800933CC, 4), "hand": (0x800933CC, 8),         # #191 C571 / C572 (SPD2 bits; CHI_C571 / CHI_C572 = 1)
-         "chaos": (0x800933CC, 0x10), "dense": (0x800933CC, 0x20)}  # #191 C569 / C573 (CHI_C569 / CHI_C573 = 1)
+         "chaos": (0x800933CC, 0x10), "dense": (0x800933CC, 0x20),  # #191 C569 / C573 (CHI_C569 / CHI_C573 = 1)
+         "giant": (0x800933CC, 0x40), "buses": (0x800933CC, 0x80),  # #204 C627 / C628 (CHI_C627 / CHI_C628 = 1)
+         "ghost": (0x800933CC, 0x100), "hjump": (0x800933CC, 0x200), "freeze": (0x800933CC, 0x400),   # #204 C629-C631
+         "shjump": (0x800933CC, 0x800),                              # #207 C639 SUPER HORN JUMP (CHI_C639 = 1)
+         "mirror": (0x8009D8F0, 1),                                  # #215 C642 MIRROR (Driver 1's flag; CHI_C642 = 1)
+         "mega": (0x800933CC, 0xA00)}                                # #225 C662 MEGA HORN JUMP (both bits; CHI_C662 + CHI_C662_MEGA)
 WATCH = sorted({a for a, _ in WORDS.values()})
 
 
@@ -120,6 +125,15 @@ def run(s):
         s.press("start", gap=0.5)
         s.record("pause", detail="frames %d -> %d during the pause (spool %x, %d sectors left)" % (f0, f1, s.word(0x800972D4), s.word(0x800971F8)))
         npause -= 1; t_go = time.time()
+    nh = int(os.environ.get("HORN", "0"))            # #225 (SHARED GATE TEST EDIT, additive): HORN=n R1 taps (cross + R1 held 3 game
+    if nh and time.time() < t_end:                    # frames) spread over the drive = HORN / SUPER / MEGA HORN JUMP hops in the replay
+        seg = (t_end - time.time()) / (nh + 1)
+        for _k in range(nh):
+            s.drive(seg, want_h)
+            f0 = s.word(FC); s.hold("cross", "r1"); t_h = time.time()
+            while ((s.word(FC) - f0) & 0xFFFFFFFF) < 3 and time.time() - t_h < 3: time.sleep(0.005)
+            s.hold("cross")
+        s.record("horn taps", detail="%d taps, frame %d" % (nh, s.word(FC)))
     if time.time() < t_end: s.drive(t_end - time.time(), want_h)
     time.sleep(float(os.environ.get("STAND", "0")))   # C200: stand after a short drive (Rio's start road ends in the sea)
     f_rec = s.word(FC)

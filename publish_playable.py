@@ -232,6 +232,34 @@ def with_run_env(bat: str, run_env: dict) -> str:
     return head + sep + lines + rest if sep else lines + bat
 
 
+PROBE_START_LINE = 'start "" "%~dp0Driver_Recompiled.exe" --memcard-dir "%~dp0saves"\n'
+
+
+def extra_bat(name: str, run_env: dict, extra: dict) -> str:
+    """#218 (probe 60, C653): an extra probe start bat = 'Play probe.bat' + run_env + the entry's switches. A reserved key
+    "_restore" (comma list of files in the probe folder, e.g. "settings.toml,game.toml,bios.cfg") makes the bat read-only
+    for the probe: the files are saved to _restore_backup before the start, the game runs with start /wait, and the saved
+    files are put back after it closes (a backup left by an interrupted run is put back first, before a new one is taken)."""
+    env = {k: v for k, v in extra.items() if not k.startswith("_")}
+    bat = with_run_env(PROBE_PLAY_BAT.replace("{name}", name), dict(run_env, **env))
+    files = [f.strip() for f in extra.get("_restore", "").split(",") if f.strip()]
+    if not files:
+        return bat
+    assert PROBE_START_LINE in bat, "probe bat start line not found"
+    for f in files:
+        assert f and all(c.isalnum() or c in "_.-" for c in f), f
+    bk = '"%~dp0_restore_backup\\'
+    put_back = "".join('if exist %s%s" copy /y %s%s" "%%~dp0%s" >nul\n' % (bk, f, bk, f, f) for f in files)
+    wrap = ("rem the files this start may change are saved here and put back when the game closes (probe stays as it was)\n"
+            + put_back
+            + 'if not exist "%~dp0_restore_backup" mkdir "%~dp0_restore_backup"\n'
+            + "".join('if exist "%%~dp0%s" copy /y "%%~dp0%s" %s%s" >nul\n' % (f, f, bk, f) for f in files)
+            + PROBE_START_LINE.replace('start ""', 'start "" /wait')
+            + put_back
+            + 'rmdir /s /q "%~dp0_restore_backup"\n')
+    return bat.replace(PROBE_START_LINE, wrap)
+
+
 # Ship of probe 44 (Infrastructure #70, 08.11.): the dev client's runtime switches (probes.json run_env of the approved probe)
 # live in build-dev's launcher "Driver (dev client).bat" as `set CHI_...=...` lines (the desktop shortcut runs that bat);
 # the playable copy's launchers get the same lines, so the laptop plays exactly like the dev client.
@@ -299,6 +327,10 @@ def all_probes() -> dict:
                          "env": {k: str(v) for k, v in p.get("env", {}).items()},   # extra package-build switches
                          # runtime switches read by the game (e.g. CHI_C212=0): `set K=V` lines in the probe bats
                          "run_env": {k: str(v) for k, v in p.get("run_env", {}).items()},
+                         # #218 (probe 60, C653): optional extra start bats in the probe folder, file name -> extra
+                         # switches on top of run_env (e.g. the first-run setup guide with CHI_C653_FRESH=1); absent = none
+                         "extra_bats": {str(b): {k: str(v) for k, v in (e or {}).items()}
+                                        for b, e in (p.get("extra_bats") or {}).items()},
                          # R27: 3 = the copy carries and requires all 3 discs (default for new probes); 1 = Driver 1 only
                          "discs": int(p.get("discs", 1 if name in LEGACY_ONE_DISC else 3)),
                          # C402 (#133): the exe this probe was published with; sync never overwrites it with another
@@ -868,6 +900,11 @@ def publish_probes(dry: bool, spots_only: bool, only: str | None = None) -> None
             (dest / "Play probe at spot.bat").write_text(
                 with_run_env(PROBE_SPOT_BAT.replace("{title}", title), p["run_env"]).replace("\n", "\r\n"),
                 encoding="ascii", errors="replace")
+            for bname, bextra in p.get("extra_bats", {}).items():    # #218: extra start bats (probes.json "extra_bats")
+                assert bname.endswith(".bat") and "/" not in bname and "\\" not in bname and bname not in (
+                    "Play probe.bat", "Play probe at spot.bat"), bname
+                (dest / bname).write_text(extra_bat(name, p["run_env"], bextra).replace("\n", "\r\n"),
+                                          encoding="ascii", errors="replace")
             exe_t = datetime.datetime.fromtimestamp((dest / "Driver_Recompiled.exe").stat().st_mtime)
             (dest / "VERSION.txt").write_text(
                 "PROBE '%s' published %s\nwhat: %s\ngame exe: %s (from %s, frozen at publish time)\nlevel: %s\n\n"

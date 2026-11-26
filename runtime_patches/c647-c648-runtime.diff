@@ -1,0 +1,519 @@
+--- a/psxrecomp/runtime/src/gpu.c	2026-11-23 21:28:20.282951600 +0100
++++ b/psxrecomp/runtime/src/gpu.c	2026-11-23 23:56:55.956123600 +0100
+@@ -3340,6 +3340,58 @@
+  * it, so shared edges between neighbouring triangles cannot disagree by more
+  * than the sub-pixel fraction. The integer delta folds in draw offsets and
+  * any widescreen adjustment already applied by the caller. */
++/* driver_personal C648 (Infrastructure #211, user probe 58: 'lines between polygons that must stick together, e.g. the
++ * Miami car: hood / roof / back'). Cause: the per-vertex PGXP resolve above is per PACKET WORD ADDRESS. One model vertex
++ * is copied into several primitive packets (a car body: the quads around it, both mirrored halves, the env-shine pass);
++ * one copy can carry a live dataflow shadow (precise) while another's shadow is stale (value_mismatch -> the ambiguous
++ * position cache -> native) or its fraction trips the 0.5 tolerance clamp only in one of them. The two triangles then
++ * place the SAME vertex up to one native pixel apart = a crack of up to 1 x the internal scale (2 px at 2x, 8 px with
++ * supersampling) along the shared edge; measured in Miami (#211): 90 % of lookups native, ~1/3 value_mismatch.
++ * PSX_C648=1 (default OFF): within one frame (draw-area buffer flip to flip) the FIRST resolve of a packed screen
++ * position wins for every later packet word with the same position: same integer vertex -> same drawn position,
++ * whatever path built the packet. Two distinct vertices on the same integer pixel then share one position (at most the
++ * sub-pixel error the native PS1 path has anyway). Host-only (upscaled renderer; the 1x raster ignores precise
++ * positions, guest VRAM unchanged). */
++typedef struct { uint32_t key, gen; int32_t x16, y16; uint16_t z; uint8_t src, pad; } C648Slot;
++#define C648_N 65536u
++static C648Slot *s_c648;
++static uint32_t s_c648_gen = 1;
++static int s_c648_on = -1, s_c648_fx = -1, s_c648_fy = -1;
++static uint64_t s_c648_hits, s_c648_moved;
++static int c648_on(void) {
++    if (s_c648_on < 0) {
++        const char *e = getenv("PSX_C648");
++        s_c648_on = (e && e[0] == '1');
++        if (s_c648_on && !(s_c648 = (C648Slot *)calloc(C648_N, sizeof(C648Slot)))) s_c648_on = 0;
++    }
++    return s_c648_on;
++}
++static void c648_area(void) {          /* a frame-sized draw area at a new origin = the next frame's buffer */
++    if (s_c648_on <= 0) return;
++    if (draw_area_right - draw_area_left < 255 || draw_area_bottom - draw_area_top < 199) return;
++    if ((int)draw_area_left == s_c648_fx && (int)draw_area_top == s_c648_fy) return;
++    s_c648_fx = (int)draw_area_left; s_c648_fy = (int)draw_area_top;
++    if (++s_c648_gen == 0) { memset(s_c648, 0, C648_N * sizeof(C648Slot)); s_c648_gen = 1; }
++}
++static void c648_resolve(uint32_t word, int32_t *px, int32_t *py, uint16_t *sz, int *src) {
++    uint32_t key = word & 0x07FF07FFu;
++    uint32_t h = (key * 2654435761u) >> 16;
++    for (uint32_t k = 0; k < 16u; k++) {
++        C648Slot *e = &s_c648[(h + k) & (C648_N - 1u)];
++        if (e->gen != s_c648_gen) {                       /* first resolve of this position this frame */
++            e->gen = s_c648_gen; e->key = key; e->x16 = *px; e->y16 = *py; e->z = *sz; e->src = (uint8_t)*src;
++            return;
++        }
++        if (e->key == key) {
++            s_c648_hits++;
++            if (e->x16 != *px || e->y16 != *py) s_c648_moved++;
++            *px = e->x16; *py = e->y16; *sz = e->z; *src = e->src;
++            return;
++        }
++    }
++}
++void gpu_c648_stats(uint64_t *hits, uint64_t *moved) { if (hits) *hits = s_c648_hits; if (moved) *moved = s_c648_moved; }
++
+ static void prepare_precise_triangle(int i0, int i1, int i2,
+                                      const int32_t vx[3], const int32_t vy[3]) {
+     gr_set_perspective_triangle(0, 0.0f, 0.0f, 0.0f);
+@@ -3359,8 +3411,9 @@
+                             : gp0_cmd_source_addr + (uint32_t)idx[i] * 4u;
+         int32_t px, py;
+         uint16_t sz;
+-        if (pgxp_get_precise_vertex(addr, word, raw_x, raw_y,
+-                                    &px, &py, &sz) != PGXP_SRC_NATIVE)
++        int src = pgxp_get_precise_vertex(addr, word, raw_x, raw_y, &px, &py, &sz);
++        if (c648_on()) c648_resolve(word, &px, &py, &sz, &src);   /* C648: one position per screen vertex per frame */
++        if (src != PGXP_SRC_NATIVE)
+             any_precise = 1;
+         fx[i] = (int32_t)((int64_t)px + (int64_t)(vx[i] - raw_x) * 65536);
+         fy[i] = (int32_t)((int64_t)py + (int64_t)(vy[i] - raw_y) * 65536);
+@@ -4347,6 +4400,7 @@
+     draw_area_left = param & 0x3FF;
+     draw_area_top  = (param >> 10) & 0x3FF;
+     split_trace_note_draw_area();
++    c648_area();   /* driver_personal C648: frame boundary of the vertex table */
+     gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
+                      (int)draw_area_right, (int)draw_area_bottom);
+     ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
+@@ -4360,6 +4414,7 @@
+     draw_area_right  = param & 0x3FF;
+     draw_area_bottom = (param >> 10) & 0x3FF;
+     split_trace_note_draw_area();
++    c648_area();   /* driver_personal C648: frame boundary of the vertex table */
+     gr_set_draw_area((int)draw_area_left, (int)draw_area_top,
+                      (int)draw_area_right, (int)draw_area_bottom);
+     ws_nw_sync_target();  /* back buffer (draw_area_left) → wide mirror surface */
+@@ -5922,5 +5977,6 @@
+     ws_nw_sync_target();
+     return 1;
+ }
++const uint16_t* gpu_vram_raw_nosync(void){ return vram; }   /* driver_personal C647 (#211): GPU-worker side readers only */
+ uint16_t* gpu_get_vram_ptr(void){ C205_SYNC(C205_S_VRAMPTR, 0u); GR_FENCE(C205_S_VRAMPTR); return vram; }   /* C205 item 0 */
+ uint32_t  gpu_get_vram_bytes(void){ return (uint32_t)sizeof(vram); }
+--- a/psxrecomp/runtime/src/gpu_vk_renderer.c	2026-11-23 21:28:33.689074300 +0100
++++ b/psxrecomp/runtime/src/gpu_vk_renderer.c	2026-11-23 23:56:55.974166700 +0100
+@@ -60,6 +60,7 @@
+ int  c225_vk_worker_wanted(void) { return 0; }
+ void vk_renderer_c598_request(int m) { (void)m; }   /* driver_personal C598 (#200) */
+ int  vk_renderer_c598_mode(void) { return 0; }
++int  vk_renderer_c647_shadow_auth(void) { return 0; }   /* driver_personal C647 (#211) */
+ 
+ #else  /* PSX_HAVE_VULKAN */
+ 
+@@ -689,6 +690,7 @@
+ /* C225: software shadow raster (PSX_C225_VK_SHADOW, default on; =0 off): the 1x software rasterizer draws every primitive into the CPU
+  * VRAM array too (the guest-read authority, as the Beetle variant's dual raster), so guest VRAM reads, StoreImage, F9 /
+  * rewind / dev-ring copies never wait for the GPU (no ensure_cpu readback + queue drain on the emulation thread). */
++static int c648_cover_on(void);   /* driver_personal C648 (#211), defined below */
+ static int c225_shadow(void) {
+     static int on = -1;
+     if (on < 0) { const char *e = getenv("PSX_C225_VK_SHADOW"); on = !(e && e[0] == '0'); }   /* default ON since C225 tests; =0 off */
+@@ -1267,7 +1269,8 @@
+                     VK_IMAGE_ASPECT_COLOR_BIT, &s_raw_img, &s_raw_mem, &s_raw_view)) return 0;
+     s_ds_format = choose_ds_format();
+     if (!make_image(s_ds_format, VRAM_W * S, VRAM_H * S,
+-                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, VK_IMAGE_ASPECT_STENCIL_BIT,
++                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
++                    c648_cover_on() ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_STENCIL_BIT,
+                     &s_ds_img, &s_ds_mem, &s_ds_view)) return 0;
+     if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, VRAM_W * S, VRAM_H * S,
+                     VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+@@ -1289,12 +1292,12 @@
+         db.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED; db.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+         db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+         db.image = s_ds_img; db.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+-        db.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
++        db.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT | (c648_cover_on() ? VK_IMAGE_ASPECT_DEPTH_BIT : 0);
+         db.subresourceRange.levelCount = 1; db.subresourceRange.layerCount = 1;
+         p_vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                0, 0, NULL, 0, NULL, 1, &db);
+-        VkClearDepthStencilValue dsv = { 0.0f, 0 };
+-        VkImageSubresourceRange srng = { VK_IMAGE_ASPECT_STENCIL_BIT, 0, 1, 0, 1 };
++        VkClearDepthStencilValue dsv = { c648_cover_on() ? 1.0f : 0.0f, 0 };   /* C648: coverage starts empty */
++        VkImageSubresourceRange srng = { VK_IMAGE_ASPECT_STENCIL_BIT | (c648_cover_on() ? VK_IMAGE_ASPECT_DEPTH_BIT : 0), 0, 1, 0, 1 };
+         p_vkCmdClearDepthStencilImage(cb, s_ds_img, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &dsv, 1, &srng);
+         db.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+         db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+@@ -1313,7 +1316,8 @@
+     att[0].initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+     att[0].finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+     att[1].format = s_ds_format; att[1].samples = VK_SAMPLE_COUNT_1_BIT;
+-    att[1].loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE; att[1].storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++    att[1].loadOp = c648_cover_on() ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE;     /* C648 coverage */
++    att[1].storeOp = c648_cover_on() ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE;
+     att[1].stencilLoadOp = VK_ATTACHMENT_LOAD_OP_LOAD; att[1].stencilStoreOp = VK_ATTACHMENT_STORE_OP_STORE;
+     att[1].initialLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+     att[1].finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+@@ -1564,6 +1568,9 @@
+     else                   { st.compareOp = VK_COMPARE_OP_EQUAL;  st.failOp = VK_STENCIL_OP_KEEP; st.passOp = VK_STENCIL_OP_INVERT;  st.depthFailOp = VK_STENCIL_OP_KEEP; }
+     VkPipelineDepthStencilStateCreateInfo dss = { VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO };
+     dss.depthTestEnable = VK_FALSE; dss.depthWriteEnable = VK_FALSE;
++    if (c648_cover_on()) {                          /* C648: depth = this frame's coverage (see c648_cover_on) */
++        dss.depthTestEnable = VK_TRUE; dss.depthWriteEnable = VK_TRUE; dss.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
++    }
+     dss.stencilTestEnable = VK_TRUE; dss.front = st; dss.back = st;
+ 
+     VkDynamicState dyn[3] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_STENCIL_REFERENCE };
+@@ -2262,6 +2269,9 @@
+  * path exactly (no resources made). */
+ static int s_c598_req = -1;                      /* -1 = not asked yet: env; else Mods request */
+ void vk_renderer_c598_request(int mode) { if (mode >= 0 && mode <= 3) s_c598_req = mode; }
++static float s_c648_ratio = 1.0f;   /* C648 (#211): supersampling ratio seen at the present (see c648_ss_factor) */
++/* driver_personal C647 (#211): 1 = ours with the C225 software shadow = the CPU VRAM array is the guest-read authority */
++int vk_renderer_c647_shadow_auth(void) { return s_ctx_ok && !BEETLE_ON && c225_shadow(); }
+ int vk_renderer_c598_mode(void) {
+     if (s_c598_req < 0) {
+         const char *e = getenv("PSX_C598_AA");
+@@ -2347,6 +2357,10 @@
+ /* record: VRAM rect -> s_aa_img (window size), ready as TRANSFER_SRC for the 1:1 blit; VRAM back in TRANSFER_SRC */
+ static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw, int dh, int linear) {
+     int mode = vk_renderer_c598_mode() >= 2 ? 2 : 1;
++    if (mode == 2 && dw > 0) {                     /* C648: rendered px per window px (seam margin under supersampling) */
++        float r = (float)sw / (float)dw;
++        s_c648_ratio = r < 1.0f ? 1.0f : (r > 4.0f ? 4.0f : r);
++    }
+     vram_to(cb, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+     img_barrier(cb, s_aa_img, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_GENERAL,
+                 VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+@@ -2764,7 +2778,7 @@
+     db.newLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
+     db.srcQueueFamilyIndex = db.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+     db.image = s_ds_img;
+-    db.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT;
++    db.subresourceRange.aspectMask = VK_IMAGE_ASPECT_STENCIL_BIT | (c648_cover_on() ? VK_IMAGE_ASPECT_DEPTH_BIT : 0);
+     db.subresourceRange.levelCount = 1;
+     db.subresourceRange.layerCount = 1;
+     db.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+@@ -3262,6 +3276,37 @@
+ static void vkb_set_texture_filter(int b) { s_texfilter = b ? 1 : 0; }
+ static int  vkb_texture_filter(void) { return s_texfilter; }
+ 
++/* driver_personal C648 (Infrastructure #211) PSX_C648_COVER=1 (default OFF): seam fill that only FILLS HOLES. C547 drew each
++ * opaque triangle grown by its margin, so the band painted over whatever an earlier primitive had drawn there: the car
++ * body's additive shine (Driver 1: body A, shine A, body B, shine B..., the dark joint lines), silhouettes 0.75 px bolder,
++ * the C597 map tile columns. With this switch the depth aspect of the depth/stencil image becomes a per-frame coverage
++ * buffer: cleared to 1.0 at every guest frame flip, every draw writes 0, and the grown copy of a textured triangle
++ * (appended after the original, a_q sign bit set -> depth 0.5 in geo_tex.vert) passes only where nothing was drawn this
++ * frame (LESS_OR_EQUAL) = exactly the T-junction slivers C547 is for. Untextured triangles keep C547's plain growth.
++ * Host-only (upscaled renderer only, 1x / guest VRAM untouched). */
++static int c648_cover_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C648_COVER"); on = (e && e[0] == '1'); }
++    return on;
++}
++/* C648 coverage: depth (the coverage aspect) back to 1.0 over the whole image at a guest frame flip */
++static void c648_clear_cover(void) {
++    flush_tex_batch(); flush_geometry();
++    VkCommandBuffer cb = begin_oneshot();
++    vram_to(cb, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
++    begin_geo_pass(cb);
++    VkClearAttachment ca = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, { .depthStencil = { 1.0f, 0 } } };
++    VkClearRect cr = { { { 0, 0 }, { (uint32_t)(VRAM_W * s_scale), (uint32_t)(VRAM_H * s_scale) } }, 0, 1 };
++    p_vkCmdClearAttachments(cb, 1, &ca, 1, &cr);
++    p_vkCmdEndRenderPass(cb);
++    vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
++    end_oneshot(cb);
++}
++/* driver_personal C648 (#211): drawn-edge table (see c648_edge_on) */
++typedef struct { uint64_t key; uint32_t gen; } C648Edge;
++#define C648_EDGES 65536u
++static C648Edge *s_c648_edges;
++static uint32_t s_c648_gen = 1;                      /* bumped per guest frame (draw-area buffer flip, vkb_set_draw_area) */
+ static void vkb_set_draw_area(int x1, int y1, int x2, int y2) {
+     /* Scissor is per-batch (one render pass uses one scissor), so drain both
+      * independent geometry batches before the clip rect changes. Otherwise
+@@ -3271,6 +3316,13 @@
+         flush_geometry();
+     }
+     s_da_x1 = x1; s_da_y1 = y1; s_da_x2 = x2; s_da_y2 = y2;
++    if ((s_c648_edges || c648_cover_on()) && x2 - x1 >= 255 && y2 - y1 >= 199) {   /* C648: a new frame's buffer */
++        static int fx = -1, fy = -1;
++        if (x1 != fx || y1 != fy) {
++            fx = x1; fy = y1; if (++s_c648_gen == 0) s_c648_gen = 1;
++            if (c648_cover_on() && s_ready) c648_clear_cover();
++        }
++    }
+     if (gpu_hires_on() && x2 >= GPU_HIRES_X0 && x2 >= x1 && y2 >= y1) {   /* C334: drawing into the texture area */
+         static int c334_da_warn;
+         if (!c334_da_warn++) fprintf(stdout, "psxrecomp: vulkan: full-size textures: draw area %d,%d-%d,%d covers texture pages\n", x1, y1, x2, y2);
+@@ -3675,13 +3727,25 @@
+  * Semi-transparent prims (a double blend on the overlap), rectangles / sprites and lines are left alone. Host-only
+  * (an upscaling enhancement; the PS1 draws at 1x). */
+ static float s_c547_px = -1.0f;
++/* driver_personal C648 (Infrastructure #211): with 'Extra-smooth edges' (C598 supersampling) the renderer draws at r x the
++ * window's resolution (8x for a 2x choice) and the box resolve averages r x r rendered pixels into one window pixel. A
++ * T-junction sliver is up to S / 2 internal px wide, but C547's margin was a fixed 0.75 internal px = 0.19 window px at
++ * r = 4: the slivers stayed open and the resolve turned them into faint lines across joined faces. PSX_C648_SS=1 (default
++ * OFF): while supersampling, the margin is counted in WINDOW pixels (x r, measured at the present), i.e. the same seam
++ * closing as without supersampling. Host-only. */
++static float c648_ss_factor(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C648_SS"); on = (e && e[0] == '1'); }
++    return (on && s_c648_ratio > 1.0f) ? s_c648_ratio : 1.0f;
++}
+ static float c547_native(void) {
+     if (s_c547_px < 0.0f) {
+         const char *e = getenv("PSX_C547_SEAM");
+         float v = (e && *e) ? (float)atof(e) : 0.0f;
+         s_c547_px = (v > 0.0f && v <= 4.0f) ? v : 0.0f;
+     }
+-    return (s_c547_px > 0.0f && s_scale > 1) ? s_c547_px / (float)s_scale : 0.0f;
++    if (!(s_c547_px > 0.0f && s_scale > 1)) return 0.0f;
++    return s_c547_px * c648_ss_factor() / (float)s_scale;
+ }
+ /* corner offsets (native px) moving every edge of triangle (x, y) outward by about e; 0 = degenerate (unchanged) */
+ /* driver_personal C597 (Infrastructure #200 r2, user probe 56 F6: 'the map screen on a Driver 1 map shows lines'): Driver 1's
+@@ -3709,17 +3773,86 @@
+     }
+     return hz && vt;
+ }
++/* driver_personal C648 (Infrastructure #211, user probe 58: 'lines between joined polygons, e.g. the Miami car's hood /
++ * roof / back'): C547's grown band extrapolated the affine UVs to the moved corners. Where the neighbour is already
++ * closed (PGXP-precise shared edges, e.g. the car body's two mirrored halves) the band of the LATER triangle paints over
++ * its neighbour's edge pixels, and its extrapolated UVs reach the texel row / column just outside the face (the
++ * inclusive limit of a 3D mapping; with perspective texturing the affine extrapolation also overshoots under the
++ * hyperbolic interpolation) = a dark 1-2 px line along the joint (Miami car trunk / back panel centre, #211 sheet).
++ * PSX_C648_UV=1 (default OFF): grown corners keep their own UVs, so the band repeats the face's own edge texels (the
++ * interior mapping shifts by at most the grow margin, < 1 internal px). Host-only. */
++static int c648_uv_on(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C648_UV"); on = (e && e[0] == '1'); }
++    return on;
++}
++/* driver_personal C648 (Infrastructure #211, user probe 58: 'lines on the Miami car's hood / roof / back'): the real cause of
++ * the car lines. Driver 1 draws each car body polygon and then, at the same OT depth, its additive env-shine FT3 (C273 /
++ * C553: FUN_8003DF94), so the order is body A, shine A, body B, shine B... C547 grew EVERY edge of B, including the edge B
++ * shares exactly with A, so B's opaque band painted over A's already-shined edge pixels = an unshined (darker) line along
++ * every joint, quad diagonals included (Chicago / Miami cars 2x: gone with PSX_C547_SEAM=0, #211 sheet). An exactly shared
++ * edge needs no growth (the rasterizer is watertight there); only T-junction / mismatched edges do. PSX_C648_EDGE=1
++ * (default OFF): per guest frame (a frame-sized draw area at a new origin = the buffer flip) a table of drawn opaque-triangle edges (endpoints quantised to 1/64 px,
++ * order-free); an edge an earlier triangle of this frame already drew is not grown again. Host-only. */
++static int c648_edge_on(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("PSX_C648_EDGE"); on = (e && e[0] == '1');
++        if (on && !(s_c648_edges = (C648Edge *)calloc(C648_EDGES, sizeof(C648Edge)))) on = 0;
++    }
++    return on;
++}
++static uint64_t c648_edge_key(float xa, float ya, float xb, float yb) {
++    uint32_t a = ((uint32_t)(int32_t)lrintf(xa * 64.0f) & 0xFFFFu) | ((uint32_t)(int32_t)lrintf(ya * 64.0f) << 16);
++    uint32_t b = ((uint32_t)(int32_t)lrintf(xb * 64.0f) & 0xFFFFu) | ((uint32_t)(int32_t)lrintf(yb * 64.0f) << 16);
++    return a < b ? ((uint64_t)a << 32 | b) : ((uint64_t)b << 32 | a);
++}
++/* 1 = this edge was already drawn this frame (and it is recorded either way) */
++static int c648_edge_seen(uint64_t key) {
++    uint32_t gen = s_c648_gen;                       /* 0 = empty slot */
++    uint32_t h = (uint32_t)((key * 0x9E3779B97F4A7C15ull) >> 48);
++    for (uint32_t k = 0; k < 16u; k++) {
++        C648Edge *e = &s_c648_edges[(h + k) & (C648_EDGES - 1u)];
++        if (e->gen != gen) { e->gen = gen; e->key = key; return 0; }
++        if (e->key == key) return 1;
++    }
++    return 0;
++}
+ static int c547_offsets(const float *x, const float *y, float e, float o[3][2]) {
+     float area2 = (x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]);
+     if (fabsf(area2) < 0.01f) return 0;
+     float sgn = area2 > 0.0f ? 1.0f : -1.0f;
+     float n[3][2];                                   /* edge k = corner k -> k+1, outward unit normal */
++    const int edges = c648_edge_on();
+     for (int k = 0; k < 3; k++) {
+         int j = (k + 1) % 3;
+         float dx = x[j] - x[k], dy = y[j] - y[k], len = sqrtf(dx * dx + dy * dy);
+         if (len < 1e-4f) return 0;
+         n[k][0] = sgn * dy / len; n[k][1] = -sgn * dx / len;
+     }
++    if (edges) {                                     /* C648: exactly shared edges stay where they are */
++        float d[3], nn[3][2];
++        for (int k = 0; k < 3; k++) {
++            int j = (k + 1) % 3;
++            d[k] = c648_edge_seen(c648_edge_key(x[k], y[k], x[j], y[j])) ? 0.0f : e;
++            nn[k][0] = sgn * (y[j] - y[k]); nn[k][1] = -sgn * (x[j] - x[k]);
++            float l = sqrtf(nn[k][0] * nn[k][0] + nn[k][1] * nn[k][1]); nn[k][0] /= l; nn[k][1] /= l;
++        }
++        /* each corner moves to the intersection of its two (offset or kept) edge lines: a corner on a kept edge slides
++         * along it, so the kept edge does not move (a plain normal sum would tilt it = slivers at the vertices) */
++        for (int k = 0; k < 3; k++) {
++            int q = (k + 2) % 3;                     /* corner k touches edges k and q */
++            float a = nn[k][0], b = nn[k][1], c = nn[q][0], dd = nn[q][1];
++            float det = a * dd - b * c;
++            float vx, vy;
++            if (fabsf(det) < 0.05f) { vx = (d[k] * a + d[q] * c) * 0.5f; vy = (d[k] * b + d[q] * dd) * 0.5f; }
++            else { vx = (d[k] * dd - d[q] * b) / det; vy = (a * d[q] - c * d[k]) / det; }
++            float len = sqrtf(vx * vx + vy * vy);
++            if (len > 3.0f * e && len > 0.0f) { vx *= 3.0f * e / len; vy *= 3.0f * e / len; }   /* sharp corner: cap the miter */
++            o[k][0] = vx; o[k][1] = vy;
++        }
++        return 1;
++    }
+     for (int k = 0; k < 3; k++) {                    /* corner k touches edges k and k-1 */
+         int p = (k + 2) % 3;
+         o[k][0] = e * (n[k][0] + n[p][0]); o[k][1] = e * (n[k][1] + n[p][1]);
+@@ -4102,10 +4235,11 @@
+          s_texfilter != s_tb_filter ||
+          twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
+         flush_tex_batch();
+-    if (s_tbase + s_tcount + 3 > c205_limit(&s_ring_t)) {        /* C205 item 3: see ensure_room */
++    const uint32_t tneed = c648_cover_on() ? 6u : 3u;                 /* C648 cover: + the grown copy */
++    if (s_tbase + s_tcount + tneed > c205_limit(&s_ring_t)) {        /* C205 item 3: see ensure_room */
+         flush_tex_batch();
+-        if (s_tbase + 3 > c205_limit(&s_ring_t)) {
+-            if (c205_ring_room(&s_ring_t, 3)) s_tbase = 0;
++        if (s_tbase + tneed > c205_limit(&s_ring_t)) {
++            if (c205_ring_room(&s_ring_t, tneed)) s_tbase = 0;
+             else gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
+         }
+     }
+@@ -4134,6 +4268,12 @@
+     int grown = 0;
+     if (e547 > 0.0f) {
+         float *v0 = s_tmap[s_tbase + s_tcount].v, *v1 = s_tmap[s_tbase + s_tcount + 1].v, *v2 = s_tmap[s_tbase + s_tcount + 2].v;
++        if (c648_cover_on()) {                       /* C648: the original stays; the grown copy follows as a band */
++            memcpy(s_tmap[s_tbase + s_tcount + 3].v, v0, sizeof s_tmap[0].v);
++            memcpy(s_tmap[s_tbase + s_tcount + 4].v, v1, sizeof s_tmap[0].v);
++            memcpy(s_tmap[s_tbase + s_tcount + 5].v, v2, sizeof s_tmap[0].v);
++            v0 = s_tmap[s_tbase + s_tcount + 3].v; v1 = s_tmap[s_tbase + s_tcount + 4].v; v2 = s_tmap[s_tbase + s_tcount + 5].v;
++        }
+         float x[3] = { v0[0], v1[0], v2[0] }, y[3] = { v0[1], v1[1], v2[1] }, o[3][2];
+         if (!c597_rect_half(x, y) && c547_offsets(x, y, e547, o)) {
+             float dx1 = x[1] - x[0], dy1 = y[1] - y[0], dx2 = x[2] - x[0], dy2 = y[2] - y[0];
+@@ -4142,12 +4282,18 @@
+             float udx = (du1 * dy2 - du2 * dy1) / det, udy = (du2 * dx1 - du1 * dx2) / det;
+             float vdx = (dv1 * dy2 - dv2 * dy1) / det, vdy = (dv2 * dx1 - dv1 * dx2) / det;
+             float *vv[3] = { v0, v1, v2 };
++            const int keep_uv = c648_uv_on();
+             for (int i = 0; i < 3; i++) {
+                 vv[i][0] += o[i][0]; vv[i][1] += o[i][1];
++                if (keep_uv) continue;                   /* C648: the band shows the face's own edge texels */
+                 vv[i][2] += udx * o[i][0] + udy * o[i][1];
+                 vv[i][3] += vdx * o[i][0] + vdy * o[i][1];
+             }
+             grown = 1;
++            if (c648_cover_on()) {                   /* band flag = a_q sign bit (geo_tex.vert: depth 0.5) */
++                for (int i = 0; i < 3; i++) vv[i][18] = copysignf(fabsf(vv[i][18]), -1.0f);
++                s_tcount += 3;
++            }
+         }
+     }
+     s_tcount += 3;
+--- a/psxrecomp/runtime/src/debug_server.c	2026-11-23 21:28:20.285967200 +0100
++++ b/psxrecomp/runtime/src/debug_server.c	2026-11-23 23:56:55.992186900 +0100
+@@ -5427,7 +5427,11 @@
+     extern void gpu_c416_stats(uint64_t *aperture, uint64_t *aperture_armed);   /* driver_personal C416 (#141) */
+     uint64_t c416_ap = 0, c416_ap_arm = 0;
+     gpu_c416_stats(&c416_ap, &c416_ap_arm);
++    extern void gpu_c648_stats(uint64_t *hits, uint64_t *moved);   /* driver_personal C648 (#211) */
++    uint64_t c648_hits = 0, c648_moved = 0;
++    gpu_c648_stats(&c648_hits, &c648_moved);
+     send_fmt("{\"id\":%d,\"ok\":true,"
++             "\"c648\":{\"hits\":%llu,\"moved\":%llu},"
+              "\"c416\":{\"aperture\":%llu,\"aperture_armed\":%llu},"
+              "\"geometry_correction\":%d,"
+              "\"geometry_vertex_hits\":%u,"
+@@ -5441,6 +5445,7 @@
+              "\"tolerance_reject\":%llu,\"w_valid\":%llu,"
+              "\"produced\":%llu,\"swc2_stores\":%llu}}",
+              id,
++             (unsigned long long)c648_hits, (unsigned long long)c648_moved,
+              (unsigned long long)c416_ap, (unsigned long long)c416_ap_arm,
+              gte_geometry_correction_enabled(),
+              (unsigned)hits,
+@@ -8808,6 +8813,7 @@
+  * rect of a pending entry, and delivery of finished readbacks into their entries. */
+ static uint16_t s_ring_dx[DISP_RING_CAP], s_ring_dy[DISP_RING_CAP];
+ static uint64_t s_ring_async_n, s_ring_async_late;
++static int c647_ring_on(void);
+ static void disp_ring_async_drain(int wait)
+ {
+     extern int vk_renderer_async_vram_poll(int wait, uint32_t *tag, uint16_t *out);
+@@ -8815,6 +8821,7 @@
+     if (!s_disp_ring_px) return;
+     if (!tmp && !(tmp = (uint16_t *)malloc((size_t)1024 * 512 * sizeof(uint16_t)))) return;
+     uint32_t tag;
++    if (wait && c647_ring_on()) { extern void gr_fence_slow(int); gr_fence_slow(-1); }   /* C647: worker copies done */
+     while (vk_renderer_async_vram_poll(wait, &tag, tmp)) {
+         DispRingEntry *e = &s_disp_ring[tag % DISP_RING_CAP];
+         if (e->frame != tag || e->valid) { s_ring_async_late++; continue; }   /* entry reused meanwhile */
+@@ -8832,6 +8839,36 @@
+     }
+ }
+ 
++/* driver_personal C647 (Infrastructure #211, user probe 58 'stutters a lot'): with developer tools on, the ring capture
++ * below read the CPU VRAM on the emulation thread every vblank: gpu_vram_peek + gpu_get_vram = a full fence on the C205
++ * GPU worker (#211 desktop: 1 waiting fence per vblank behind ~1000 queued records, wait_by vram_ptr) + a 1 MB copy, so
++ * the emulation thread waited for the worker's whole frame each vblank and lost the C205 parallelism. PSX_C647_RING=1
++ * (default OFF): with the worker on (and the C225 shadow = the VRAM array is the authority), the copy is queued on the
++ * worker in stream order (same data as after the fence); readers fence first (disp_ring_async_drain(1)). Host-only. */
++static int c647_ring_on(void)
++{
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("PSX_C647_RING"); on = (e && e[0] == '1'); }
++    return on;
++}
++static void c647_ring_fill(const int32_t *a)
++{
++    extern const uint16_t *gpu_vram_raw_nosync(void);
++    DispRingEntry *e = &s_disp_ring[(uint32_t)a[0] % DISP_RING_CAP];
++    const uint16_t *v = gpu_vram_raw_nosync();
++    if (!v || (uint32_t)e->frame != (uint32_t)a[3]) return;
++    uint32_t w = e->w, h = e->h, dx = (uint32_t)a[1], dy = (uint32_t)a[2];
++    for (uint32_t y = 0; y < h; y++) {
++        uint16_t *row = e->px + (size_t)y * w;
++        uint32_t sy = dy + y, sx = dx;
++        uint32_t n = (sy < 512u && sx < 1024u) ? (sx + w <= 1024u ? w : 1024u - sx) : 0u;
++        if (n) memcpy(row, v + (size_t)sy * 1024u + sx, n * sizeof(uint16_t));
++        if (n < w) memset(row + n, 0, (w - n) * sizeof(uint16_t));
++    }
++    memcpy(e->vram, v, (size_t)1024 * 512 * sizeof(uint16_t));
++    e->valid = 1;
++}
++
+ static void disp_ring_capture(void)
+ {
+     /* Full-VRAM GL readback is intentionally expensive and can perturb the
+@@ -8879,6 +8916,14 @@
+             if (vk_renderer_async_vram_kick(e->frame)) return;
+         }
+     }
++    if (c647_ring_on() && !di.depth24) {                     /* C647: the copy runs on the GPU worker in stream order */
++        extern int gr_call_args(void (*fn)(const int32_t *a), const int32_t *a, int n);
++        extern int vk_renderer_c647_shadow_auth(void);
++        if (vk_renderer_c647_shadow_auth()) {
++            int32_t a[4] = { (int32_t)(e - s_disp_ring), (int32_t)di.display_x, (int32_t)di.display_y, (int32_t)e->frame };
++            if (gr_call_args(c647_ring_fill, a, 4)) return;
++        }
++    }
+     /* GPU-side truth when the GL raster pipeline is live (scissored pack of
+      * just the display rect + one small readback); CPU VRAM otherwise (the
+      * software backend's authoritative surface). Runs on the present thread,
+--- a/psxrecomp/runtime/shaders/geo_tex.vert	2026-11-23 23:56:56.044202700 +0100
++++ b/psxrecomp/runtime/shaders/geo_tex.vert	2026-11-23 23:56:56.009200700 +0100
+@@ -40,7 +40,11 @@
+ 
+ void main() {
+     v_uv = a_uv; v_uv_p = a_uv; v_col = a_col;
+-    v_persp = (a_q > 0.0) ? 1 : 0;
++    /* driver_personal C648 (#211): a_q's sign bit marks a seam-fill band copy (PSX_C648_COVER): drawn at depth 0.5, it
++     * only fills pixels nothing covered this frame (depth test LESS_OR_EQUAL; every normal draw writes depth 0). */
++    float aq = abs(a_q);
++    bool band = (floatBitsToUint(a_q) & 0x80000000u) != 0u;
++    v_persp = (aq > 0.0) ? 1 : 0;
+     v_tpage = ivec2(a_tpage + 0.5);
+     v_clut  = ivec2(a_clut + 0.5);
+     v_depth = int(a_depth + 0.5);
+@@ -49,8 +53,8 @@
+     /* Perspective-correct UV rides the standard w divide: emit clip coords
+      * pre-multiplied by w = 1/q so post-divide NDC is unchanged while the
+      * rasterizer interpolates v_uv_p hyperbolically. a_q == 0 => w == 1.0. */
+-    float w = (a_q > 0.0) ? (1.0 / a_q) : 1.0;
++    float w = (aq > 0.0) ? (1.0 / aq) : 1.0;
+     vec2 ndc = vec2((a_pos.x + pc.u_shift + pc.u_xoff) / pc.u_xhalf - 1.0,
+                     (a_pos.y + pc.u_shift) / 256.0 - 1.0);
+-    gl_Position = vec4(ndc * w, 0.0, w);
++    gl_Position = vec4(ndc * w, band ? 0.5 * w : 0.0, w);
+ }

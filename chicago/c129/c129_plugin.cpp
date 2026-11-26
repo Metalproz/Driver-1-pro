@@ -244,6 +244,12 @@ extern "C" void c129_rules(int ns, int we) {
 // [C621 #197 ADDITIVE, CHI_C621_CIV] the C309 attract demo car runs at the top of D2's speedLimits table (56 / 97 / 138): -1 = none
 static int c129_demo_fast = -1;
 extern "C" void c129_set_demo_fast(int slot) { c129_demo_fast = slot; }
+// [C649 #212 ADDITIVE, CHI_C649_DRIVE] the attract demo car is Driver 2's PLAYER in the original demo (pads, no civ rules): it
+// never pulls over to park (civ_ai.c CivControl's 'try parking it' needs numParkedCars < maxParkedCars: held at the cap for this
+// car's call) and does not wait at traffic lights (junctionLightsPhase seen green for its call; the yields / obstacle checks
+// stay). 0 = off.
+static int c129_demo_nopark = 0;
+extern "C" void c129_set_demo_nopark(int on) { c129_demo_nopark = on ? 1 : 0; }
 extern "C" int c129_control(int i, int* steer, int* thrust, int* brake, int* ctrl, int* thr, int* horn, int* ind) {
     if (i < 0 || i >= MAX_CARS) return 0;
     CAR_DATA* cp = &car_data[i];
@@ -268,7 +274,11 @@ extern "C" int c129_control(int i, int* steer, int* thrust, int* brake, int* ctr
     int b_pt = cp->ai.c.ctrlNode && IS_NODE_VALID(cp, cp->ai.c.ctrlNode) ? cp->ai.c.ctrlNode->pathType : -1, b_ctrl = cp->ai.c.ctrlState;
     int b_cur = cp->ai.c.pnode ? GET_NODE_ID(cp, cp->ai.c.pnode) : -99;
     if (i == c129_demo_fast) cp->ai.c.maxSpeed = speedLimits[2];   // [C621 #197] the attract demo car: D2's top speed class (inert: -1)
+    int np_keep = numParkedCars;                                    // [C649 #212] no parking for the demo car (inert: nopark 0)
+    int lp_keep[2] = { junctionLightsPhase[0], junctionLightsPhase[1] };
+    if (i == c129_demo_fast && c129_demo_nopark) { numParkedCars = maxParkedCars; junctionLightsPhase[0] = junctionLightsPhase[1] = 3; }
     CivControl(cp);
+    if (i == c129_demo_fast && c129_demo_nopark) { numParkedCars = np_keep; junctionLightsPhase[0] = lp_keep[0]; junctionLightsPhase[1] = lp_keep[1]; }
     if (i == c129_demo_fast) cp->ai.c.maxSpeed = speedLimits[2];   // (a road change inside CivControl resets it)
     if (!was7 && cp->ai.c.ctrlState == CIV_AI_CTRL_EMPTY && c129_conf_dbg) {      // test aid: why a car got confused
         static int n;

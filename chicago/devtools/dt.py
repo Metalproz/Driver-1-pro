@@ -13,7 +13,7 @@ memory cards and debug port. Results: devtest/_out/<run>/ (summary.txt, sheet.pn
 """
 from __future__ import annotations
 
-import glob, json, math, os, random, shutil, socket, struct, subprocess, sys, time
+import glob, json, math, os, random, re, shutil, socket, struct, subprocess, sys, time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -327,11 +327,52 @@ def park_window(p):
         time.sleep(0.02 if time.time() - t0 < 60 else 0.5)
 
 
+QUEUE_FILE = TEST / "_strategy" / "window_queue.md"
+
+
+def quiet_owner():
+    """#211 (Strategy 23.11.): the agent number of an open 'QUIET ... | #NNN | ...' line under '## Now' in
+    devtest/_strategy/window_queue.md, else None (no file / no line)."""
+    try:
+        txt = QUEUE_FILE.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    now = False
+    for ln in txt.splitlines():
+        if ln.startswith("## "):
+            now = ln.strip().lower() == "## now"
+            continue
+        if now and ln.strip().upper().startswith("QUIET"):
+            m = re.search(r"\|\s*#(\d+)\s*\|", ln)
+            return m.group(1) if m else "?"
+    return None
+
+
+def quiet_gate():
+    """#211 SHARED TOOL EDIT (Strategy 23.11., after a QUIET window was run over): while a QUIET line is open, no game
+    instance starts unless DT_QUIET_OWNER = that line's agent number. Others WAIT here (poll 20 s, message once) until the
+    line is gone, at most DT_QUIET_WAIT s (default 3600), then refuse. DT_QUIET_OWNER=any = bypass (Strategy only)."""
+    own = os.environ.get("DT_QUIET_OWNER", "").lstrip("#")
+    t0, said = time.time(), False
+    while True:
+        q = quiet_owner()
+        if q is None or own == "any" or (own and own == q):
+            return
+        if time.time() - t0 > float(os.environ.get("DT_QUIET_WAIT", "3600")):
+            raise RuntimeError("QUIET window of #%s still open in %s; not launching (set DT_QUIET_OWNER only if it is yours)"
+                               % (q, QUEUE_FILE))
+        if not said:
+            print("dt.launch: QUIET window of #%s open (%s) - waiting until it is released" % (q, QUEUE_FILE), flush=True)
+            said = True
+        time.sleep(20)
+
+
 def launch(name, port, timeout=None):
     """Start the copy's game and wait until ITS debug server answers. Never leaves an orphan:
     on any failure (port already taken, no answer, game exited) the child is killed before
     raising (13.10.: a lost Popen handle kept a game on the port for every later run)."""
     timeout = timeout or float(os.environ.get("DT_LAUNCH_TIMEOUT", "90"))   # U2-D: a loaded machine starves BELOW_NORMAL copies
+    quiet_gate()
     if port_busy(port):
         raise RuntimeError("debug port %d is already in use (another game?); not launching" % port)
     d = TEST / name

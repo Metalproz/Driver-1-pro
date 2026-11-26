@@ -325,6 +325,9 @@ def cheat(s):
     s.press("cross", gap=1.0); s.press("left", gap=0.4); s.press("cross", gap=1.0)
     time.sleep(6)
     C.enter(s, first=True)
+    if C.labels(s) == {0: "CREDITS"}:      # #214 SHARED GATE TEST EDIT (additive): C641 layout, page 1 = CREDITS only -> page 2, row by label
+        s.fe_press("right", gap=0.35); C.settle(s, 8)
+        row = {v: k for k, v in C.labels(s).items()}.get(name, row)
     shown = C.on_off(s, row)
     s.screenshot("cheats_screen")
     s.check("Cheats screen: %s shown On (row %d)" % (name, row), shown == 1 and C.labels(s).get(row) == name,

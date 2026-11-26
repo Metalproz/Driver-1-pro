@@ -76,6 +76,9 @@ static uint32_t s_xd_late, s_xd_frames, s_xd_slack_run;
  * Test aid CHI_UNCAP_FIXED=N: a fixed N % (the old option). */
 static int s_uncap_on, s_ua_pct = 100, s_uncap_fixed;
 static uint32_t s_ua_late, s_ua_frames, s_ua_slack;
+static int s_c647_floor;                 /* C647 (#211): learned speed floor (uncap_adapt), 0 = none */
+static int s_c647_on = -1, s_c647_pre;   /* C647: the effective speed before its last decrease ... */
+static uint32_t s_c647_since = 0xFFFFFFFFu;   /* ... and game frames since that decrease */
 static int c202_on(void);
 static void uncap_adapt(int late, uint32_t nvb) {
     if (!s_uncap_on || s_uncap_fixed) return;
@@ -97,13 +100,37 @@ static void uncap_adapt(int late, uint32_t nvb) {
         if (s_ua_late && s_ua_pct < s_oc_cap) s_ua_pct = s_ua_pct + 50 > OC_MAX ? OC_MAX : s_ua_pct + 50;
         s_ua_frames = s_ua_late = 0;
     }
+    if (s_c647_on < 0) { const char* e = getenv("CHI_C647_UA"); s_c647_on = e && *e == '1'; }
     if (s_ua_slack >= 120u && s_ua_pct > 100) {
         int st = s_ua_pct / 8 / 25 * 25; if (st < 25) st = 25;
         s_ua_pct = s_ua_pct - st < 100 ? 100 : s_ua_pct - st; s_ua_slack = 0;
+        if (s_c647_on > 0 && s_c647_floor && s_ua_pct < s_c647_floor) s_ua_pct = s_c647_floor;   /* C647 (see c647_learn) */
     }
     static int log = -1, last;                            /* test aid CHI_UA_LOG=1: one line per change (C195 runner) */
     if (log < 0) log = getenv("CHI_UA_LOG") != NULL;
     if (log && s_ua_pct != last) { last = s_ua_pct; fprintf(stdout, "driver.personal: C195 Uncap CPU %d %%\n", s_ua_pct); fflush(stdout); }
+}
+/* C647 (Infrastructure #211, user probe 58: 'the game stutters a lot again'): Uncap (uncap_adapt) and Extra draw (xd_adapt)
+ * lower the speed after 120 frames of slack (every ~4 s); where a scene needs more than the lowered speed each step costs
+ * a burst of 3-vblank frames (20 FPS hitches) before the late-frame rules climb again = a saw-tooth of hitches.
+ * CHI_C647_UA=1 (default OFF): a late frame within 300 game frames after the effective speed went down makes the speed
+ * before that decrease a floor for the next 1800 game frames (60 s); both step-downs and the applied speed respect it;
+ * a new level / restart (frame counter back) clears it. Slack costs no host time (the frame-wait skip). Host-only (M8). */
+static void c647_learn(int late) {
+    static uint32_t floor_left, last_fc;
+    if (s_c647_on < 0) { const char* e = getenv("CHI_C647_UA"); s_c647_on = e && *e == '1'; }
+    if (s_c647_on <= 0) return;
+    uint32_t fc = psx_mod_read_word(0x800970D8u);
+    if (fc < last_fc) { s_c647_floor = 0; floor_left = 0; s_c647_since = 0xFFFFFFFFu; }   /* new level / restart */
+    last_fc = fc;
+    if (s_c647_since != 0xFFFFFFFFu) s_c647_since++;
+    if (late && s_c647_since <= 300u && s_c647_pre > s_c647_floor) {
+        s_c647_floor = s_c647_pre; floor_left = 1800u;
+        fprintf(stdout, "driver.personal: C647 speed floor %d %% (late frame %u frames after a decrease)\n",
+                s_c647_floor, (unsigned)s_c647_since);
+        fflush(stdout);
+    }
+    if (floor_left && !--floor_left) s_c647_floor = 0;
 }
 static void xd_adapt(int late) {
     if (!s_xd_pct) return;
@@ -113,7 +140,10 @@ static void xd_adapt(int late) {
         if (s_xd_late && s_xd_pct < s_oc_cap) s_xd_pct = s_xd_pct + 50 > 400 ? 400 : s_xd_pct + 50;
         s_xd_frames = s_xd_late = 0;
     }
-    if (s_xd_slack_run >= 120u && s_xd_pct > 200) { s_xd_pct -= 25; s_xd_slack_run = 0; }
+    if (s_xd_slack_run >= 120u && s_xd_pct > 200) {
+        s_xd_pct -= 25; s_xd_slack_run = 0;
+        if (s_c647_on > 0 && s_c647_floor && s_xd_pct < s_c647_floor) s_xd_pct = s_c647_floor > 400 ? 400 : s_c647_floor;   /* C647 */
+    }
 }
 /* C115 (cheats 9 user: Chicago music much slower after Hell -> a Driver 1 map -> exit -> Chicago): (1) the adaptive
  * Extra-draw speed carried the last level's 400 % into the next one; it starts again at 200 % when the game's frame
@@ -729,6 +759,12 @@ static void overclock_apply(void) {
     if (s_ua_pct > s_oc_cap) s_ua_pct = s_oc_cap < 100 ? 100 : s_oc_cap;   /* Q86: the guard's ceiling bounds the adaptive speed */
     int ua = !s_uncap_on ? 0 : s_uncap_fixed ? s_uncap_fixed : s_ua_pct;
     int pct = ua > s_xd_pct ? ua : s_xd_pct;
+    if (s_c647_floor > pct) pct = s_c647_floor;            /* C647: the learned floor covers Extra draw's own step-down too */
+    if (s_c647_on > 0) {                                  /* C647: remember the speed before each decrease (Uncap or Extra draw) */
+        static int last_eff;
+        if (pct < last_eff) { s_c647_pre = last_eff; s_c647_since = 0; }
+        last_eff = pct;
+    }
     static uint32_t last_fc, last_move;
     uint32_t vb = ++s_oc_vb;
     if (s_c189 < 0) c189_init();
@@ -799,6 +835,7 @@ static void uncap_wait_entry(struct CPUState* cpu, uint32_t address) {
     int late = psx_mod_read_word(0x80095250u) - start >= 2u;
     if (start != last_frame_vb) {
         last_frame_vb = start; xd_adapt(late); uncap_adapt(late, psx_mod_read_word(0x80095250u) - start);
+        c647_learn(late);                                /* C647 (#211): speed floor after a decrease that went late */
         static int c211 = -1;                            /* C211 test aid: the BIOS rand() seed (RAM 0x9010) at each frame end */
         if (c211 < 0) { const char* e = getenv("CHI_C211_LOG"); c211 = e && *e == '1'; }
         if (c211) fprintf(stdout, "driver.personal: C211 f%u seed %08x vb %u\n", (unsigned)psx_mod_read_word(0x800970D8u),
@@ -899,6 +936,7 @@ static void c212_vblank(void) {
  * 0x8009788C; Driver 1's cities keep their original rand stream). Default ON since Infrastructure #40 (07.11., c190 exact),
  * CHI_C211=0 = off. */
 static uint32_t s_c211_mem;
+uint32_t chi_c211_mem(void) { return s_c211_mem; }       /* C649 (#212, additive): C211's guest block (base, mark, magic) for C309's demo seed */
 static int c211_on(void) {
     static int on = -1;
     if (on < 0) { const char* e = getenv("CHI_C211"); on = !(e && *e == '0'); }   /* default ON since #40 (c190 exact; =0 off) */
@@ -1607,6 +1645,11 @@ static void extra_draw_vblank(void) {
     static int c342 = -1;
     if (c342 < 0) { const char* e = getenv("CHI_C342"); c342 = !(e && *e == '0'); }   /* default ON since #110's window 11.11. */
     if (c342 && (parts & 4) && (parts & 1) && psx_mod_read_word(0x8009788Cu) != 1u && val[5] * 3000u > val[9]) val[9] = val[5] * 3000u;
+    /* C657 LOD (Infrastructure #221 r3, 26.11.): Driver 2's tile LOD distances in a Driver 2 city (see driver_chicago.c c94_defaults_vblank,
+     * CHI_C657_LOD=1, default OFF): XTB1 = 4000 x 1.32 (high-detail swap + 2 x 2 split), XTB2 = 7000 x 1.32 (Low2Lower LOD beyond). */
+    {   static int lod = -1;
+        if (lod < 0) { const char* e = getenv("CHI_C657_LOD"); lod = e && *e == '1'; }
+        if (lod && (parts & 4) && psx_mod_read_word(0x8009788Cu) == 1u) { val[8] = 5280u; val[9] = 9240u; } }
     for (int i = 0; i < 15; i++)
         if (psx_mod_read_word(XW_ADDR(off[i])) != val[i]) psx_mod_write_word(XW_ADDR(off[i]), val[i]);
     c217_vblank((parts & 1) != 0);                       /* C217: the 16-bit range test while the 27 x 27 window is on */

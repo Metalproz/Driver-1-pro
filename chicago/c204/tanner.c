@@ -314,8 +314,12 @@ static int door_hit(const C204Tanner* t, const C204Env* e, const C204Car* c)
         f = c->half_l - (c->mini ? sc(e, 200) / 4 : sc(e, 200));   /* C272 MINIS: the 1/4 car's door */
         b = c->half_l - (c->mini ? sc(e, 480) / 4 : sc(e, 480));
     }
-    if (iabs(dx) > c->half_w + sc(e, 120) || iabs(dx) < c->half_w - sc(e, 96))
-        return 0;
+    {   /* C640 (#207): the GIANT car (big): Tanner's door reach / inner band x 1.5 with the car (0 = as before) */
+        c204_s32 ro = c->big ? sc(e, 120) * 3 / 2 : sc(e, 120), ri = c->big ? sc(e, 96) * 3 / 2 : sc(e, 96);
+        if (c->big) w = w * 3 / 2;
+        if (iabs(dx) > c->half_w + ro || iabs(dx) < c->half_w - ri)
+            return 0;
+    }
     return dz > b - w && dz < f + w;
 }
 

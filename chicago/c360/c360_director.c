@@ -70,8 +70,16 @@ static int c360_director_replay(void) {
     return psx_mod_read_byte(C360_REPLAY) == 1u && psx_mod_read_word(C360_QUICK) == 0u && psx_mod_read_word(C360_DEMO) == 0u
         && chicago_active() && s_slot_enabled && !s_classic;
 }
+/* C646 (Infrastructure #210, 23.11., user probe 58 snap 193525: Driver 1's director icons EDIT / ZOOM / OK / arrows over the
+ * title screen): after a Driver 2 attract demo returns to the main menu the replay flag 0x80096899 stays 1 and the demo word
+ * 0x80096844 is 0 again, so c360_director_replay() held in the FRONTEND and the 'keep the icons there' check re-uploaded the
+ * 32 x 128 icon rectangle into the last level's pair page every time the menu loaded its own picture there (user log:
+ * 'C360 icons uploaded to page 14 (VRAM 800, 0)' after demo 401 = the menu picture's tpage 0x0C layer). CHI_C646=1 (runtime,
+ * default OFF): the icons only while a level runs (FRONTEND not resident, the game started). Host-only like C360 (1). */
+static int c646_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C646"); v = e && *e == '1'; } return v; }
 static void c360_icons_vblank(void) {
     if (!c360_icons_on() || !c360_director_replay()) return;
+    if (c646_on() && (psx_mod_read_word(IN_FRONTEND) != 0u || !psx_mod_game_started())) return;
     c360_load();
     if (s_c360_n != 20) return;
     uint32_t page = psx_mod_read_word(C360_PAIR);

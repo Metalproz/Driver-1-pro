@@ -70,6 +70,13 @@ def _c252():
     return _C252[0]
 
 
+_EXTRA_WORDS = {"MIRROR": (0x8009D8F0, 1),
+                "GIANT": (0x800933CC, 0x40), "ALL BUSES": (0x800933CC, 0x80), "GHOST": (0x800933CC, 0x100),   # #225 (additive)
+                "HORN JUMP": (0x800933CC, 0x200), "FREEZE TIMER": (0x800933CC, 0x400), "SUPER HORN JUMP": (0x800933CC, 0x800),
+                "MEGA HORN JUMP": (0x800933CC, 0xA00), "HIGH GRAVITY": (0x800933CC, 4), "HANDLING": (0x800933CC, 8),
+                "CHAOS": (0x800933CC, 0x10)}   # #215 C642 (SHARED GATE TEST EDIT, additive): rows not in c252_cheats.WORDS
+
+
 def select_cheats(s, names):
     """title / main menu -> Cheats -> page -> row On -> leave, per cheat; then back on the main menu. Checked in RAM."""
     C = _c252()
@@ -77,8 +84,27 @@ def select_cheats(s, names):
     for name in names:
         page = 1 if name in PAGE1 else 2 if name in C.PAGE2 else 3
         C.enter(s, first=first); first = False
-        C.to_page(s, page)
-        if page == 1:
+        k = None
+        lab1 = C.labels(s)
+        c662 = lab1.get(0) == "CREDITS" and len(lab1) > 1 and not any("REAR" in v.upper() for v in lab1.values())
+        if c662:                                         # #225 C662 layout (page 1 = CREDITS + cheats; SHARED GATE TEST EDIT, additive):
+            ks = [r for r, v in lab1.items() if v == name]   # the row on page 1, else RIGHT until its page (below)
+            if ks: k = ks[0]
+        if (list(lab1.values()) == ["CREDITS"] or c662) and k is None:   # #207 C641 layout (page 1 = CREDITS only): RIGHT until the row's page
+            for _p in range(6):
+                lab0 = C.labels(s)
+                for _try in range(4):
+                    s.fe_press("right", gap=0.35); C.settle(s, 8)
+                    if C.labels(s) != lab0: break
+                ks = [r for r, v in C.labels(s).items() if v == name]
+                if ks: k = ks[0]; break
+            if k is None:
+                s.check("cheat row %s (C641 pages)" % name, False, str(C.labels(s))); C.leave(s); continue
+        elif k is None:                                  # #225: (was 'elif True'; k is set only by the C641 / C662 search)
+            C.to_page(s, page)
+        if k is not None:
+            pass
+        elif page == 1:
             k = PAGE1[name]
         else:
             ks = [r for r, v in C.labels(s).items() if v == name]
@@ -89,7 +115,7 @@ def select_cheats(s, names):
             C.toggle(s, k)
         shown = C.on_off(s, k)
         C.leave(s)
-        w, v = C.WORDS[name]
+        w, v = C.WORDS[name] if name in C.WORDS else _EXTRA_WORDS[name]
         ok = (s.word(w) & v) == v
         s.check("cheat %s On (Cheats screen)" % name, shown == 1 and ok, "row %d shown %d word %08x = %x" % (k, shown, w, s.word(w)))
         aid(s, name, "Cheats screen")
@@ -98,7 +124,7 @@ def select_cheats(s, names):
 def check_cheats(s, names):
     C = _c252()
     for name in names:
-        w, v = C.WORDS[name]
+        w, v = C.WORDS[name] if name in C.WORDS else _EXTRA_WORDS[name]
         s.check("cheat %s on in the mission" % name, (s.word(w) & v) == v, "word %08x = %x" % (w, s.word(w)))
 
 

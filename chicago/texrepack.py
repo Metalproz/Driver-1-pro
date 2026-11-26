@@ -61,6 +61,14 @@ ENGINE_MODEL_NAMES = "CLEANWHEEL FASTWHEEL DAMWHEEL HUBCAP1 PEDHEAD1 PEDHEAD2 PE
 # they stay resident everywhere like in Driver 2 (ELTRAIN + UNDER on D2's permanent pages 0 / 1); 70x32 + 32x64 texels.
 # An added UNDER is renamed '_NDER' so the Driver 1 car code's lookup by name keeps the car set's UNDER. Default off.
 C240_EVTEX = __import__("os").environ.get("CHI_C240_EVTEX", "0") == "1"
+# C651 (Infrastructure #217, 24.11., user: 'check all cars for their undersides ... they need decent quality'): the mixed car
+# set's halving (CHI_POLISH_CARMIX_HALF) left Driver 2's shared car UNDER at 32 x 32 (Driver 2: 32 x 64) for every traffic /
+# cop / own car of the Driver 2 cities. CHI_C651_UNDER=1: UNDER is exempt from that halving (+1024 texels = +512 B VRAM on a
+# permanent car page); C240_EVTEX's identical full copy (_NDER, Chicago day) is then dropped and the El trains' / specials'
+# UNDER polygons use the cars' one (net -512 B; the cars' copy must stay on car pages 5-6 for the civilian CLUT table).
+# polish_specials then finds UNDER resident and keeps it out of the R34 slot (C651 there). Default OFF. PS1-native (data).
+C651_UNDER = __import__("os").environ.get("CHI_C651_UNDER", "0") == "1"
+C651_ALIAS = []
 EVENT_TEX_MODELS = ("ELTRAIN",)
 # C268 #89 r2 (Infrastructure #89, 10.11.): the Driver 2 mission event models the plugin draws as Driver 1 event records
 # (chicago/u2/u2_events2.c: Las Vegas TRAIN (M22), DETONATOR (M30 / M35), Rio CHOPPERCLEAN / CHOPPERDAM (M40), FOAM) are
@@ -1023,6 +1031,17 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
         print("C329 floor: today's sizes of %d textures recorded" % len(c329_floor))
     # bti / base_lev below: the level whose special (car) pages are taken (the car set's)
     groups, bti, base_lev, csp = collect(chicago, base, model_areas, model_near, cars)
+    C651_ALIAS.clear()
+    if C651_UNDER:                            # C651: C240's copy of UNDER dropped when identical to the cars' (Chicago day)
+        perm_ = groups.get("perm", [])
+        for k_ in [it for it in perm_ if it.src == "K" and it.name.endswith(b"UNDER")]:
+            c_ = next((it for it in perm_ if it.src == "C" and it.name == b"_NDER" and (it.page, it.detail) == (k_.page, k_.detail)
+                       and it.clut == k_.clut and [bytes(r) for r in it.rows] == [bytes(r) for r in k_.rows]), None)
+            if c_ is not None:                # the El trains' identical copy goes: its polygons take the cars' UNDER (car
+                perm_.remove(c_)              # pages 5-6: the civilian CLUT table needs the cars' textures there)
+                C651_ALIAS.append((("C", c_.page, c_.detail), ("K", k_.page, k_.detail)))
+        print("C651: car UNDER kept full size (exempt from the car halving)%s" % (
+            "; C240's identical copy dropped, aliased %s" % C651_ALIAS if C651_ALIAS else ""))
     c334_orig = ({id(it): (it.w, it.h, [bytes(r) for r in it.rows]) for its in groups.values() for it in its if it.src == "C"}
                  if C334_HRT and not _C329_IN_FLOOR else None)
     budget = SLOTS - CLUT_SLOT_COST - SPECIAL_LOADED + int(__import__("os").environ.get("CHI_POLISH_EXTRA_PAGES", "0"))   # estimate only
@@ -1055,6 +1074,8 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
                 csrc_, keep_ = "K", (polish_carmix.slot_pages(chicago, 0) if polish_carmix.COP_FULL else set())
             for it in groups.get("perm", []):
                 if it.src == csrc_ and it.page not in keep_:
+                    if C651_UNDER and it.name.endswith(b"UNDER") and not it.name.startswith(b"_"):   # C651 (#217): Driver 2's car underside stays 32 x 64
+                        continue
                     for _ in range(polish_carmix.HALF):
                         it.halve()
                         if getattr(it, "twin", None) is not None:
@@ -1446,6 +1467,9 @@ def repack(chicago: Lev, base: Lev, model_areas=None, model_near=None, cars: Lev
         total = nperm + len(area_pages[a])
         report.append("area %2d: %d own pages -> %d resident of %d %s" % (
             a, len(area_pages[a]), total, budget, "OK" if total <= budget else "OVER by %d" % (total - budget)))
+    for ka, ca in C651_ALIAS:                 # C651: C240's dropped UNDER copy -> the cars' full-size UNDER
+        if ca in remap:
+            remap[ka] = remap[ca]
     res = RepackResult(pages, details, flags, permanent, special, dict(area_pages), remap, report, area_page_content)
     res.hrt = _c334_entries(groups, remap, c334_orig) if c334_orig is not None else None
     res.remap_area = remap_area

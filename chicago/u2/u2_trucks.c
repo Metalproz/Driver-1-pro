@@ -93,11 +93,60 @@ static void u2_trucks_frame(void) {
  * Runs in Chicago with or without a mission (c129_timestep_entry). CHI_C316_DUMMY=0 = off. PS1-native (one guest word). */
 static uint32_t u2e2_find_obj(uint32_t id, int32_t x, int32_t z);   /* u2_events2.c */
 static int32_t u2e2_rd(uint32_t a);
+static int c658_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C658"); v = e && *e == '1'; } return v; }
+/* C658 (#222): cull_objects 0x8002C5F0 entry (c235_draw_entry, after C240's event records): the LORRY level-100 placement
+ * (a cell object: a0 inside the cell-object array 0x80097108, model 1196 at the yard) gets radius a1 = -2^31, so the
+ * three plane tests fail and it is culled - covers a frame where a region unpack re-listed it before the next unlink.
+ * Host-only hook (M8: a guest compare in cull_objects, or the converter listing LORRY in the area's spool model list
+ * without a placement). */
+static int c658_cull(struct CPUState* cpu) {
+    if (!c658_on() || c240_city() != 0) return 0;
+    uint32_t ob = cpu->gpr[4], objs = psx_mod_read_word(0x80097108u);
+    uint32_t d = (ob & 0x1FFFFFFFu) - (objs & 0x1FFFFFFFu);
+    if ((objs & 0x1FFFFFFFu) < 0x10000u || d >= 0x100000u || (d & 15u) || (psx_mod_read_word(ob + 12u) >> 16) != U2_LORRY) return 0;
+    int32_t x = u2_to_d1(-267466, 0), z = u2_to_d1(247134, 1);
+    if (labs(u2e2_rd(ob) - x) >= 1500 || labs(u2e2_rd(ob + 8u) - z) >= 1500) return 0;
+    cpu->gpr[5] = 0x80000000u;
+    return 1;
+}
 static void u2_lorry_dummy_frame(void) {
     static int on = -1;
     if (on < 0) { const char* e = getenv("CHI_C316_DUMMY"); on = !(e && *e == '0'); }
     if (!on || c240_city() != 0) return;
     int32_t x = u2_to_d1(-267466, 0), z = u2_to_d1(247134, 1);
+    /* C658 (Infrastructure #222 25.11., user probe 60 'models at the screen corners near Caine's compound, the bridges?'): NOT
+     * the bridges. C438's sunk placement (y 30000) is still DRAWN: Driver 1's object cull (cull_objects 0x8002C5F0) has no
+     * top / bottom plane, so world_renderer 0x800307FC draws it below the screen, and LORRY has 144 vertices: indices 132..143
+     * land past the 1 KB scratchpad point cache (C545 class 1; the recomp reads 0 there) = screen (0, 0) -> thin triangles
+     * from the off-screen truck to the TOP-LEFT CORNER (the 'beam' of snaps 193711 / 193722 / 193903, GPU frames: object-batch
+     * PolyFT3 with a (0, 0) corner, other corners at y 416..465 = the truck 30000 under the yard). Before C438 the x + 2,000,000
+     * wrap showed the same spikes from the trailer at D1 ~(-161411, 239118) (C427's 'white triangles with LORRY's UVs', C593).
+     * Driver 2 never draws or collides a level-100 object (REDRIVER2 cell.c GetFirstPackedCop: level -1 stops at the first
+     * 0x4000 header). CHI_C658=1 (runtime, default OFF): the placement's listings in the 3 x 3 cells around it are unlinked
+     * every frame (C244's way): neither the cell draw loop nor CheckScenaryCollisions sees it; the model table entry is
+     * untouched, so LORRY stays spooled for M7's trucks (event-drawn, C545E). PS1-native (guest list writes, a short walk).
+     * A region unpack (ControlMap, after GlobalTimeStep) re-lists it before the next unlink: c658_cull (below) keeps it out
+     * of that frame's draw too. */
+    if (c658_on()) {
+        uint32_t heads = psx_mod_read_word(0x800970E0u), lst = psx_mod_read_word(0x800970D4u), objs = psx_mod_read_word(0x80097108u);
+        if ((heads & 0x1FFFFFFFu) < 0x10000u || (lst & 0x1FFFFFFFu) < 0x10000u || (objs & 0x1FFFFFFFu) < 0x10000u) return;
+        int n = 0;
+        for (int dx = -1; dx <= 1; dx++) for (int dz = -1; dz <= 1; dz++) {
+            int q, ld; int32_t reg, c = u2e2_cell_of(x + 3000 * dx, z + 3000 * dz, &q, &reg, &ld);
+            if (c < 0 || !ld) continue;
+            uint32_t k = psx_mod_read_half(heads + 2u * (uint32_t)c);
+            for (int g = 0; k != 0xFFFFu && g < 0x400; g++) {
+                uint32_t nx = psx_mod_read_half(lst + 4u * k + 2u), o = objs + 16u * psx_mod_read_half(lst + 4u * k);
+                if ((psx_mod_read_word(o + 12u) >> 16) == U2_LORRY && labs(u2e2_rd(o) - x) < 1500 && labs(u2e2_rd(o + 8u) - z) < 1500) {
+                    u2e2_unlink(c, k); n++;
+                }
+                k = nx;
+            }
+        }
+        if (n && u2_log()) fprintf(stdout, "driver.chicago: C658 f%d LORRY level-100 placement: %d listing(s) unlinked (Driver 2 never draws it)\n",
+                                   (int)psx_mod_read_word(0x800970D8u), n);
+        return;
+    }
     uint32_t ob = u2e2_find_obj(U2_LORRY, x, z);
     if (!ob) return;
     /* C438 (Infrastructure #143 14.11., user probe 52 snap 214214: 'this truck renders here although it isn't supposed to

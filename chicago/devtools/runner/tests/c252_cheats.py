@@ -134,7 +134,8 @@ def words(s):
 
 
 LOGW = [0x8009681C, 0x80096820, 0x8009D8DC, 0x8009D8E0, 0x8009D8E4, 0x8009D8E8, 0x8009D8EC, 0x800933C4, 0x800933C8, 0x800933CC,
-        0x8009342C, 0x800937D4, 0x800937D8, 0x800937F8, 0x80093990]   # + C286 DMGX (the plugin's 15th word)
+        0x8009342C, 0x800937D4, 0x800937D8, 0x800937F8, 0x80093990,   # + C286 DMGX (the plugin's 15th word)
+        0x8009D8F0]                                                   # #215 C642 MIRROR (16th, only with CHI_C642)
 
 
 def left_lines(s):

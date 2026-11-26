@@ -226,6 +226,7 @@ typedef struct U2Player {
     int32_t d2wreck;          /* C613D2 (#198): 1 = Driver 2's wreck rule (mission.c HandleGameOver: car damage / upside down kill only
                                * with a bomb countdown or TannerStuckInCar(0)); 0 = the old rule (always) */
     int32_t stuck;            /* C613D2: ai.c TannerStuckInCar(0, player) of the player's car this frame */
+    int32_t freeze_timer;     /* C631 (#204): 1 = the FREEZE TIMER cheat is on: a countdown that fails on running out stops (beyond D2) */
 } U2Player;
 
 typedef struct U2Env {

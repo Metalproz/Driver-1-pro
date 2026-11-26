@@ -1445,7 +1445,7 @@ def _c67_code():
 # test (0x80030CC0..D0: avg sz / 2 < 0x20 -> skip) now calls PCAVE (after LQ in the same cave): the same test, and in
 # a Driver 2 city also "any of the piece's 4 grid corners has SZ < C70_NEAR" -> skip. ra is kept in s4 around the call
 # (s4 is written before its next read in the routine). CHI_C70=0 = off.
-C70_NEAR = int(os.environ.get("CHI_C70_NEAR", "32"))
+C70_NEAR = int(os.environ.get("CHI_C70_NEAR", "0"))     # #214 window 24.11.: default 0 (probe 54-58 exe; was 32)
 C70_CULL = int(os.environ.get("CHI_C70_CULL", "0"))      # TEST ONLY (16.10.: culled railings): 1 = draw only NCLIP > 0 (Driver 2), -1 = only < 0, 0 = off
 
 
@@ -2103,6 +2103,21 @@ S1_CAVE_END = 0x80010898      # + 'Error: Can't allocate reverb', 'Channel statu
 
 
 C82_SPTW_GP = -0x33B4                     # 0x800933BC (zero block): the special's yaw-kick factor (plugin; 0 = Driver 1's 0x37)
+# C666 r2 (Infrastructure #224 25.11., Strategy go): Driver 2's bus inertia in the car-car response for EVERY model. CHI_C666_TW_EXE=1
+# (default OFF = the C82 TW words above, byte for byte): TW's same 12 words read C165's per-model table TWST (0x800937B0, int16
+# twistY - 110 per model byte, plugin-written: the player's pack / the special / with CHI_C666_TW the ALL BUSES bus for models
+# 1..4; zero = Driver 1): t1 = 0x37 + TWST[m].dy / 2 = 0x37 x Driver 2 twistRateY / 224 (C165: y = 110 x tY / 224, so 55 + (y - 110)
+# / 2 = y / 2) = C82's SPTW rule for the special, now also for models 1..4; the player (model 0) keeps 0x37 (branch to TWX, whose
+# delay slot adds t0 = 0). All TWST zero (Driver 1 maps / cheats off) -> 0x37 for every car = Driver 1 exactly. No new cave (the
+# TW words in the S1 cave, refscan-proven by C82). PS1-native.
+C666_TW_EXE = os.environ.get("CHI_C666_TW_EXE", "1") == "1"   # #228 window 26.11.: default ON (=0 off)
+C165_TWST_GP_ = 0x800937B0 - 0x80096770
+
+
+def _c666_tw():
+    return ["lbu t0, 2(t0)", "lw v1, 0x98(sp)", "andi t0, t0, 7", "beq t0, zero, TWX", "addiu t1, zero, 0x37",
+            "sll t0, t0, 2", "addu t0, t0, gp", "lh t0, %d(t0)" % C165_TWST_GP_, "nop", "sra t0, t0, 1",
+            "TWX:", "jr ra", "addu t1, t1, t0"]
 
 
 def _s1_cave_code():
@@ -2158,10 +2173,10 @@ def _s1_cave_code():
             # TW (C82, car-car response in GlobalTimeStep 0x8001CC44 / 0x8001CE9C): t1 = the yaw-kick factor of the car in t0
             # (Driver 1: 0x37 for every car; Driver 2: twistRateY / 2 per model) -> SPTW (plugin) for the special (model 5),
             # else 0x37; also does the call site's "lw v1, 0x98(sp)"
-            "TW:",
+            "TW:"] + (_c666_tw() if C666_TW_EXE else [
             "lbu t0, 2(t0)", "lw v1, 0x98(sp)", "xori t0, t0, 5", "bne t0, zero, TWX", "addiu t1, zero, 0x37",
             "lw t0, %d(gp)" % C82_SPTW_GP, "nop", "beq t0, zero, TWX", "nop", "move t1, t0",
-            "TWX:", "jr ra", "nop",
+            "TWX:", "jr ra", "nop"]) + [
             # NOSES (C87, scenery hits in 0x8003FF0C: jal from 0x800407E8, its 'mflo t2' in the delay slot): the moved
             # 'sra v1, v0, 12', the car (s2) into t9, then C87's shared CORE (ready_cb cave)
             "NOSES:", "sra v1, v0, 12", "j %#x" % (C87_CAVE + 8), "move t9, s2",
@@ -2916,11 +2931,11 @@ C122_MAPW = 0x8001188C                                    # 10 words: the MDEC s
 C122_MAPK, C122_MAPK_END = 0x8008A440, 0x8008A464         # 9 words: zero padding after the C113 cave
 C122_K = int(os.environ.get("CHI_C122_K", "49"))     # D1 0x80058278 (CITY 0/5) and D2 WorldToFullscreenMap: + 49
 # #172 (18.11.) map screen / minimap rows, all default OFF (exe build switches; the plugin's runtime CHI_C483 / C511 / C494):
-C483_EXE = os.environ.get("CHI_C483_EXE") == "1"     # C483: Driver 2 map screen layout words from the plugin (MAPC D2 branch)
-C511_EXE = os.environ.get("CHI_C511_EXE") == "1"     # C511: static map frames draw no tiles + off-screen tiles not decoded
-C494_EXE = os.environ.get("CHI_C494_EXE") == "1"     # C494: minimap zoom word MZ (Q8, 0 = Driver 1) in both minimap matrices
+C483_EXE = os.environ.get("CHI_C483_EXE", "1") == "1"  # #214: default ON (=0 off)     # C483: Driver 2 map screen layout words from the plugin (MAPC D2 branch)
+C511_EXE = os.environ.get("CHI_C511_EXE", "1") == "1"  # #214: default ON (=0 off)     # C511: static map frames draw no tiles + off-screen tiles not decoded
+C494_EXE = os.environ.get("CHI_C494_EXE", "1") == "1"  # #214: default ON (=0 off)     # C494: minimap zoom word MZ (Q8, 0 = Driver 1) in both minimap matrices
 # #177 (18.11.) C484: sprite (tree) shadows' OT bias from a plugin word (0 = Driver 1 +0x100 slots; D2 cities: Driver 2's +28 x 1.32)
-C484_EXE = os.environ.get("CHI_C484_EXE") == "1"
+C484_EXE = os.environ.get("CHI_C484_EXE", "1") == "1"   # #214 window 24.11.: default ON (=0 off)
 C484_SHB = 0x800937A8        # zero-block word (plugin-written every vblank, cleared at boot = 0 = Driver 1): OT byte delta
 # zero-block words (plugin-written every vblank; 0x80093610..1C = the 4 words after C102's SHD table, 0x8009362C..34 = C122's
 # old pan words MAPSX / MAPSY / MAPVB, unused since C153's fit layout)
@@ -4244,7 +4259,7 @@ def c109_patches(exe_path):
 # current_region via gp, a signed copy of the offset in at, 'beq at, t1(-1), epilogue 0x800341F4' (ra already saved); every
 # load keeps its delay slot. Regions with data: Driver 1's exact path (record offsets < 0x8000 in every level). PS1-native.
 # CHI_C544_EXE=1 (default OFF until a regenerate window; before it the page 0x80033000 runs interpreted).
-C544_EXE = os.environ.get("CHI_C544_EXE") == "1"
+C544_EXE = os.environ.get("CHI_C544_EXE", "1") == "1"   # #214 window 24.11.: default ON (=0 off)
 C544_AT = 0x80033FA0
 C544_OLD = ["move a3, zero", "lui v0, 9", "lw v0, 0x732c(v0)", "lw v1, 0xb3c(gp)", "addiu t1, zero, -1", "sw ra, 0x10(sp)",
             "sll v0, v0, 1", "addu v0, v0, v1", "lhu v1, 0(v0)", "lw v0, 0xae4(gp)", "lui a2, 9", "lw a2, 0x7324(a2)", "nop"]
@@ -4333,7 +4348,8 @@ def _all_patches(exe_path):
             + c268x_patches(exe_path) + c263_patches(exe_path) + c239f_patches(exe_path) + c299_patches(exe_path)
             + c300_patches(exe_path) + c303_patches(exe_path) + c344_patches(exe_path) + c386_patches(exe_path)
             + c483t_patches(exe_path) + c511_patches(exe_path) + c494_patches(exe_path) + c484_patches(exe_path)
-            + c544_patches(exe_path) + c545e_patches(exe_path) + c546ot_patches(exe_path))
+            + c544_patches(exe_path) + c545e_patches(exe_path) + c546ot_patches(exe_path)
+            + c655_patches(exe_path))
 
 
 # --- C237 Driver 2's cop pathing in the Driver 2 cities (Infrastructure #60 07.11.; NOTES 'C237') ----------------------------
@@ -4615,7 +4631,7 @@ def c255n_patches(exe_path):
                            % (word(0x80027518), word(0x80027524), word(0x80027528)))
     if img[0x80012058 - base: 0x80012058 - base + 12] != b"CD_newmedia:" or img[0x80012088 - base: 0x80012088 - base + 12] != b"CD_newmedia:":
         raise RuntimeError("C255N: cave 0x80012058 is not the CD_newmedia texts")
-    words = asm(C255N_CAVE, c255n_code())
+    words = asm(C255N_CAVE, c655_cave_code() if C655_ON else c255n_code())   # C655 (#229): superset of C255N
     assert C255N_CAVE + 4 * len(words) <= C255N_END, len(words)
     out = [(C255N_CAVE + 4 * k, word(C255N_CAVE + 4 * k), w, "C255N cave %d" % k) for k, w in enumerate(words)]
     out.append((0x80027518, 0x28E207D0, asm(0x80027518, ["slti v0, a3, 0x2000"])[0], "C255N: band test admits the cave"))
@@ -4966,7 +4982,7 @@ C283_MASK = 0xE080448C                 # not a plain building: 0xC0000000 | 0x20
 # for |y|) instead of 'x or z leaves 16 bits', so every such object takes C283's FAR path (offset halved, MVMVA, TR = MAC x 2: exact to one unit; the halved
 # model-space vector for the group planes). Objects nearer than that keep Driver 1's path bit for bit; FARW = 0 (Driver 1 cities)
 # unchanged. PS1-native (guest code in the C283 cave).
-C546_ON = os.environ.get("CHI_C546_EXE", "0") == "1"
+C546_ON = os.environ.get("CHI_C546_EXE", "1") == "1"   # #214 window 24.11.: default ON (=0 off)
 C546_LIM = int(os.environ.get("CHI_C546_LIM", "28672"))  # |x| + |z| limit (0x7000: leaves 4096 for |y|; the cave has 1 word left)
 
 
@@ -5015,7 +5031,7 @@ def c283_code():
 # pointer of the same array; s5 is also what the handlers get via 0x1F80001C). Cave CAV = 10 words at 0x80093B34 (zero block
 # between C181S4's H end 0x80093B34 and C183's array 0x80093B60: refscan 0 inbound, zero in .orig and all 73 probe-55 RAM
 # dumps; the lower intr stack like R4 = needs C181S4). PS1-native (guest code).
-C545E_EXE = os.environ.get("CHI_C545E_EXE") == "1"
+C545E_EXE = os.environ.get("CHI_C545E_EXE", "1") == "1"   # #214 window 24.11.: default ON (=0 off)
 C545E_CAV, C545E_END = 0x80093B34, 0x80093B5C   # 10 words; 0x80093B5C = C546OT's OTCS word
 
 
@@ -5054,7 +5070,7 @@ def c545e_patches(exe_path):
 # (default OFF): the sorted clamp comes from OTCS 0x80093B5C (image value 0x3FFC = Driver 1 bit for bit; plugin CHI_C546=1 writes
 # 0x3FF8 in a Driver 2 city, so t9 > v0 always). Words: 0x80030964 (beqz delay nop) -> lw t7, OTCS(gp); 0x8003096C move v0, t7 ->
 # addiu v0, zero, 0x80 (t7 was 0x80 there); 0x80030970 addiu t7, 0x3ffc -> nop (the load delay). No cave. PS1-native.
-C546OT_EXE = os.environ.get("CHI_C546OT_EXE") == "1"
+C546OT_EXE = os.environ.get("CHI_C546OT_EXE", "1") == "1"   # #214 window 24.11.: default ON (=0 off)
 C546_OTCS = 0x80093B5C
 
 
@@ -5958,7 +5974,7 @@ def c386_code():
 # (#125 measured 12.11.: with the closed-loop driver the grip rule made the real chase car slower and wider - M2 lag 33 -> 46..324
 # frames, route deviation 31 -> 67..127 D1 avg - so the grip part has its own switch CHI_C386_GRIP_EXE=1, default OFF; the mass part
 # below is CHI_C386_EXE.)
-C386_GRIP_ON = os.environ.get("CHI_C386_GRIP_EXE", "0") == "1"
+C386_GRIP_ON = os.environ.get("CHI_C386_GRIP_EXE", "1") == "1"   # #214 window 24.11.: default ON (=0 off)
 
 
 def c386_patches(exe_path, force=False):
@@ -6196,6 +6212,96 @@ def c484_patches(exe_path):
 
 def c494_seeds():
     return [C494_MZF] if C494_EXE else []
+
+
+
+# --- C655 Driver 2's 2 x 2 mid-band ground pieces (Infrastructure #229 26.11.; user probe 60 snap 184747 'grounds / slabs through
+# the road'; NOTES '#229') ----------------------------------------------------------------------------------------------------
+# Driver 2 (REDRIVER2 tile.c DrawTILES): Z < 2000 TileNxN(4), Z <= 4000 TileNxN(2, 35), beyond Tile1x1; every piece / polygon at
+# its own depth (drawMesh addPrim(ot + (Z >> 1) + ofse)). Driver 1: origin depth < 2000 -> the near routine 0x800287A4 (4 x 4 +
+# clip; per piece since C344), else the hand-written mid routine 0x80027098 = ONE OT slot per tile, so a sunken slope tile
+# (Chicago 122) whose origin is nearer than the DETAIL_ROAD1 tile over it painted over the road at 2000..5300 (#221: per-polygon
+# slots cannot order them either; 2 x 2 pieces can). CHI_C655_EXE=1 (default OFF):
+#   CAVE  C255N's cave rewritten in its 21 words (0x80012058..0x800120AB, the tail = the rest of the same libcd error text):
+#         Driver 1's band + C255N's NBM rule unchanged; then, while MM (0x80093EF8) != 0 and depth < MM, the tile also takes the
+#         near routine, with CNT (0x80093EF4) = C655_TBL + 0x18 for that call (cleared after it).
+#   NEAR  the three 4 x 4 calls of FUN_80027E08 (polygon types 0 / 1) pass a2 = CNT (0 = Driver 1's 4 x 4), the strip call 0x14.
+#   E08   FUN_80027E08's prologue: count = (a2 & 0x1F) ^ 0x10 (0 -> 16, 0x14 -> 4, TBL + 0x18 -> 4), table 0x8008904C + (count &
+#         0x10) (= Driver 1's 0x8008905C / 0x8008904C) or, a2 < 0, a2 - 0x18 = C655_TBL and MK (0x800939A0) cleared (no strip
+#         bias for 2 x 2 type-1 pieces, Driver 2 _ofse[1] = ofse); `move a1, a0` dropped (a0 / a1 swap roles in its texture lookup).
+#   TBL   0x800103FC..0x8001040B = the near routine's 'error!! = %d\n' (printf'd only for a polygon type > 4; refscan: no other
+#         reference) -> the 2 x 2 piece table = corners of the 5 x 5 grid (0x80089030 layout, as 0x8008905C).
+# MM 0 (every Driver 1 city; plugin CHI_C655 off) = Driver 1 / C255N exactly. Pieces sort through C344's PP (WP): the plugin
+# writes MM only with WP set. Needs C255N (default on). PS1-native (exe + 2 RAM words; M8: the level-load code writes MM).
+C655_ON = os.environ.get("CHI_C655_EXE", "0") == "1"
+C655_CNT, C655_MM, C655_TBL = 0x80093EF4, 0x80093EF8, 0x800103FC
+
+
+def c655_cave_code():
+    g = lambda a: "%d(gp)" % (a - 0x80096770)
+    t = C655_TBL + 0x18
+    lo = t & 0xFFFF
+    return ["slti at, a3, 0x7d0", "bne at, zero, NEAR", "lw v0, " + g(C255N_NBM),   # Driver 1's band (delay: NBM)
+            "lh at, 8(a2)",                                                       # tile radius (C255N)
+            "beq v0, zero, T2", "addu v0, v0, at",
+            "slt at, a3, v0", "bne at, zero, NEAR", "nop",                        # C255N: depth < radius + NBM -> 4 x 4
+            "T2:", "lw v0, " + g(C655_MM), "lui at, 0x%x" % ((t + 0x8000) >> 16),
+            "slt v0, a3, v0", "beq v0, zero, MID", "addiu at, at, %d" % (lo - 0x10000 if lo & 0x8000 else lo),
+            "sw at, " + g(C655_CNT),                                              # C655: depth < MM -> 2 x 2
+            "NEAR:", "jal 0x800287a4", "move a1, a3",
+            "j 0x8002752c", "sw zero, " + g(C655_CNT),
+            "MID:", "j 0x80027534", "nop"]
+
+
+def c655_table():
+    rows = [[0, 1, 3, 6, 7], [2, 5, 4, 9, 8], [15, 16, 12, 10, 11], [18, 17, 13, 14, 21], [19, 20, 24, 23, 22]]  # 0x80089030
+    out = []
+    for i in (0, 2):
+        for j in (0, 2):
+            b = [rows[i][j], rows[i][j + 2], rows[i + 2][j], rows[i + 2][j + 2]]
+            out.append(b[0] | b[1] << 8 | b[2] << 16 | b[3] << 24)
+    return out
+
+
+def c655_patches(exe_path):
+    if not C655_ON:
+        return []
+    if not (C255N_ON and C344_ON):
+        raise RuntimeError("C655 needs C255N (cave) and C344 (per-piece slots)")
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    g = lambda a: "%d(gp)" % (a - 0x80096770)
+    out = []
+
+    def put(a, ln, old, note):
+        if word(a) != old:
+            raise RuntimeError("C655: %08X is %08X, not Driver 1's %08X (%s)" % (a, word(a), old, note))
+        new = asm(a, [ln])[0] if isinstance(ln, str) else ln
+        if new != old:
+            out.append((a, old, new, note))
+    if word(C655_CNT) or word(C655_MM):
+        raise RuntimeError("C655: CNT / MM words not free")
+    if img[C655_TBL - base:C655_TBL - base + 16] != b"error!! = %d\n\x00\x00\x00":
+        raise RuntimeError("C655: 0x800103FC is not the near routine's error text")
+    pro = asm(0x80027E08, ["addiu sp, sp, -0x58", "sw s3, 0x4c(sp)", "sw s2, 0x48(sp)", "move s2, a3", "sw ra, 0x50(sp)",
+                           "sw s1, 0x44(sp)", "sw s0, 0x40(sp)",
+                           "andi s3, a2, 0x1f", "xori s3, s3, 0x10", "lui s1, 0x8009", "andi v0, s3, 0x10", "addu s1, s1, v0",
+                           "bgez a2, 0x80027e48", "addiu s1, s1, -0x6fb4",
+                           "addiu s1, a2, -0x18", "sw zero, " + g(C344_MK)])
+    old = [0x27BDFFA8, 0x00802821, 0xAFB3004C, 0x00C09821, 0xAFB20048, 0x00E09021, 0x24020010, 0xAFBF0050, 0xAFB10044,
+           0x16620004, 0xAFB00040, 0x3C020009, 0x08009F92, 0x2451905C, 0x3C020009, 0x2451904C]
+    for k in range(16):
+        put(0x80027E08 + 4 * k, pro[k], old[k], "C655: FUN_80027E08 prologue %d (count / table)" % k)
+    for a, ln, o in ((0x80027E48, "sra v1, a0, 8", 0x00051A03), (0x80027E58, "sll a1, v1, 1", 0x00032040),
+                     (0x80027E5C, "addu a1, a1, v0", 0x00822021), (0x80027E70, "sra v0, a0, 0xf", 0x000513C3),
+                     (0x80027E7C, "lhu v1, 0(a1)", 0x94830000)):
+        put(a, ln, o, "C655: FUN_80027E08 texture lookup a0 / a1 swap")
+    for a in (0x800288CC, 0x800288E4, 0x80028914):
+        put(a, "lw a2, " + g(C655_CNT), 0x24060010, "C655: near 4 x 4 call -> a2 = CNT")
+    put(0x80028A6C, "addiu a2, zero, 0x14", 0x24060004, "C655: near strip call -> 0x14")
+    for k, w in enumerate(c655_table()):
+        put(C655_TBL + 4 * k, w, word(C655_TBL + 4 * k), "C655: 2 x 2 piece table %d" % k)
+    return out
 
 
 if __name__ == "__main__":

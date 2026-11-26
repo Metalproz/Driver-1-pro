@@ -5,23 +5,39 @@ as they come up, and answered items move to "Answered" with the date. Ask "what'
 Every section is ordered by impact: what changes the engine / the whole game most comes first.
 
 ## Decisions waiting for you
-- **Old GitHub repo driver-8-cities** (22.11.): it stays public with your real email in its old commits. Delete it, archive it, or make it private? Recommendation: delete it once Driver-1-pro is up (the new repo has the full, cleaned history).
+
+- **C660 side mirrors (asked 26.11.)**: we checked every car: the Driver 2 cars' mirrors are drawn exactly like in Driver 2 (some use a roof-coloured texture, e.g. Chicago's vinyl-roof car, so they look like a light flat block); Driver 1's own cars have no mirrors at all. What did you mean: (a) a specific car whose mirror looks wrong (name / snapshot), (b) Driver 1 cars should get mirrors, or (c) mirrors should look like real glass / chrome (beyond Driver 2)? Recommendation: (a) with a snapshot, otherwise keep Driver 2's look.
+
+- **C656 small highway walls (asked 25.11.)**: which probe-60 snapshot shows the Chicago highway wall you meant (18:47:56 = the sunken highway with the concrete wall, or 18:48:53 = Wrigleyville)? Even better: next time you see it, take 2-3 snapshots while driving towards the wall (far, mid, near).
+
 
 - **C532 / C533 'Stop the truck' (Havana, the bomb truck)**: we played it in story mode with videos on: the truck's damage bar disappears once you take the truck, and after the garage door closes 'Mission Complete' appears. Next time the damage bar stays or the mission doesn't end, please take a snapshot right then.
 
 - **C543 last mission, broken / missing cars**: we couldn't reproduce it (your snapshots 14-18 and our runs look normal). Next time you see cars not rendering or bugged chaser sprites (any mission), please take a snapshot right at that moment.
 
-- **C550 low-poly car undersides**: we checked the cars in your snapshots 30/35 (the GTO): the underside there is Driver 1's own model, the same as the original. Which car (or which view, e.g. a flipped car, a replay angle) looked low-poly to you? A snapshot would be ideal.
 
 - **C579 Driver 1 Pursuit cars crashing / leaving lanes**: we found no change of ours on the code that drives the Pursuit target (it matches the original disc code word for word, and a Pro-vs-vanilla run was identical), so it is most likely Driver 1's own behaviour. Please check once: does it also happen with Driver 1 Pro switched off? If yes, it's original Driver 1 (recommendation: leave it); if no, we hunt it down.
 
-- **C433 raised bridge feel**: superseded by C493 round 3 (probe 56: Driver 2-like nose-up and stall on steep raises, can be switched off). Judge it in probe 56; no answer needed now.
 
 
 
 
 
 ## Checks waiting for you
+- **Probe 61 (d2 cities 61), ready in Driver Probe Tests** (26.11.): your probe-60 list fixed: new launcher Settings / Mods, cheat menu (credits + cheats on page 1, PAGE selector) + MEGA HORN JUMP, MIRROR look left / right + Film Director, Caine's compound corner streak, bus sounds / ground contact / crash sound, bus undersides in Driver 1 cities, Driver 2 demos rebuilt (police, music), LA airport traffic, Chicago ramp dark patches, fewer Rio ground lines. Saves come along from 60. Not yet in: buses tipping less, Driver 2 ground sorting (grey slab) = probe 62.
+  1. Cheats: page layout, MEGA HORN JUMP height, MIRROR look left / right (also in the Film Director).
+  2. ALL BUSES in Havana at night with NIGHTMARE: normal bus sounds (no squeal), buses staying on their wheels, crash sound in pile-ups.
+  3. Leave the title screen idle for the Driver 2 demos (police chase, music), and drive the LA airport roads day + night.
+- **Buses clipping / flipping downhill (C638), when you see it again** (24.11.): press the snapshot key right there. We have a fix that measurably keeps bus ends out of the road, but could not find your spot to prove it on screen.
+- **Probe 58 (d2 cities 58), ready in Driver Probe Tests, when you play it** (23.11.): probe 57 + 5 new cheats (GIANT, ALL BUSES, GHOST, HORN JUMP, FREEZE TIMER) + CHAOS cars now fly up. Your saves come along from 57.
+  1. (answered 23.11.: HORN JUMP good)
+  2. (answered 23.11.: ALL BUSES broken in Driver 1 maps -> C636, rework C637)
+  3. Las Vegas / Rio door switches: stand still a few seconds, then press TRIANGLE at a switch. If the door keeps opening and closing, that is C635 (an old bug, fix planned for probe 59).
+- **Your probe-56 reports fixed in 57/58** (23.11., confirm when you meet them, no special trip needed): C594-C623 (police car wheels, left-car wall collision, secret-car hood, parked cars without driver, car lights / debris, damaged-car get-in sound, cameras after secret car / Show Map, D1 minimap lines, Rio road water, Havana shore / tunnel pillars / cones / secret area, far objects stretching, Vegas magenta faces, Havana secret-car cutscene, overlapping mission texts, C4 + car-bomb sounds, last-mission helicopter, steal-the-keys car stop, mission minimap after cutscene, D2 demos + menu after demo). Not fixed / not found: C592/C593 Caine compound, C607 Havana low walls, C616 rewind.
+- **Probe 57 checks** (still valid in 58, 22.11.):
+  1. Driver 1 sky look in Driver 2 cities (C559): where no ground is drawn (e.g. the Rio canyon hole) you can see smear trails. OK to keep, or should it change?
+  2. Havana "I have the power": the rain now stays while you drive off in a car, and stops when you are on foot outside the zone (as in Driver 2). Check once.
+  3. Mods screen in the launcher: the 3 new options (Max Quality (PC only), Smooth edges, Extra-smooth edges), all off by default, read clearly.
 
 ### Probe 56 ('d2 cities 56' in Driver Probe Tests, 21.11.) - played 21.11.: checks 1-3 GOOD; feedback list -> C592+ (probe 57)
 Your probe-55 list (C528-C583) + bridge r3 (longer jump), Rio canyon floor (B), stadium ramp floor, cheats (no DENSE TRAFFIC), Select Mission car list / start point. First checks:
@@ -61,6 +77,11 @@ Which cars and city, and what you were doing (speed, straight road / corner / bu
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 25.11.: probe 60 reviewed: launcher wizard + main screen great (keep; rework Settings / Mods = C661), MIRROR perfect (look left / right = C663), ALL BUSES perfect (bus noises = C664), undersides good (far LOD = C659), map / police audio / SUPER HORN JUMP / GIANT good, demos still broken (rebuild = C665). New: C655-C667, MEGA HORN JUMP, cheat page layout. Laptop S0b: go, will run it unattended.
+- 25.11.: laptop S0 measurement done (8/8 rows). Rows 1-5 full speed (30 fps, a few 130 ms hitches); from row 6 on, regular 0.3-0.4 s stalls every ~0.7 s where the game waits on the laptop graphics card -> C647 follow-up (Strategy).
+- 24.11.: ALL BUSES = 8 different vehicles, one per map (Miami VW minibus, LA Chicago armoured truck, NY Vegas ambulance added) (C650).
+- 24.11.: MIRROR = build it with Driver 1's mirror switch (C642). Police buses = plain buses, no light bar / paint / police sound, they just chase like gang chasers (C637). One bus model per map, varied across maps. Old repo driver-8-cities stays private (closed). C550 undersides: audit all cars, decent quality required. C579: user comes back to it.
+- 23.11. probe 58: HORN JUMP looks good (C630 verified); Smooth edges mod "really good" (C598 verified); ALL BUSES does not work in Driver 1 maps -> C636; rest of the feedback -> C636-C649.
 - 21.11. evening: **C590 D5 = B**, and ALL PC-only features become ONE Mods option "Max Quality (PC only)" (C334 textures merged in); **C449** keep as is; old test copies deleted (2.7 GB, your OK); probe 56 played: stadium ramp, Rio secret car, menus, Caine's vans GOOD; your 37-point list + 52 snapshots -> triage #196, new rows from C592.
 - 21.11. **C587** Q1 add the Havana lift sound + rule: turn on all D2 content that's present but switched off (C590); Q2 = B (cheats on for the session; the two track switches message only, tracks -> backlog); Q3 own row (C589).
 - 20.11. **C493** low raises: keep the longer jump. **C557** Rio canyon = B: full Driver 2 depth, a car that falls in stays down until restart (in probe 56). **C564** SF minimap: keep Driver 1's look (closed).

@@ -617,6 +617,7 @@ typedef struct SBox { int32_t x, y, z, theta, xs, zs, h; } SBox;
 typedef int (*BoxFn)(const SBox* b, void* u);
 
 static int c272_box(int idx, int32_t* hw, int32_t* hl);   /* C272 (below, with fill_car) */
+extern int chi_c640_giant_box(int idx, int32_t* hw, int32_t* hl);   /* #207 C640 (c627_cheats.c): the GIANT car's unscaled box */
 static int coll_on(void) {
     static int v = -1;
     if (v < 0) { const char* e = getenv("CHI_C204_COLL"); v = !(e && *e == '0'); }
@@ -1192,6 +1193,24 @@ static void fill_car(C204Car* c, int idx, int kind, int parked) {
     {   /* C272: MINIS - the scaled box for the range / door window too (same box as the push-out) */
         int32_t hw, hl;
         if (c272_box(idx, &hw, &hl)) { c->half_w = (c204_s16)hw; c->half_l = (c204_s16)hl; c->mini = 1; c->door_f = c->door_b = 0; }
+    }
+    c->big = 0;
+    {   /* C640 (#207, CHI_C640): the GIANT car (car 0 / the own car parked in car 24 while GIANT is on): the door window of its
+         * UNSCALED box (C245 table or Driver 2's half_l - 200 .. - 480) x 1.5 and the box x 1.5 (also without C210), Tanner's
+         * reach x 1.5 (tanner.c door_hit 'big'). Before, the C245 lookup missed the scaled box and Driver 2's window sat at the
+         * giant's front (half_l 741 - 264 .. - 634: past its door). Off / not giant: nothing changes. */
+        int32_t hw0, hl0;
+        if (chi_c640_giant_box(idx, &hw0, &hl0)) {
+            C204Car u = *c;
+            u.half_w = (c204_s16)hw0; u.half_l = (c204_s16)hl0;
+            c245_door(&u);
+            int32_t f = u.door_f, bk = u.door_b;
+            if (!f && !bk) { f = hl0 - 200 * SCALE / 100; bk = hl0 - 480 * SCALE / 100; }
+            c->half_w = (c204_s16)((hw0 * 3 + 1) / 2); c->half_l = (c204_s16)((hl0 * 3 + 1) / 2);
+            c->door_f = (c204_s16)(f * 3 / 2); c->door_b = (c204_s16)(bk * 3 / 2);
+            if (!c->door_f && !c->door_b) c->door_f = 1;   /* (never 0 / 0: that means Driver 2's window in tanner.c) */
+            c->big = 1; c->mini = 0;
+        }
     }
     c->wheel_speed = rds(a + 0x104u) * 100 / SCALE;   /* Driver 2 units */
     c->m11 = rdh(a + 0xCu);
@@ -2105,6 +2124,7 @@ static void c204_lowmodel_entry(struct CPUState* cpu, uint32_t address) { (void)
  * TAN8F / TANFLIP3 block + 2 CLUT rows uploaded to a VRAM spot unused in all 8 cities (survey NOTES C204 1c), re-checked
  * every 64 draws. Without the TPK (no D2 disc / CHI_TANNER off) the Driver 1 pedestrian stand-in of 1a stays.
  * CHI_TANNER_3D=0: stand-in even with the TPK (test). Host-only (M8): the drawer; tanner_draw.c builds for mipsel. */
+int chi_c642_mirr(void);   /* #215 C642 (driver_chicago.c c642_mirror.c): MIRROR in effect */
 #define TPK_PATH      "mods/packages/driver.chicago/0.1.0/assets/tanner.tpk"
 #define PED_DRAW_FN   0x8005DB30u
 #define CAM_MATRIX    0x800BBE84u
@@ -2997,6 +3017,7 @@ static void c204_draw_one(struct CPUState* cpu, const C204Tanner* t, int eyes) {
             if (bad) continue;
             int64_t nc = (int64_t)s_sx[vi[0]] * s_sy[vi[1]] + (int64_t)s_sx[vi[1]] * s_sy[vi[2]] + (int64_t)s_sx[vi[2]] * s_sy[vi[0]]
                        - (int64_t)s_sx[vi[0]] * s_sy[vi[2]] - (int64_t)s_sx[vi[1]] * s_sy[vi[0]] - (int64_t)s_sx[vi[2]] * s_sy[vi[1]];
+            if (chi_c642_mirr()) nc = -nc;                  /* #215 C642: MIRROR flips the screen winding */
             if (nc <= 0) continue;
             int oz = zs / n;
             if (oz <= 0 || oz >= OT_ENTRIES) continue;

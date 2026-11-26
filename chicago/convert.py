@@ -640,6 +640,73 @@ def far_water_index(chi: Lev) -> int:
     return struct.unpack_from("<i", chi.inmem.get(1).data, 0)[0] + len(ENGINE_MODEL_NAMES)
 
 
+# C655 TWIN (Infrastructure #221 r4, 26.11.; user probe 60 snap 184756: dark rectangles on Chicago's ramps): a few Driver 2 ground
+# tiles are double-sided: polygon 0 = the UNDERSIDE (texture DARKBIT2, the top's vertices in reverse order) + polygon k = the road
+# on top (tile type 4). Driver 2 back-face culls every tile polygon (REDRIVER2 tile.c Tile1x1 / drawMesh: opz > 0), so from above
+# only the road shows; Driver 1 culls only tile type 4 (its NCLIP handlers 0x80026E54 / 0x80028A48) and polygon 0 is always type 0,
+# so the dark underside was drawn over the road (equal piece depth, polygon 0 linked last). CHI_C655_TWIN=1 (default OFF): in such
+# a tile the two polygon records (and their +0x2C SUBDIVISION words) swap places, so the top is polygon 0 (always drawn) and the
+# underside carries type 4 (culled when it faces away) = Driver 2's result from both sides. Level data only (PS1-native).
+C655_TWIN = os.environ.get("CHI_C655_TWIN", "0") == "1"
+
+
+def c655_twin_swap(models: dict):
+    from models import Model as _M, POLY_SIZES as _PS
+    out, done = dict(models), []
+    for i, d in models.items():
+        try:
+            m = _M.parse(i, d)
+        except struct.error:
+            continue
+        if not (m.shape_flags & 0x400) or m.num_polys < 2 or m.vertices < 0x30 or len(d) < 0x2C:
+            continue
+        w = struct.unpack_from("<I", d, 0x24)[0] >> 2
+        recs, q = [], m.poly_block
+        for k in range(m.num_polys):
+            if q >= len(d) or (d[q] & 31) not in _PS:
+                recs = []
+                break
+            recs.append((q, _PS[d[q] & 31]))
+            q += _PS[d[q] & 31]
+        if len(recs) < 2 or (d[recs[0][0]] & 31) not in (9, 11, 21):
+            continue
+
+        def verts(k):
+            p = recs[k][0]
+            return tuple(d[p + 4: p + 8])
+
+        def pos(idx):                                  # vertex positions (Driver 2 duplicates vertices between twins)
+            try:
+                return frozenset(struct.unpack_from("<3h", d, m.vertices + 8 * j) for j in idx)
+            except struct.error:
+                return frozenset()
+
+        def ny(idx):
+            try:
+                a, b, c = (struct.unpack_from("<3h", d, m.vertices + 8 * j) for j in idx[:3])
+            except struct.error:
+                return 0
+            u = [b[x] - a[x] for x in range(3)]
+            v = [c[x] - b[x] for x in range(3)]
+            return u[2] * v[0] - u[0] * v[2]
+        v0 = verts(0)
+        if len(set(v0)) < 3 or ny(v0) >= 0:
+            continue                                   # polygon 0 is not an underside
+        for k in range(1, len(recs)):
+            if recs[k][1] != recs[0][1] or pos(verts(k)) != pos(v0) or ny(verts(k)) <= 0 or (w >> (3 * (k - 1))) & 7 != 4:
+                continue
+            b = bytearray(d)
+            (p0, sz), (pk, _) = recs[0], recs[k]
+            b[p0:p0 + sz], b[pk:pk + sz] = d[pk:pk + sz], d[p0:p0 + sz]
+            nsub = (m.vertices - 0x2C) // 4
+            if k < nsub:
+                b[0x2C:0x30], b[0x2C + 4 * k:0x30 + 4 * k] = d[0x2C + 4 * k:0x30 + 4 * k], d[0x2C:0x30]
+            out[i] = bytes(b)
+            done.append(i)
+            break
+    return out, done
+
+
 def build_models(chi: Lev, base: Lev, res):
     cmem, ccount = inmem_models(chi)
     carea = area_models(chi)
@@ -676,8 +743,11 @@ def build_models(chi: Lev, base: Lev, res):
             if i not in d1models.BELOW_Y:
                 d1models.BELOW_Y[i] = d1models.ALL_BELOW
         print("C408: zBias floors unsorted: %d models %s; instance / source disagree: %s" % (len(_fl), sorted(_fl)[:40], _mix))
+    if C655_TWIN:
+        chi_all, _n655 = c655_twin_swap(chi_all)
+        print("C655 TWIN: tile underside twins moved behind their top (type 4 = back-face culled): %d %s" % (len(_n655), _n655[:12]))
     conv, stats = convert_models(chi_all)
-    if C623_FLAT:                                   # C623 (#201): Driver 2's flat polygons are never drawn (draw.c skips types 8 / 9)
+    if C623_FLAT:                                  # C623 (#201): Driver 2's flat polygons are never drawn (draw.c skips types 8 / 9)
         _n623 = [0, 0]
         conv = {i: c623_flat(d, _n623) for i, d in conv.items()}
         print("C623: Driver 2 flat polygons (types 8 / 9) collapsed: %d in %d models" % (_n623[0], _n623[1]))

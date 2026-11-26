@@ -57,7 +57,7 @@ static void c548_ncw_frame(void) {
     static int on = -1; static uint32_t val;
     if (on < 0) { const char* e = getenv("CHI_C548_NCW"); on = e && *e && *e != '0'; if (on) val = (uint32_t)strtoul(e, NULL, 16) & 0x00FFFFFFu; }
     if (!on) return;
-    uint32_t want = psx_mod_read_word(0x8009788Cu) == 1u ? val : 0u;
+    uint32_t want = psx_mod_read_word(0x8009788Cu) == 1u && !chi_c642_mirr() ? val : 0u;   /* #215 C642: no tile cull while MIRROR (sign) */
     if (psx_mod_read_word(0x80093EF0u) != want) psx_mod_write_word(0x80093EF0u, want);
 }
 static void c604_frame(void) {

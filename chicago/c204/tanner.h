@@ -81,6 +81,8 @@ typedef struct C204Car {
                                 * (half_l - 200 .. half_l - 480, Driver 2 units) */
     c204_u8 mini;              /* C272: 1 = Driver 1's MINIS cheat (the car drawn and boxed at 1/4, Tanner full size): the
                                 * enter range = scaled + full half width (normal: 2 x), the door window offsets / 4 */
+    c204_u8 big;               /* C640 (#207): 1 = the GIANT cheat's car (x 1.5, CHI_C640): door window from its unscaled
+                                * box x 1.5 (filled by the host in door_f / door_b), Tanner's door reach (120 / 96) x 1.5 */
 } C204Car;
 
 typedef struct C204Env {

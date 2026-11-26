@@ -117,7 +117,8 @@ static void c565_plan(int open, int d2, int32_t fp, int32_t l50, int32_t sx, int
          * tile x / y & 0x40), so a copied frame keeps the old paper phase under the map (+-8, one 5-bit step); the full frames when
          * the pan stops make the standing picture Driver 1's own (both buffers, before MDRW's static skip) */
         int ok = kd != 0xFFFFFFFFu && kd != key && !tgt && m > 0 && m <= 32 && n > 0 && n <= 32 && dx > -384 && dx < 384 && dy > -192 && dy < 192
-                 && !(c565s_mod4() && ((dx | dy) & 3)) && !getenv("CHI_C565_NOPLAN");   /* (test aid: words in, no plans) */
+                 && !(c565s_mod4() && ((dx | dy) & 3)) && !getenv("CHI_C565_NOPLAN")   /* (test aid: words in, no plans) */
+                 && !chi_c642_flipx();                    /* #215 C642: the mirrored map = full frames (the copy would shift the wrong way) */
         if (!ok) { c565_rw(H + 0x24u + 16u * b, 0xFFFFFFFEu); s_c565_ptag[b] = 0u; continue; }
         uint32_t tag = (key ^ (kd * 2654435761u)) | 1u;      /* (the plan depends on this key and the other buffer's) */
         if (s_c565_ptag[b] == tag && psx_mod_read_word(H + 0x24u + 16u * b) == key) continue;   /* (unchanged) */

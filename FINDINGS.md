@@ -112,3 +112,11 @@ Looks like a developer test ground for driving on flat ground: a closed loop to 
   called CompleteAllActiveTargets. That call marks the ACTIVE door points completed; MRProcessTarget then returns 1 for them every
   frame (TargetComplete), so by the code the original T1..T3 threads would toggle their doors every frame from then on (door
   jitter at the closed position). Not checked on a real PS1. Ours keeps one repeatable switch per door (NOTES '#195').
+
+## Driver 1 has a dormant mirror mode (Infrastructure #213, 23.11.)
+
+A word at 0x8009D8F0 (known to GameShark users as "backwards
+  mode") is read by both camera builders (FUN_8003D810, FUN_8004EB7C) but never written by the game. Set alone, it mirrors
+  the whole 3D world left-right while the HUD stays normal; the cars then draw inside-out (backface sign) and steering /
+  minimap stay unmirrored. Together with ANTIPODEAN (a 180-degree roll) it gives a plain vertical flip. Looks like an
+  unfinished "mirror" cheat. Proof: devtest/infra213/ab_full.png.

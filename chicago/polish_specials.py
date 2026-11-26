@@ -61,6 +61,10 @@ if _C529_SHARE and 12 in _NONREGIONAL:            # C529 (Rio's model 12: 19 dis
 # level 2; 3 = no shift; <lev>.spd.bin); textures without a twin anywhere in the rest. Uniform area-filtered downscale
 # (palette re-quantised) at the largest scale that packs, then per-texture growth. Default off.
 SPECDMG = os.environ.get("CHI_POLISH_SPECDMG", "0") == "1"
+# C651 (Infrastructure #217, 24.11.): with CHI_C651_UNDER=1 (texrepack: the car set's UNDER resident at full 32 x 64) the
+# specials take that resident UNDER instead of a halved / scaled copy in their R34 slot (Havana / Las Vegas / Rio; Chicago's
+# specials already use C240's resident copy). Frees slot texels. Default OFF.
+C651_UNDER = os.environ.get("CHI_C651_UNDER", "0") == "1"
 DMG_OFF = 128                    # along U (columns)
 SPECDMG_INFO = {}                # model -> dict(scale, kept, twinned slot entries)
 LEVEL_ROWS = {}                  # model -> 256 B level row (asset() fills it with SPECDMG)
@@ -237,10 +241,18 @@ def slot_layout(chi, m: int, remap: dict, permanent: set, slot: dict):
         if off != -1:
             refs |= model_texrefs(Model.parse(-1, pc._model_bytes(cm, off)), {})
     items = []
+    pre = {}                                            # C651: overlay entries for textures taken from the car set
+    names_ = chi.loadtime.get(5).data if C651_UNDER else b""
     for p, d in sorted(refs):
         r = remap.get(("C", p, d))
         if r and r[0] in permanent:
             continue                                    # shared car texture already resident (e.g. page 1 entry 0)
+        rk = remap.get(("K", p, d)) if C651_UNDER else None
+        if rk and rk[0] in permanent and p < len(ti.details) and d < len(ti.details[p]):
+            o_ = ti.details[p][d][1]
+            if names_[o_: names_.index(bytes(1), o_)].endswith(b"UNDER"):   # C651: the cars' resident full-size UNDER, not a slot copy
+                pre[("C", p, d)] = rk
+                continue
         if p not in pages or d >= len(ti.details[p]):
             continue
         det = ti.details[p][d]
@@ -249,7 +261,9 @@ def slot_layout(chi, m: int, remap: dict, permanent: set, slot: dict):
     if len(items) > slot["n"] and not (_C529_SHARE and len({it["clut"] for it in items}) <= slot["n"]):
         raise SystemExit("special %d: %d textures > %d slot entries" % (m, len(items), slot["n"]))
     if SPECDMG:
-        return _slot_layout_dmg(m, items, pages, slot)
+        ov_, tex_, cl_ = _slot_layout_dmg(m, items, pages, slot)
+        ov_.update(pre)
+        return ov_, tex_, cl_
     while True:
         pos = _shelf_pack([(len(it["rows"][0]), len(it["rows"])) for it in items], slot["w"], slot["h"])
         if pos:
@@ -271,6 +285,7 @@ def slot_layout(chi, m: int, remap: dict, permanent: set, slot: dict):
     print("specials slot: model %d, %d textures, %d texels (of %d), halved: %d" % (
         m, len(items), used, slot["w"] * slot["h"],
         sum(1 for i in items if len(i["rows"][0]) * len(i["rows"]) < i["ow"] * i["oh"])))
+    overlay.update(pre)
     return overlay, texels, cluts
 
 

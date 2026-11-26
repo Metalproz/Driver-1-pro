@@ -48,10 +48,23 @@ def main_menu(s):
 
 def run(s):
     c.enter(s, first=True)
-    c.toggle(s, 3); c.toggle(s, 5)                                  # REAR WHEEL, STILTS (page 1)
-    c.to_page(s, 2)
-    r2 = {v: k for k, v in c.labels(s).items()}
-    c.toggle(s, r2["SUPER SPEED"])
+    lab1 = c.labels(s)
+    c662 = lab1.get(0) == "CREDITS" and len(lab1) > 1 and not any("REAR" in v.upper() for v in lab1.values())   # #225 C662 (additive)
+    if list(lab1.values()) == ["CREDITS"] or c662:                  # #207 C641 layout: RIGHT through the pages, by label
+        todo = {"REAR WHEEL", "STILTS", "SUPER SPEED"}
+        for _p in range(6):
+            lab0 = c.labels(s)
+            for _try in range(4):
+                s.fe_press("right", gap=0.35); c.settle(s, 8)
+                if c.labels(s) != lab0: break
+            for k, v in c.labels(s).items():
+                if v in todo: c.toggle(s, k); todo.discard(v)
+            if not todo: break
+    else:
+        c.toggle(s, 3); c.toggle(s, 5)                              # REAR WHEEL, STILTS (page 1)
+        c.to_page(s, 2)
+        r2 = {v: k for k, v in c.labels(s).items()}
+        c.toggle(s, r2["SUPER SPEED"])
     c.leave(s)
     s.check("chosen cheats on after leaving", state(s) == WANT, "%s" % state(s))
     trace_arm(s)

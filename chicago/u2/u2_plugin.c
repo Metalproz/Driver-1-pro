@@ -1063,6 +1063,7 @@ static void u2_player(U2Player* p) {
                            && s_u2.gameover_delay == -1
                            && s614_cam != 1;                  /* C614 (#198 r3): the detonation camera's pad lock is no death */
     c613_player(p);                                           /* C613D2 (#198): Driver 2's wreck rule (CHI_C613D2) */
+    p->freeze_timer = chi_c631_frozen();                      /* C631 (#204): FREEZE TIMER cheat (CHI_C631 + the menu bit) */
 }
 /* #78 (C268 U2): Driver 2's mission cop settings. Driver 1's pursuit driver (0x80065BD0..0x80066000) is Driver 2's cop_ai.c
  * CopControl1: max thrust ((diff + 8) << 10 [+ (diff + 4) << 10]) x (0x80097700 + felony x [0x800C4C7C] >> 12) >> 12, desired

@@ -28,6 +28,7 @@ static int c571_on(void) { static int v = -1; return c5_sw("CHI_C571", &v); }
 static int c572_on(void) { static int v = -1; return c5_sw("CHI_C572", &v); }
 static int c573_on(void) { static int v = -1; return c5_sw("CHI_C573", &v); }
 static int c574_on(void) { static int v = -1; return c5_sw("CHI_C574", &v); }
+static int c633_on(void) { static int v = -1; return c5_sw("CHI_C633", &v); }   /* C633 (#206): CHAOS fling up = +vy (car +0x44 positive UP, #204) */
 static int c5_menu(void) { return c569_on() || c570_on() || c571_on() || c572_on() || c573_on(); }
 static int c5_env(const char* n, int dflt) { const char* e = getenv(n); return e && *e ? (int)strtol(e, NULL, 0) : dflt; }
 static uint32_t c5_mask(void) {                       /* the bits whose rows exist (switch on) */
@@ -59,14 +60,19 @@ static uint32_t c571_gd(uint32_t base) {
 }
 
 /* replay header bits 21-24 = SPD2 bits 2-5 (host side): a header the game loads (saved replay) wins, else it follows the words */
+/* #204: both header syncs (this one, bits 21-24, and c627_hdr_vblank, bits 25-29, called right after it in the same vblank) share
+ * 'last' = the header as the syncs left it, and 'in' = this vblank's header before either sync wrote it: a header write by the
+ * other sync is never taken for a loaded replay (two cheats of the two groups changed in one menu visit). Alone = as before. */
+static uint32_t s_c5_hdr_last = 0xFFFFFFFFu, s_c5_hdr_in, s_c5_hdr_prev = 0xFFFFFFFFu;
+static int s_c5_hdr_in_ok;
 static void c569_hdr_vblank(void) {
-    static uint32_t last = 0xFFFFFFFFu;
+    s_c5_hdr_in = psx_mod_read_word(0x80097644u); s_c5_hdr_prev = s_c5_hdr_last; s_c5_hdr_in_ok = 1;
     if (!c5_menu() || psx_mod_read_word(0x800932C8u) != 0x8F87CC30u) return;   /* exe + mod plan in RAM */
-    uint32_t hdr = psx_mod_read_word(0x80097644u), w = psx_mod_read_word(C5_SPD2);
-    if (c5_demo()) { last = hdr; return; }
+    uint32_t hdr = s_c5_hdr_in, w = psx_mod_read_word(C5_SPD2);
+    if (c5_demo()) { s_c5_hdr_last = hdr; return; }
     uint32_t m = c5_mask() >> 2, hb = (hdr >> 21) & m, wb = (w >> 2) & m;
     if (hb != wb) {
-        if (hdr != last && last != 0xFFFFFFFFu) {         /* the game wrote the header (a saved replay): it wins */
+        if (hdr != s_c5_hdr_last && s_c5_hdr_last != 0xFFFFFFFFu) {   /* the game wrote the header (a saved replay): it wins */
             w = (w & ~(m << 2)) | (hb << 2);
             psx_mod_write_word(C5_SPD2, w);
             fprintf(stdout, "driver.chicago: C569 replay header: new cheats %X\n", (unsigned)(hb << 2));
@@ -75,7 +81,7 @@ static void c569_hdr_vblank(void) {
             psx_mod_write_word(0x80097644u, hdr);
         }
     }
-    last = hdr;
+    s_c5_hdr_last = hdr;
 }
 
 /* C574: LOW POLY keeps the player's car at full detail. exe c170's LPCV (cave 0x8007B7A0): for car 0 it called PlayerCarFX and
@@ -195,13 +201,13 @@ static void c569_chaos_frame(void) {
     double a = (double)((h >> 8) & 4095u) * (6.283185307179586 / 4096.0);
     int32_t vx = (int32_t)lround(cos(a) * v), vz = (int32_t)lround(sin(a) * v);
     psx_mod_write_word(car + 0x40u, (uint32_t)vx);
-    psx_mod_write_word(car + 0x44u, (uint32_t)(int32_t)-vy);   /* y is negative up */
+    psx_mod_write_word(car + 0x44u, (uint32_t)(int32_t)(c633_on() ? vy : -vy));   /* C633 on: +vy (car +0x44 / +0x1C positive UP, #204); off = #191 as shipped (pushed down) */
     psx_mod_write_word(car + 0x48u, (uint32_t)vz);
     psx_mod_write_word(car + 0x50u, (uint32_t)(int32_t)((h & 0x100000u) ? w : -w));
     psx_mod_write_byte(rec + 2u, 1u);
     if (c5_log())
         fprintf(stdout, "driver.chicago: C569 f%u chaos car %d (record %d state %u, %d candidates) dir %u v %d %d %d\n", (unsigned)fc, r + 1, r,
-                (unsigned)psx_mod_read_byte(rec + 1u), n, (unsigned)((h >> 8) & 4095u), (int)vx, -vy, (int)vz);
+                (unsigned)psx_mod_read_byte(rec + 1u), n, (unsigned)((h >> 8) & 4095u), (int)vx, c633_on() ? vy : -vy, (int)vz);
 }
 
 /* C573 DENSE TRAFFIC: the Driver 2 cities' traffic cap (C129: Driver 2's maxCivCars - 1 = 13 live records) -> c573_cap */

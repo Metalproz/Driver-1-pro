@@ -102,7 +102,7 @@ the Driver 1 Pro folder. The first setup needs an internet connection; after tha
 
 **3. Start Driver 1 Pro.** Its setup guide opens (see *Playing*): tools, your disc images, the BIOS, then
 **Prepare** builds the game from your Driver disc (a few minutes) and the four Driver 2 cities from your Driver 2
-discs (about 30 minutes, once). Then press **PLAY**.
+discs (about an hour, once; you can keep using your PC). Then press **PLAY**.
 
 **"Windows protected your PC".** Driver 1 Pro's files are not code-signed yet, so Windows SmartScreen may warn
 the first time you open *Install Driver 1 Pro.bat* or *Driver 1 Pro.exe*. Click **More info**, then

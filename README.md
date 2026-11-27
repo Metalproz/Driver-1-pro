@@ -108,6 +108,10 @@ discs (about an hour, once; you can keep using your PC). Then press **PLAY**.
 the first time you open *Install Driver 1 Pro.bat* or *Driver 1 Pro.exe*. Click **More info**, then
 **Run anyway**. (Code signing for open-source projects is being looked into.)
 
+**Tip:** right-click the downloaded zip > **Properties** > tick **Unblock** > **OK** before unzipping; then Windows
+won't ask at all. Without it: the installer clears the mark for the files it installs, so only
+*Install Driver 1 Pro.bat* may ask once. With the portable version, the first start of *Driver 1 Pro.exe* may ask once.
+
 **Updating.** Download the new release and run its installer again on the same folder (portable: unzip the new
 version over the old folder). Your saves, settings and discs stay; the launcher builds the game again with the
 next **Prepare**.

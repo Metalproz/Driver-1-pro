@@ -73,6 +73,16 @@ function Copy-Payload {
     Copy-Item -Force -LiteralPath (Join-Path $Here "Uninstall Driver 1 Pro.bat") -Destination (Join-Path $root "Uninstall Driver 1 Pro.bat")
 }
 
+function Clear-DownloadMark {
+    # v0.1.1 (#248): a downloaded zip carries Windows' 'downloaded from the internet' mark (Zone.Identifier), Explorer passes
+    # it on to every extracted file and robocopy keeps it: SmartScreen would ask again for the installed launcher. Cleared
+    # for the files in the install folder only (never anywhere else).
+    $root = $state.Root
+    if (-not $root -or -not (Test-Path -LiteralPath $root)) { return }
+    Get-ChildItem -LiteralPath $root -Recurse -File -Force -ErrorAction SilentlyContinue |
+        Unblock-File -ErrorAction SilentlyContinue
+}
+
 function Start-Tools {
     $root = $state.Root
     $state.Out = Join-Path $env:TEMP ("driver1pro_setup_{0}.txt" -f [guid]::NewGuid().ToString("N"))
@@ -116,6 +126,7 @@ function New-Shortcut([string]$path, [string]$target, [string]$dir) {
 
 function Finish-Install {
     $root = $state.Root
+    Clear-DownloadMark
     $exe = Join-Path $root "$AppName.exe"
     $desk = Get-ShellDir "Desktop"
     $menu = Join-Path (Get-ShellDir "Programs") $AppName

@@ -1,0 +1,71 @@
+#version 450
+/* driver_personal C598 (Infrastructure #200, user probe 56 F7: 'jaggies on diagonal edges'): edge smoothing at present
+ * time for our Vulkan renderer (host-only, Mods options, default off). One output texel per invocation, written at the
+ * window's letterboxed size; the present then copies it 1:1 to the swapchain.
+ *   mode 1 = FXAA (anti-aliasing): Timothy Lottes' FXAA 3.x 'console' form on the rendered picture (luma edge direction,
+ *            two / four taps along the edge). The picture itself stays as rendered (pixel art kept, no extra render cost).
+ *   mode 2 = supersampling resolve: the renderer drew at twice the chosen internal scale; every window pixel averages
+ *            the n x n block of rendered pixels it covers (box filter, n = the size ratio rounded up, <= 4).
+ * src_org / src_size = the displayed VRAM rect in the scaled VRAM image (image pixels); inv_img = 1 / image size. */
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 0) uniform sampler2D u_src;             /* RGBA8 VRAM image, linear sampler */
+layout(set = 0, binding = 1, rgba8) uniform writeonly image2D u_dst;
+layout(push_constant) uniform PC {
+    vec2  src_org;
+    vec2  src_size;
+    vec2  inv_img;
+    ivec2 dst_size;
+    int   mode;
+    int   linear;      /* the present's filter: 0 = nearest (keep the rendered pixel grid), 1 = linear */
+} pc;
+
+vec3 tap(vec2 p) {                                                 /* p in image pixels, kept inside the shown rect */
+    p = clamp(p, pc.src_org + vec2(0.5), pc.src_org + pc.src_size - vec2(0.5));
+    return textureLod(u_src, p * pc.inv_img, 0.0).rgb;
+}
+float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+
+vec3 fxaa(vec2 p) {
+    const float REDUCE_MIN = 1.0 / 128.0, REDUCE_MUL = 1.0 / 8.0, SPAN_MAX = 8.0;
+    vec3 cNW = tap(p + vec2(-1.0, -1.0)), cNE = tap(p + vec2(1.0, -1.0));
+    vec3 cSW = tap(p + vec2(-1.0, 1.0)),  cSE = tap(p + vec2(1.0, 1.0)), cM = tap(p);
+    float lNW = luma(cNW), lNE = luma(cNE), lSW = luma(cSW), lSE = luma(cSE), lM = luma(cM);
+    float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+    float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+    if (lMax - lMin < max(0.0312, lMax * 0.125)) return cM;          /* no edge here: the picture as rendered */
+    vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+    float red = max((lNW + lNE + lSW + lSE) * (0.25 * REDUCE_MUL), REDUCE_MIN);
+    float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
+    dir = clamp(dir * rcpMin, vec2(-SPAN_MAX), vec2(SPAN_MAX));
+    vec3 a = 0.5 * (tap(p + dir * (1.0 / 3.0 - 0.5)) + tap(p + dir * (2.0 / 3.0 - 0.5)));
+    vec3 b = a * 0.5 + 0.25 * (tap(p + dir * -0.5) + tap(p + dir * 0.5));
+    float lB = luma(b);
+    vec3 r = (lB < lMin || lB > lMax) ? a : b;
+    vec3 mn = min(cM, min(min(cNW, cNE), min(cSW, cSE))), mx = max(cM, max(max(cNW, cNE), max(cSW, cSE)));
+    return clamp(r, mn, mx);                                         /* no darker / brighter dots at thin tips */
+}
+
+vec3 box(vec2 o) {                                                 /* o = output texel (integer corner) */
+    vec2 r = pc.src_size / vec2(pc.dst_size);
+    vec2 n = clamp(ceil(r), vec2(1.0), vec2(4.0));
+    vec2 st = r / n;
+    vec3 acc = vec3(0.0);
+    for (int j = 0; j < int(n.y); j++)
+        for (int i = 0; i < int(n.x); i++)
+            acc += tap(pc.src_org + o * r + (vec2(float(i), float(j)) + 0.5) * st);
+    return acc / (n.x * n.y);
+}
+
+void main() {
+    ivec2 o = ivec2(gl_GlobalInvocationID.xy);
+    if (o.x >= pc.dst_size.x || o.y >= pc.dst_size.y) return;
+    vec3 c;
+    if (pc.mode == 2) {
+        c = box(vec2(o));
+    } else {
+        vec2 p = pc.src_org + (vec2(o) + 0.5) * pc.src_size / vec2(pc.dst_size);
+        if (pc.linear == 0) p = floor(p) + 0.5;                    /* nearest look: one result per rendered pixel */
+        c = fxaa(p);
+    }
+    imageStore(u_dst, o, vec4(c, 1.0));
+}

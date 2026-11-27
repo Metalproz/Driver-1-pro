@@ -2,10 +2,14 @@
 python c311_proto.py IN.lev OUT.lev  (default: v3 -> devtest/infra100/c311/var_c311_proto.lev)"""
 import sys, io, contextlib, struct, os
 HERE = os.path.dirname(os.path.abspath(__file__))
-CHI = r"D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago"
+CHI = os.path.dirname(HERE).replace("\\", "/")   # C671 (#233): chicago/ next to this folder (was this PC's absolute path, same folder)
 src = sys.argv[1] if len(sys.argv) > 1 else CHI + "/work/var_infra88_miami_decks_v3.lev"
 dst = sys.argv[2] if len(sys.argv) > 2 else CHI + "/work/var_infra100_miami_decks_v4.lev"
 sys.path.insert(0, HERE); sys.argv = [sys.argv[0], src]
+# C671 (#233): scan_boxes (imported by instances, which clears argv) reads src and the deck table next to it
+os.environ["C311_LEV"] = src
+if os.path.exists(os.path.join(os.path.dirname(os.path.abspath(src)), "c277_decks_v1.bin")):
+    os.environ["C311_BIN"] = os.path.join(os.path.dirname(os.path.abspath(src)), "c277_decks_v1.bin")
 with contextlib.redirect_stdout(io.StringIO()):
     import instances as I
 S = I.S

@@ -39,7 +39,12 @@ def main():
     for r in regs:
         for i in range(min(3600, len(r.road_values))):
             val[(r.rx * 60 + i % 60, (rz_n - 1 - r.rz) * 60 + i // 60)] = r.road_values[i]
+    walls(val, kinds, cv, ws, step, os.path.basename(lev_path), out)
 
+
+def walls(val, kinds, cv, ws, step, level, out):
+    """The wall list from road-map values {(col, row): u32} (C673: also called by convert.py's CHI_C557_LIST mode with its
+    in-memory road map, the same cells / values a converted level stores)."""
     def up(k):
         v = val.get(k)
         if v is None:
@@ -68,7 +73,7 @@ def main():
             if n not in seen and up(n) is not None and up(n) - up(c) > step:
                 edges.append({"x": c[0] * 1500 - hx, "z": hz - c[1] * 1500, "y": up(c), "dx": n[0] - c[0],
                               "dz": c[1] - n[1], "step": up(n) - up(c)})
-    json.dump({"step": step, "level": os.path.basename(lev_path), "floor": len(floor), "reach": len(seen),
+    json.dump({"step": step, "level": level, "floor": len(floor), "reach": len(seen),
                "exits": len(exits), "edges": edges}, open(out, "w"), indent=0)
     print("C557 walls: %d hole floor cells, %d reachable cells, %d street-level exits, %d wall edges -> %s"
           % (len(floor), len(seen), len(exits), len(edges), out))

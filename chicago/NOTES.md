@@ -23201,3 +23201,1108 @@ All runtime, default OFF: **CHI_C662** (menu layout), **CHI_C662_MEGA** (MEGA HO
 - **Next (C634 owner):** extend RAMF with the scratchpad and the plugin's host statics in the surface path (d2sf borrowed scratch /
   water cache, c638 state), or bisect plugin per-query features on this exact route (Chicago, ALL BUSES, CHI_C666_TW=1 = a ~50 %
   repro in 3 min).
+
+## #232 C670 one-click install: design + self-sufficient repo + fresh-clone build proof (Infrastructure #232, 26.11.; brief devtest/_strategy/brief_installer.md + Strategy changes 16:05 / 16:07 / 16:11 / 16:14; devtest/infra232 (tools/: bare.cmd = Windows-default env, build_fresh.cmd, build_shell.cmd, mkref.sh, nolto.sh, patch_cmake.py, patch_main.py, wl.py), fresh root devtest/infra232/fresh, downloads dlc/, port 4466 unused so far (no game run))
+- **Target experience (updated by the user's 26.11. changes; supersedes the brief's steps 2-5):** download 'Driver 1 Pro Installer.zip' ->
+  'Install Driver 1 Pro.bat' opens a graphical wizard (PowerShell + WinForms, console hidden): Welcome (what happens, disk use, no discs
+  needed now, first setup needs internet ~260 MB) -> install folder (default %LOCALAPPDATA%\Programs\Driver 1 Pro, per user, no admin)
+  -> progress (plain steps + bar) -> Finish ('Start Driver 1 Pro', desktop + Start-menu shortcut, 'Uninstall Driver 1 Pro.bat' + an
+  HKCU Apps entry). NO disc question. The shortcut opens the C653 launcher (a SHELL exe without game code); its first-run guide does
+  tools check -> Driver disc -> Driver 2 discs -> BIOS -> Prepare (= game build from the Driver disc + the Driver 2 cities package,
+  progress + plain status) -> PLAY. Second asset 'Driver 1 Pro Portable.zip': unzip anywhere, start 'Driver 1 Pro.exe' (the same
+  shell); its launcher checks the tools and offers 'Install required tools' (same pinned downloads, into the folder) or, if impossible,
+  what is missing + the official link + Re-check. Update = run the installer again (or the launcher's update check later): tools /
+  kit refreshed, saves / settings / discs kept, Prepare runs again when the code key changed (setup_chicago binding + backend state).
+- **Downloads (driver_personal/install/pins.json, all SHA-256 checked, refused on mismatch):** Python 3.13.15 embeddable 11 MB
+  (python.org) + pip 25.2 / NumPy 2.3.0 / Pillow 12.3.0 / SciPy 1.18.1 wheels ~35 MB (pypi.org; = the dev PC's versions, so the
+  converter is bit-identical) + driver-recomp v0.3.6 windows zip 30 MB (github.com/alexbeavs-ps1-ports, sha 57d50b40) + build tools
+  cmake-clang-v1 1.0.14 210 MB (the pack driver-recomp itself fetches; github.com/RetroPortingToolKit/RetroPorting-Toolchains, sha
+  28da9742; CMake 3.31.12, Ninja, LLVM 22.1.8 mingw, SDL3 3.4.10, zlib). Total ~287 MB. Configure needs NO further download (libchdr
+  vendored in psxrecomp, SDL3 / zlib from the pack). No Vulkan SDK: kit/vulkan = Khronos C headers (Apache-2.0 OR MIT, 1.4.363) +
+  kit/shaders = this tree's glslc output (runtime/shaders -> vk_shaders_spv.h, C198 clean-room set -> 92 .inc; both re-derived from
+  the current sources with glslc and byte-equal); the renderer loads vulkan-1.dll dynamically (VK_NO_PROTOTYPES), no import lib.
+- **Layout (everything inside ROOT, uninstall = delete the folder + shortcuts + the HKCU entry):** ROOT = upstream zip + kit overlay +
+  driver_personal/ (our repo snapshot) + tools/{python, cmake-clang-v1, ccache, downloads, state/*.done} + disc/ (SLUS_008.42.orig /
+  patched / SYSTEM.CNF only, the 750 MB image is NOT copied: the backend reads the boot exe from the player's image itself) +
+  generated/ + the game build folder + install_log.txt. Nothing in %LOCALAPPDATA%: RETCOMM_TOOLCHAIN_DIR / _CACHE / RETCOMM_DATA_HOME
+  and CCACHE_DIR point into ROOT (the pack's ccache otherwise writes %LOCALAPPDATA%\ccache). Python is self-contained: python313._pth
+  = zip, '.', Lib\site-packages, import site (no PYTHONPATH / registry / other Pythons) + sitecustomize.py puts a script's own folder
+  first on sys.path (the ._pth mode drops it; setup_chicago / convert import siblings).
+- **Backend (shared by wizard, portable launcher and Prepare):** install/bootstrap.ps1 (PowerShell 5.1 only: Python download + set-up,
+  then backend.py tools) and install/backend.py (`tools` = upstream zip, kit overlay with base-hash check, wheels via the pip wheel
+  `--no-index`, toolchain; `check` = one JSON line for the launcher; `build-game --disc CUE [--bios BIN]` = boot exe from the image ->
+  exe_patches.py --apply (writes c209_textref.inc) -> psxrecomp_cli generate -> rebuild (ThinLTO + lld like build-wip,
+  -DPSX_VK_PREBUILT_DIR, -DPSX_PYTHON) -> copies install/defaults.env next to the exe). UI protocol on stdout: '@@STEP i/N text',
+  '@@PCT n', '@@INFO', '@@DONE', '@@FAIL <plain text>'; details only in ROOT\install_log.txt. Re-run continues (per-step markers keyed
+  by pin / kit hash). Errors are plain sentences (no internet -> 'needs an internet connection (about 260 MB)', hash mismatch ->
+  'damaged or changed, try later', unknown framework base -> 'delete psxrecomp and run setup again').
+- **Repo self-sufficiency (the #231 gaps, all closed by install/kit, 265 files 8.8 MB, source / config only):** make_kit.py compares
+  the dev tree with the pinned upstream zip and writes kit/overlay = every changed or new file of psxrecomp/ (153 incl. beetle_rhi MIT
+  vendored, beetle_shim, shaders_rhi_cleanroom sources, gpu-renderer builtin manifest) and recomp-ui/ (C653 / C661 launcher sources:
+  launcher_c653*.{h,cpp,inl}, launcher_c661.inl, launcher_c653_discs.h + the hooked files) + CMakeLists.txt + game.toml template (31
+  mod_function_entry_funcs, prelaunch; the disc roster dropped) + seeds/ghidra_funcs.txt (94 extra addresses) + the driver.personal
+  preloaded manifest; overlay.json = upstream sha (null = new) + kit sha per file. Whole files instead of runtime_patches/*.diff: no
+  patch tool and no order question (the 31 diffs stay as history; the kit is the source of truth for installs). `make_kit.py --check`
+  = stale list (run before every commit / release; excludes generated/, *.BIN, build outputs, caches).
+- **Shipped defaults (no 190-line bat):** install/gen_defaults.py writes install/defaults.env from probes.json run_env (default probe
+  'd2 cities 61', 193 keys = exe b72209b2; --check for staleness; test aids refused). main.cpp C670 c670_load_default_env(): first thing
+  in main(), reads <exe dir>/driver1pro_defaults.env, sets every key not already in the environment (env wins), no file = no-op; test
+  (fresh no-LTO exe, hidden, --headless): '1 default switches ... (1 already set)', bad line ignored. runtime.cmake C670 block:
+  PSX_VK_PREBUILT_DIR -> kit headers + SPIR-V instead of the SDK / glslc; unset = the SDK path unchanged. Both in the tree (additive,
+  inert for dev builds), WORKLOG 26.11.
+- **Proof (Step 2), bare environment (tools/bare.cmd: PATH = System32 / Windows / Wbem / PowerShell, only Windows' own variables; no
+  Python / git / cmake / glslc / clang visible; only C:\Windows\py.exe exists on this PC, so -DPSX_PYTHON pins our Python), fresh root
+  = upstream zip + git clone of driver_personal HEAD ff03679 + install/ (not committed yet):** bootstrap + `tools` 35 s with the
+  downloads cached (pip install 21 s); `build-game` with the user's Driver disc + SCPH1001 (read-only): boot exe + patches 0 s,
+  generate 3 s (53 shards), compile + ThinLTO link 57 s (20 threads, empty ccache). Results vs the tree: generated/ (56 files),
+  psxrecomp/generated (BIOS C), disc/SLUS_008.42 (39cbfc7d) and c209_textref.inc **byte-identical**; all 211 object compile commands
+  (FLAGS + DEFINES) identical; non-LTO pair (tree private build devtest/infra232/ref_nolto vs fresh build-nolto): 209 / 211 objects
+  identical, the other two = crash_trace.c (__DATE__ / __TIME__ build stamp) and mod_runtime.cpp (#230's C634 test aid added to the
+  shared tree at 16:20, after the kit snapshot; make_kit --check lists exactly that file + the C670 runtime.cmake block).
+  The ThinLTO exes (fresh f39a37cf vs tree private build cbd871b0, same size 41 220 608) differ in layout only: ThinLTO names promoted
+  locals '<sym>.llvm.<hash of the module path>' and the path differs (D:\...\ vs D:\...\devtest\infra232\fresh\), which shifts the
+  symbol table / section layout; no path strings are in either exe. Not probe 60 / 61's exe: driver_personal HEAD moved on after
+  b72209b2 (driver_chicago.c and c664_snd.c edited after build-wip's 01:34 build; probe 60 0a7b396b is older still).
+- **Disk use (measured, fresh root):** tools/cmake-clang-v1 795 MB, tools/python 226 MB (SciPy / NumPy), downloads 287 MB (deletable
+  after setup), psxrecomp 88 MB, driver_personal 41 MB, recomp-ui 15 MB, generated 61 MB, game build folder 98 MB, ccache 68 MB, disc
+  1 MB -> ~1.4 GB without the download cache; + the Driver 2 package / setup cache (~1 GB, setup_chicago) -> plan ~3 GB free + the
+  player's disc images.
+- **Launcher shell:** the same CMake project with -DPSXRECOMP_FORCE_SETUP_HOST=ON = upstream's 'setup host' (no game C, no BIOS C,
+  psxrecomp_codegen_host + our codegen_setup.c; main.cpp forwards to the product build when it exists). `backend.py build-shell` (bare env, ccache in ROOT): 31 s, 24.5 MB exe, our plugins link without game C. Started hidden (LNG_HIDDEN, PSXRECOMP_NO_FORWARD=1 because the fresh root already holds a game build): the C653 first-run wizard comes up as is ('Welcome! Let's get your game ready', 'Driver disc missing') -> shot devtest/infra232/shots/shell_first.png (viewed). So the shell route works; what is missing is only the Prepare wiring below.
+- **Open gaps (not done in this step):** (1) C653 inside the shell: the wizard must run in setup-host mode with a 'tools' step and a
+  Prepare that runs backend build-game, then setup_chicago (today Prepare runs only the prelaunch package build; recomp-ui C653 code
+  work). (2) The player's Driver 2 package recipe: setup_chicago AUTO_RECIPE / AUTO_PACKAGE is the probe-45 recipe; probe 61's package
+  env adds 29 switches (C301 stars, U2 XA / FMV / cutscenes, C367 skies, C386 / C483 / ... _EXE package words, C651_FLAT, C667_LEV ...)
+  and 11 prebuilt inputs (LA day, the D2 city levels, car packs, C277 / C309 data) made by var_* chains -> a player's Prepare today
+  builds an older package than the probe. Needs a 'player recipe = approved probe' generator (own row). (3) Wizard (A), .iss + CI
+  workflow + CODE_SIGNING_POLICY.md + SignPath draft (B), portable zip, release zip builder, README Install section.
+- **SignPath eligibility (B4, from signpath.org/terms 26.11.):** conditions: 'OSI-approved Open Source license ... for all components',
+  'may not contain any proprietary, non open-source component', the signing team maintains all source + build scripts, binaries built
+  from source in CI verifiably, uninstaller, code-signing-policy page with the credit line, MFA, roles. Our parts: driver_personal GPL-3.0
+  (OSI); recomp-ui MIT (OSI, incl. our C653 / C661 launcher files); retcomm-rbengine / recomp-net MIT; beetle_rhi MIT / ISC; Vulkan
+  headers Apache-2.0 / MIT; Python PSF; LLVM Apache-2.0-LLVM; **psxrecomp (runtime, recompiler, CLI, runtime_patches, kit overlay of
+  psxrecomp files) = PolyForm Noncommercial 1.0.0 = NOT OSI**. The launcher shell exe links the psxrecomp runtime (main.cpp etc.) ->
+  not signable. Options: (a) sign only 'Driver 1 Pro Setup.exe' (Inno Setup + our GPL scripts; it downloads driver-recomp and builds the
+  shell on the player's PC); SignPath judges the PROJECT, and the repo carries PolyForm files (runtime_patches/, install/kit/overlay/
+  psxrecomp) -> likely refused unless the installer lives in its own GPL-only repo whose download of our PolyForm kit is 'upstream';
+  (b) a separate repo 'Driver-1-pro-installer' (GPL, installer + backend only, fetches the kit / framework at install time) = the
+  cleanest chance; the portable zip (prebuilt shell) stays unsigned; (c) no SignPath: unsigned + SmartScreen 'More info -> Run anyway'
+  in the README, or a paid OV / Certum open-source certificate later (not bought). Honest view: (b) is the only variant that fits the
+  'all components OSI' rule, and even then SignPath may count the downloaded framework.
+
+### #232 round 2 (26.11. evening): launcher Tools / Prepare in the shell, bat + WinForms setup, portable zip, release builder, README, SignPath prep (Strategy decisions: Q1 prebuilt shell yes, Q2 unsigned now + SignPath option (b), Q3 C671 separate (#233), defaults = probe 60)
+- **Defaults:** install/gen_defaults.py --probe 'd2 cities NN' (default 'd2 cities 60' = the last approved); CHI_C653 / CHI_C661 are
+  installer-owned and dropped (probe 60's bats carried CHI_C653=0 only for the remote-desktop report): 181 switches, exe 0a7b396b's set.
+- **Installed layout:** ROOT = 'Driver 1 Pro.exe' (the shell) + assets/ + game.toml (kit template) + bios.cfg (empty = free OpenBIOS, and
+  it stops upstream's BIOS search outside the folder) + driver1pro_install.txt (marker) + driver_personal/ + LICENSE.txt /
+  LICENSE-psxrecomp.txt / NOTICE.txt / README.txt; tools/ (Python, toolchain, state, downloads); the game build is **ROOT/game** (not
+  'build-release': the dev tree's guards refuse that name, and upstream's walk-up must never reach a dev tree, see the incident).
+- **Launcher (recomp-ui C653 install mode, shared tree, inert outside an install):** RecompLauncherC653Config.install_root / autoplay.
+  main.cpp: install mode when <exe dir>/driver1pro_install.txt + driver_personal/install/backend.py exist -> prelaunch =
+  '"ROOT\tools\python\python.exe" -u "ROOT\driver_personal\install\backend.py" prepare --root "ROOT"'; the shell forwards ONLY to
+  ROOT/game (DRIVER_RECOMP_PROJECT_ROOT / _BUILD_DIR pinned; not built = PSXRECOMP_NO_FORWARD); '{python}' in a game.toml prelaunch =
+  the install's Python (the kit template uses it, so the built game's own city check also runs on a bare PC; a moved portable folder
+  keeps working). Wizard: step id 7 'Tools' shown after Welcome (rail order 0,7,1..6; Next / Back follow the order; 7 steps unchanged
+  without install mode): file checks (python, wheels, upstream, kit, toolchain markers), 'Install required tools' = hidden
+  'powershell -File bootstrap.ps1 -Root ROOT' with the @@ progress protocol, failure = the backend's plain text + the official pages +
+  'Try again' / 'Check again'. Prepare = backend prepare ('Build your game': game 0-10 %, cities 10-100 %; the BIOS picked in the
+  launcher goes to generate --bios via C670_BIOS); PLAY = start ROOT/game's exe with --launcher + CHI_C653_AUTOPLAY=1 (its launcher
+  presses PLAY once its checks are done) and quit. Mods / Settings / main screen are not offered by the shell (they belong to the game).
+  Test hooks: c653:tools:install|check.
+- **Backend:** `prepare [--check] [--recipe]` (check: 0 ready / 10 due / 20 tools missing): roster sync back from ROOT/game/game.toml,
+  game key = kit + plugin sources + exe patches + seeds + mod_function_entry_funcs + defaults (+ BIOS); build-game when due, then
+  setup_chicago --mark (binding) and the player's settings / BIOS carried into ROOT/game; then the cities (setup_chicago --auto,
+  progress relayed). Recipe hook for C671: --recipe or install/recipe.txt -> CHI_PLAYER_RECIPE. Update path: a new kit re-extracts the
+  upstream zip, re-applies the kit (own files simply replaced) and moves a stale ROOT/game exe aside (Prepare due).
+- **Setup (A, the release):** 'Install Driver 1 Pro.bat' -> hidden PowerShell -> install/setup/install.ps1 (WinForms: Welcome with disk /
+  internet / no-disc text, folder (default %LOCALAPPDATA%\Programs\Driver 1 Pro, free-space line, 'Also download the tools now'),
+  progress (robocopy of the payload, bootstrap.ps1 with its @@ lines read from a temp file by a timer, retry / skip dialog), Finish
+  ('Start Driver 1 Pro now'); desktop + Start-menu shortcuts (+ 'Uninstall'), HKCU Apps entry with EstimatedSize; refuses while the
+  game runs from the folder; update = same folder, player files kept). uninstall.ps1 (copies itself to %TEMP%, asks, can keep the
+  memory cards in Documents\Driver 1 Pro saves, removes shortcuts / Apps entry / folder). Test switches: -Quiet, -TestShortcuts
+  (shortcuts into ROOT\_test_shell, Apps entry under HKCU\Software\Driver1ProTest), -ShotDir (pages drawn off-screen, never shown).
+- **Release builder:** install/make_release.py --shell <build-shell> --repo <clean publish copy> -> 'Driver 1 Pro Installer.zip' and
+  'Driver 1 Pro Portable.zip' (20.9 MB each, 1171 / 1166 files) + release_manifest.json; refuses a shell not built as a setup host or
+  holding generated code, disc / level / audio / image / BIOS file types, generated/ or work/ paths; personal-string check with the
+  pattern from outside the repo (--private-re / D1P_PRIVATE_RE; the pattern itself must not be in the repo, build_clean.sh would flag
+  it). NOTICE.txt: no game files, non-commercial (PolyForm) notice, licences, credits, what is downloaded.
+- **README:** Install = the two downloads, no prerequisites, internet once (~290 MB), SmartScreen 'More info -> Run anyway', update,
+  uninstall; Playing lists the 8 wizard steps; FAQ for tools / Prepare failures; Building from source points at install/.
+- **SignPath (B, prepared, inactive):** install/signpath/ = the future GPL-only installer repo: Driver1ProSetup.iss (Inno Setup 7.1.1,
+  per-user, downloads the portable release pinned by SHA-256, optional tool download, uninstaller with save backup; compiles: 2.1 MB with
+  the portable ISCC devtest/tools/inno-7.1.1, the temporary per-user install removed again, no registry left), github/workflows/
+  build-installer.yml (tag build, pinned Inno download + SHA-256, SignPath step commented, draft release), release-pins.json,
+  CODE_SIGNING_POLICY.md (credit line, roles, MFA, privacy, what is signed). Draft application devtest/_strategy/publish/
+  signpath_application.md (states the PolyForm component of the main project openly).
+- **Tests (devtest/infra232, bare environment = Windows-default PATH and variables only; hidden + silent; port 4466):**
+  portable zip -> launcher Tools step -> tools installed by the launcher in 44 s (downloads seeded from dlc/ = the same pinned files,
+  verified from the official sites once: python.org 11 MB, pypi 35 MB, GitHub 30 + 209 MB) -> discs picked in the wizard -> Prepare:
+  game build 55 s (boot exe 0 s, patches 0 s, generate 3 s, compile 36-40 s on 20 threads, binding 5 s), then the cities: Chicago day
+  converted (8 min), Chicago night FAILED: the HEAD setup_chicago reads design/out/SKYMOON_24.png, a dev-only file (git-ignored) ->
+  exactly C671's gap (#233's recipe.py generates it from the disc). Without Driver 2 discs build_package needs d2_VOICES2.BLK -> also
+  fails (C671). Installer -Quiet (bare env, seeded): 36 s; shortcuts + Apps entry checked; uninstall -Quiet: 4 s, folder / entry /
+  shortcuts gone, nothing on the real desktop / Apps list. Update over port2 (new kit): cards, roster game.toml, mods state byte-equal,
+  stale game exe moved aside, Prepare rebuilt it (found a kit-update bug on the way: own files of an older kit were refused -> fixed,
+  backend step_kit). Sheets (viewed): shots/p1_tools.png, p1_tools_a.png (tools progress), port2_prep12.png (Prepare 'Building your
+  game', part 2 of 16), setup_sheet.png (the 4 setup pages). Disk: tools only 1.45 GB; + game + Chicago day 1.8 GB.
+- **c190 on the installed copy: not passed yet.** runner --reuse on port2/game (runner BASE_STATE written there): boots (181 default
+  switches loaded), Take a Ride Miami, 1003 frames recorded, then 'game exited while waiting for replay restarted' (exit in the BIOS
+  area, frame 12290). The copy has NO driver.chicago package (C671 gap above), while the shipped defaults (probe 60 run_env) assume the
+  probe package -> to repeat once C671 gives the player package; not investigated further.
+- **INCIDENT (26.11. ~16:42, mine):** the first shell test in devtest/infra232/port1 had no own psxrecomp/ yet; upstream's codegen host
+  walked up from the exe folder to the app root and forwarded to the frozen build-release exe, which ran hidden ~1 s under my test
+  script (old launcher, no PLAY) and quit; no file in build-release or saves changed (mtime check), only the app root's
+  psx_last_run_report.json was rewritten. Fixed before any further test (install-mode shells pin their root, never walk up). Also
+  upstream's first-run BIOS adoption walks up (adopted the app's psxrecomp/bios path into the test copy's bios.cfg): payload ships
+  an empty bios.cfg.
+- **M8:** host-only (installer, launcher shell, backend run on the PC; a PS1 disc has none of it).
+### #232 round 3 (26./27.11.): end-to-end with C671's recipe, resource policy, live progress, final checks
+- **Default recipe** install/recipe.txt = 'd2 cities 60' (61 = one-line change once the user accepts probe 61). The built game's own
+  prelaunch (kit game.toml template) = '{python} driver_personal/install/backend.py prepare --root .': recipe-aware; called from
+  ROOT/game it only prepares the cities (that exe is running and current). backend `prepare --game-only` splits the compile (build
+  slot) from the long conversions (convert slot).
+- **Polite by default (resource policy 26.11.):** backend lowers itself to BELOW_NORMAL (never raises an IDLE parent), compile jobs
+  cores/2 in 2..8 (CMAKE_BUILD_PARALLEL_LEVEL, ninja -j), city conversions cores/4 in 1..2 (CHI_RECIPE_JOBS; SHARED additive line in
+  #233's recipe.py default_jobs, unset = unchanged); D1P_JOBS / D1P_CONV_JOBS override (tests: 4 / 1). Children get stdin=DEVNULL.
+- **Live progress (Strategy UX):** backend.cities ticker every 5 s: 'Driver 2 cities: part 7 of 16: Chicago by night, running for
+  3 min', percentage moving inside the part (recipe order via recipe._schedule, typical seconds from recipe 'cost' or a per-city
+  table); a finished part: 'N of 16 parts done; now <next>'. Launcher (install mode): spinner next to 'NN% - running for N min',
+  '@@STEP' no longer lifts the bar (it jumped to 80 % at step 5/5), CHI_C653_TEST_PRELAUNCH also works in install mode (UI frames).
+  Frame (viewed): devtest/infra232/shots/live_b.png (stand-in lines of the real format in an empty portable copy).
+- **Kit states:** the final checks ran on install/kit overlay.json **f1b4c6a740468589** (tree 27.11. ~00:25, after #234's C674 / C675;
+  make_kit --check clean then). Earlier: 11e40531 (20:18), 7944efbd (21:1x), 0fb14028 (00:13).
+- **End to end (inst2, bare environment, hidden + silent, every heavy step through slot.py):** installer with REAL downloads (python.org,
+  pypi, GitHub; all SHA-256 ok) -> update to the final release (exit 0) -> game build -> cities recipe 60 (1 conversion; 6 parts
+  cached from the first run, 10 converted; 954 ticker lines) -> 'DONE Your game is ready', package with recipe_stamp.txt.
+  No timing claims: user game / other agents running.
+- **Hand-over (tools/handover.py):** shell started with CHI_C653_AUTOPLAY=1 -> forwarded to ROOT/game -> its launcher pressed PLAY
+  -> heartbeat frames 347 -> 678 -> 1004: PASS. **Guard (tools/guard_noforward.py):** PASS (no forwarding, no outside BIOS).
+- **c190 x5 on the installed copy** (runner --reuse on inst2/game, port 4466, runner BASE_STATE, the runner's env = the installed
+  defaults + CHI_CARPACKS flag; without them the runner stalls on the car-pack select / C562 start-point screens = runner setup, not
+  the game): **4 / 5 exact**; run 3 (20261127-060355): cheat words equal, replay diverged at frame 1457 in AI car 4 only (player
+  identical) = the C634 host-state class (#230), not investigated here. A reference (same env on a dev build) would tell whether the
+  install differs at all.
+- **Mistakes:** the launcher-driven Prepare sat idle ~2.5 h holding the convert slot (a hidden launcher gets no prelaunch; after the
+  hand-over nothing ran) -> backend driven directly since; the 16:42 forward incident (round 2).
+
+## #233 C671 player recipe = the approved probe (Infrastructure #233, 26.11.; brief from Strategy; devtest/infra233 (tools/: replay.py = a probe's package build re-run like publish_playable, cmp.py, audit/sitecustomize.py = file-open audit hook, audsum.py, sync_fresh.py, proof.sh, low.py, wl.py), fresh root devtest/infra233/fresh = copies of the 4 disc images + game.toml + driver_personal as git gives it (tracked + new not-ignored files: no chicago/work, no design/out); no game run, port 4467 unused)
+- **Problem (#232):** setup_chicago's AUTO_RECIPE / AUTO_PACKAGE = probe 45; probe 61's package env names 11 prebuilt inputs in
+  chicago/work (16 var_m61 levels, LA day, car packs, Miami decks level + table, C309 tracks) and build_package reads ~130 more
+  work/ files by fixed name (U2 sim / speech / pedestrian data, Interview lows, C206 user pictures). None exist on a player's PC.
+- **Tool (chicago/recipe.py, new):** `python recipe.py gen "d2 cities 61"` (dev PC) -> chicago/recipes/d2_cities_61.json:
+  levels (probe basename -> the exact converter env = the ENV line of the conversion log that wrote it, or wrote a byte-identical
+  file: var_m61_hav/vegas = copies of #217's var_infra217_on_*; expected md5), products (PRODUCT_RULES: script steps on the
+  player's discs), pre (before the conversions), frozen (recorded small data), work (WORK_RULES: files build_package reads from
+  chicago/work by name), external (no disc holds them), package (build_package env with '@level/NAME' / '@product[/NAME]'),
+  expect (md5 of every file of the probe's published package; city.json by Extra-draw file NAME, it records source paths and the
+  game never reads it). A probe input without a rule fails `gen` loudly. Player side: `python setup_chicago.py --recipe NAME|FILE
+  --out ROOT [--personal MANIFEST] [--jobs N]` -> ROOT/driver.chicago/0.1.0 (atomic swap) with '@@STEP i/5', '@@PCT', '@@INFO',
+  '@@DONE', '@@FAIL' (backend.py protocol); `--auto` (prelaunch / backend.cities) uses a recipe when CHI_PLAYER_RECIPE names one
+  (#232's hook, name or file) or when the installed package carries recipe_stamp.txt (so the game's prelaunch never falls back to
+  AUTO_RECIPE); then it prints the legacy lines backend.cities relays ('[i/16] Chicago by day', 'Los Angeles by day', 'car packs',
+  'installing the package'). Stamp = recipe file + every chicago / design script + disc input md5s + optional Euro Demo disc +
+  disc/SLUS_008.42 + the exe md5. The binding guard (marked exe) is unchanged. Neither env nor stamp = the old AUTO_RECIPE path
+  unchanged (dev builds / build-dev never carry recipe_stamp.txt). Cache <setup cache>/out/recipe/: levels by role + key (converter
+  sources + env + input md5s; 60 and 61 share Havana / Las Vegas), products by key (old builds pruned).
+  Conversions run in parallel (default: free memory / 2.5 GB, <= cores / 2, <= 4; one conversion = 0.6-1.2 GB working set), per
+  city day first, then night + Extra-draw day, Extra-draw night last (the converter's pickle caches are written unlocked); level
+  keys are computed in the main thread (modulefinder is not thread-safe: a KeyError in importlib's cache invalidation).
+- **Rules (each proven byte-identical against chicago/work in the fresh root):** LA day = `CHI_C501_LADAY=1 polish_laday.py`
+  (var_design_la_day_15); car packs = polish_carpack.py --d1 all with CHI_POLISH_IV7=grey, D1AIRULE=1, C651_PICKUP=1 + make_lowpoly
+  --slim --inplace (var_infra217_carpacks, 74 / 74 files); Miami decks = c277_decks.py --resident -> c311/c311_walls.py ->
+  c343/c343_level.py -> c377/c377_boxes.py (v6 level) and c343_ramps.py on v5 with C377_GROW=500 C377_RAMP_W=1900 (c377_decks_v3.bin
+  + .json); work: simdata.py x4 (u2_world / lcf / CUT files / d2sf), xaspeech.py (25 u2_xa), cutpeds.py --pedpal, design/lowpoly/
+  make_interview.py (c227_iview_lows.bin); pre: SKYMOON_24.png = Driver 2 Chicago day's SKYMOON (page 2, 224,0) LANCZOS-resized to
+  24 x 24 (= Design's 14.10. design/out files pixel for pixel; `recipe.py moon`); frozen: work/c557_walls_rio.json (#188's list
+  from var_infra188_r3_rio_day; today's converter gives that floor 6 of 549 different edges, so only the recorded list reproduces
+  probe 61's Rio).
+- **Player-PC breakages found and fixed (shared, additive, same output on the dev PC):** devtools/u2/simdata.py opened the D2 disc
+  at this PC's D:/recomps/games path (now the registered disc) and wrote an EMPTY u2_cut<n>.R for the 7 missions without a CUT file
+  (now none; the runtime's u2_file treats 0 bytes as absent, so no behaviour change); c311/c311_walls.py + scan_boxes.py imported
+  from / read this PC's chicago/work by absolute path (scan_boxes ignored the level it was given and read work/var_infra88_v3 +
+  c277_decks_v1.bin: on a player PC the chain died; now C311_LEV / C311_BIN from c311_walls, defaults unchanged); design/out/
+  SKYMOON_24.png is git-ignored = every night conversion with CHI_NIGHT_MOON=1 (also the old AUTO_RECIPE) crashed on a player PC
+  (now the moon pre step); polish_carpack reads disc/SLUS_008.42.orig (recipe makes it from the disc when missing; backend makes it
+  too). Hidden runs: child processes need stdin=DEVNULL (WinError 6 without a console).
+- **Proof 'd2 cities 61' (fresh root, audited):** 16 / 16 levels md5-identical to work/var_m61_*; all products identical; package
+  vs devtest/_probe_pkgs/probe_d2_cities_61: **423 / 478 files identical**, the other 55 = only the inputs no disc holds: 20 C309
+  (12 attract .trk / .fx / .ped REDRIVER2 recordings + 2 pallets + 2 effect textures + 4 C665 .rpl, all inside the CHI_C309_TRACKS
+  block), 27 u2_cutped / u2_cutcar (REDRIVER2 recordings), 2 C206 (NEWTOWN.bin missing, D2CITIES.bin differs: the user's own
+  beta-frame / box-cover pictures), 6 zero-byte u2_cut<n>.R (dev work/ leftovers of the old simdata bug, absent now = same
+  runtime result). File-open audit of the whole run (every Python process): no file outside the fresh root was read (Python's
+  own library aside). Times (this PC, 20 threads, 7-9 GB free, another devtest game running): 16 conversions 9 923 s CPU, ~61 min
+  wall at 3-4 parallel; discs + products 15 s, package 25 s; a re-run with everything cached 28 s.
+- **Replays (dev tree, work/ inputs, today's code):** probe 61's package re-built exactly like publish_playable = 478 / 478
+  identical (build_package deterministic). Probe 60's = 471 + 4: manifest.toml patch words (exe_patches.py changed 26.11. 02:26,
+  after probe 60's 25.11. 03:54 package = today's exe's patch list) and the 4 C665 .rpl (build_package's C665 block of 25.11.
+  20:13). Probe 60 can only be reproduced as 'today's code + probe 60's inputs'.
+- **Proof 'd2 cities 60' (same fresh root, after 61: Havana / Las Vegas shared from the cache, 8 Chicago / Rio conversions):**
+  16 / 16 levels md5-identical to work/var_m60_* (today's converter + the 24.11. ENV lines); package **419 / 471 identical**, the
+  other 52 = 16 C309 + 27 cutped / cutcar + 2 C206 + 6 zero-byte CUT files (as above) + manifest.toml (patch words: code drift,
+  see the replay). Audit: no read outside the fresh root. Times: 8 conversions 4 103 s wall (Rio ~19-38 min each under load),
+  products 14 s, package 28 s. A final-code re-run of 61 (all cached): 29 s, same 423 / 478, no outside read.
+- **Interface for #232:** backend.cities already sets CHI_PLAYER_RECIPE from `prepare --recipe NAME` and runs `setup_chicago.py
+  --auto --build-dir GAME_DIR [--check]` (exit 0 current / 10 due): that now builds the recipe (name 'd2 cities 61' or a file) with
+  the lines backend relays; `--mark` after build-game stays required (unmarked exe = skipped, as before). Standalone:
+  `setup_chicago.py --recipe 'd2 cities 61' --out ROOT --personal GAME_DIR/mods/packages/driver.personal/1.0.0/manifest.toml`
+  with '@@' lines. Cache and logs go to <setup cache> (CHI_SETUP_CACHE / ROOT/setup_cache). A new approved probe = `recipe.py gen
+  'd2 cities NN'` on the dev PC (fails on an input without a rule), commit the recipe file, point #232's default at it.
+- **Open (Strategy):** (1) frozen c557_walls_rio.json (45 KB of edge coordinates) in the repo's recipe file: OK? (else Rio is
+  converted from a regenerated list: 6 wall slabs differ from probe 61); (2) the externals: C309 / C665 demos need REDRIVER2-
+  recorded tracks (options: C665 without .trk, i.e. pool / start / end from the disc's .rpl = engine work behind a switch, recommended;
+  or REDRIVER2 on the player's PC; or no D2 demos), cutscene pedestrians / M23 cars (same; or u2_carsim only), C206 Newtown + D2
+  cover (Design-made original pictures, recommended, or LA's / D2's front-end picture); (3) #232's default recipe: 'd2 cities 61'
+  (exact) vs 60 (approved, but only reproducible with today's code).
+
+## #230 C634 replay divergence: the non-replayed input = C237 host cop-map state carried from the live run into its replay (Infrastructure #230, 26.11.; brief61_common; devtest/infra230 (env230.py / run.sh / lane.sh / loop.sh, c634ana.py / c634ph.py / c634raw.py / c634new.py / c634full.py / hlog.py, burn.py), private build devtest/infra230/build (the tree), copy infra230, port 4464, one instance, headless + silent)
+- **Repro (#224 r3):** probe-61 env + CHI_C666_TW=1 (+ CHI_C638 from the env), c190_replay Chicago CHEATS=inv,buses: FAIL 5 of 10
+  instrumented runs here (split f611 / 647 / 647 / 663 / 668), always a pursuing police-slot bus.
+- **New test aid PSX_C634=1 (runtime, mod_runtime.cpp, default OFF, inert; runtime_patches/c634-runtime.diff):** records every
+  host input a plugin gives the guest, per game frame, to c634_<pass>.bin in the cwd: each function-entry plugin call (hook, ra / a0 /
+  sp, number + hash of its guest writes, register hash before / after; PSX_C634_WFN=fn+fn: full write lists), each vblank plugin call,
+  guest vblank edges, and at PSX_C634_SNAP functions (before their plugins) RAM / mod-memory hashes per 1 KB + scratchpad + GTE;
+  PSX_C634_RAW=addr+len.. raw words, PSX_C634_FULL=lo+hi whole RAM + mod memory (c634full_<pass>_f<f>.bin). PSX_C634_LO / _HI frame
+  window, PSX_C634_FC frame-counter word (Driver 1's 0x800970D8). Known limit: a vblank that fires INSIDE an entry hook (C211's CD
+  pump at GlobalTimeStep) resets the write counter of that hook call (it then shows 0 writes).
+- **What the recorder showed:** physics-phase plugin streams live = replay except IRQ placement; RAM differs live / replay in many
+  places that never matter (render lists, scratchpad, GTE, the cell objects' draw stamp byte +0xC, stale car slots 14-17 and stale
+  0x800BC0xx entries left from the live run, sound channels = C669 pitch / camera-relative car sound, pad bytes). The first
+  physics-relevant difference: C237's OVR target of the bus's cop slot (0x80093820 / 24, written by c129_timestep_entry ->
+  c237_frame) at f646 with all guest inputs equal -> host state. CHI_C634_HLOG=1 (c237_pathfind.c, new test aid: per frame a hash of
+  omap / distance cache / dunyet + heap, pathFrames, cells, target, dlog; =2 also every WunCell's 16 results): first split f599 =
+  s237_pathFrames (live 0, replay 9) with omap / dc / dun equal -> the search restart test `heap[1].dist - maxret > 3000`, maxret over
+  s237_dlog[0..7].
+- **Cause:** c237_init (= REDRIVER2 pathfind.c InitPathFinding) sets distanceReturnedLog only at even indices (`dlog[i++] = 18000` in
+  a loop that also steps i) -> the odd entries keep whatever the previous run left. A live Take a Ride starts with the process's zeros;
+  its Quick Replay starts with the live run's last values -> maxret differs -> the cop map restarts its search on other frames ->
+  another distance map -> another WibbleDownTheRoad target -> the pursuing cop steers differently and the replay splits inside one
+  frame although all guest RAM was equal (C634 class). Any change of the bus's motion (C666_TW inertia) changes which frames hit the
+  restart test, so it showed up with C666_TW. Same mechanism for every Driver 2 city with a pursuing cop (C237 is D2-only, default ON).
+- **Fix CHI_C634=1 (runtime getenv, default OFF):** c237_init sets the odd dlog entries to 0 (= a fresh process: the first live run
+  is unchanged) and clears the heap / cells; every restart (level start, replay, rewind) then starts from the same host state.
+  Host-only like C237 itself (M8 list: C237).
+- **Host timing (brief point 2):** no wall-clock / host-speed read feeds game logic in this path: vblank, timers, CD sector timing are
+  guest-cycle driven (psx_cycles.c / interrupts.c / cdrom.c apply_read_speed; cdrom host_ms only feeds the burst statistics,
+  frame_pacing only sleeps the host); C211's CD pump runs guest time at the same guest point each frame. The 'rarer with heavy
+  logging' effect = the runner's wall-clock driving (set_input timing) makes every live run a different drive; the replay split
+  itself is a pure function of the live run + the stale host state.
+- **Other host-only state found (not causal, left as is):** d2sf's foot_ok (s_d2sf_dirty) skips a surface's footprint rewrite
+  depending on earlier (camera) queries -> 9 vs 18 guest writes for the same body query, same final RAM; C669's pitch hash uses the
+  SPU event sequence (sound struct only).
+- **Proof (build devtest/infra230/build 65e88fae = the tree; probe-61 env + CHI_C666_TW=1, CHI_C638 from the env):**
+  - c190 Chicago inv,buses with CHI_C634=1: exact **20 / 20** (res_p20.txt) (+5 / 5 earlier with CHI_C634_HLOG); control without
+    CHI_C634 (same build): **3 / 6 FAIL** (f645 / 647 / 650, res_ctl.txt); in a failing control the replay's frame 0 has dlog
+    18000 562 18000 516 18000 468 18000 8622 vs live 18000 0 18000 0 .. (driver-20261126-175715.log, CHI_C634_HLOG=1).
+  - classic c190 x5 (Chicago / Havana / Las Vegas / Rio XDRAW + Miami, cheats default) with CHI_C634=1 + CHI_C666_TW=1: **5 / 5**.
+  - Miami inv,buses with CHI_C634=1 + CHI_C666_TW=1: **11 / 12** (res_mia.txt 4 / 5 + loop 7 / 7). The miss: car 10's hash differs
+    f1768-1770 only, then equal again to the end (3 of 2932 frames) = the older Miami single-miss family in the C634 row (Driver 1 city:
+    C237 is off there, so not this cause); open.
+  - Host load: 20 BELOW_NORMAL CPU burners (burn.py, own PIDs) during the drive + the whole replay (pause menu 126 s, replay start 39 s
+    late): c190 Chicago inv,buses DRIVE=60 with CHI_C634=1 exact 3448 / 3448 frames, checks 3 / 3 (the verdict only flagged the
+    watchdog's host-stall dumps the load caused; run 20261126-185204).
+- **Probe:** CHI_C666_TW can go into probe 62 together with CHI_C634=1 (run_env). Other C634-class reports (#221 Chicago f860 AI car,
+  #219's 6 / 7, #225's live MIRR toggles) were not re-run here; any of them with a pursuing cop in a Driver 2 city has the same cause.
+
+## #237 C681 car theft in a cop's view + C683 wrecked car without a chase (Infrastructure #237, 26.11.; brief62_common; devtest/infra237)
+- **Switches (runtime getenv, both default OFF):** CHI_C681=1, CHI_C683=1. Code: chicago/c204/c204_plugin.c (block 'C681' / 'C683'
+  after cops_sight; calls in c204_mission_start, c204_timestep, the in-car branch before the exit test, both ENTER_DONE paths) +
+  chi_u2_running() in chicago/u2/u2_c613.c. Off = no guest write, no allocation (classic Driver 1 untouched).
+- **C681, Driver 2 reference:** players.c ChangePedPlayerToCar notes a felony on entering ONLY for the police model
+  (residentCarModels[model] == 0 -> NoteFelony(&felonyData, 11, 4096); type 11 = 'Stealing cop car', the one type NoteFelony
+  takes without CopsCanSeePlayer; [A] not for CONTROL_FLAG_PLAYER_START_CAR). A civilian car taken in front of a cop = no felony
+  in Driver 2 -> the user's rule goes beyond Driver 2. Built from Driver 2's parts: sight = cop_ai.c ControlCopDetection's
+  CopsCanSeePlayer (Driver 1 FUN_800635C0 is the same function: 0x80097704; a roadblock in view, a close-pursuit cop, or an
+  active cop slot (0x800C4E44 + 0x7A8 k, +0x78C active, not dying) whose PVS sees the player's cell AND distance < surround
+  (D1 4000 = D2 2720 x 1.47) or < front 12500 (7820) within angle 0x200 (512) of the cop's heading; wide sight 8000 / 25000 /
+  0x400 above felony 0x292). Amount = felony.c NoteFelony: placid 659 while felony <= 658, else angry 659 x pursuitFelonyScale
+  (Driver 1 felony data 0x800988C8 + 0x84 = 0x8009894C) >> 12, cap 4096 (Driver 2's collision value pair 659 / 659). Gate:
+  0x80096770 (cops in this game = Driver 1 NoteFelony's own gate). Applied at C204 ENTER_DONE of a taken traffic / left car,
+  after the car's own rating is loaded; the own parked car is never 'stolen'. Log 'C681 f.. car k taken: cops c see s felony a -> b'.
+- **C683, Driver 2 reference:** mission.c HandleGameOver kills a car player from damage >= MaxPlayerDamage (or 180 frames upside
+  down) only while TannerStuckInCar(0) (ai.c: felony > 658 with player_position_known > 0, rear wheels in water, m11 <= 99,
+  lockAllTheDoors) or a bomb countdown; otherwise handling.c ProcessCarPad locks the wrecked car (HANDBRAKE, BRAKE above wheel
+  speed 36864, steer 0) after its LEAVECAR test -> Tanner gets out; TannerCanEnterCar never checks damage. Same in Take a Drive.
+  Driver 2 shows NO message there and lets him out at once: the message phase is the user's rule (beyond Driver 2).
+- **Driver 1's wreck end (FUN_8006A934, block 0x800C6F04):** flag +0x11C bit 4 and damage >= 0x80096E7C -> +0x104 = 0xFF0,
+  +0x10C = 2; while 0xFF0: 0x800976F8 = 0x800975EC = 0, lock 0x80096878 = 1 (FUN_800230B0 replaces the recorded pad by 0x80 above
+  speed 0x9000 else 0x10, steer 0 = Driver 2's lock, but it also eats UP + TRIANGLE), HUD FUN_8006B4AC prints 'You`ve wrecked
+  your car!', +0x110 counts 60 -> 0 -> 0x8009709C = 1.
+- **C683 rule (only where C204 lets Tanner out: onfoot_allowed() = Take a Ride 0x78..0x7E, all cities + Newtown / Desert; not
+  while a Driver 2 story mission runs = C613D2's job; Driver 1 Undercover, Driving Games, Training, Car Chase untouched):**
+  stuck at the wreck -> Driver 1 exactly; not stuck -> the countdown starts at 90 instead of 60 (message ~3 s), at its last frame
+  the end is undone (+0x104 / +0x10C / 0x800976F8 / 0x800975EC back, countdown 0, lock 0) and the damage word held at max - 1
+  (the bar stays full, Driver 1 never re-enters its end); phase 2 = Driver 2's wrecked car: thrust 0 / wheel 0 / handbrake at
+  the GlobalTimeStep entry (after the pad was recorded, so UP + TRIANGLE reach C204's exit); entering a car at max - 1 = phase 2
+  at once (no message); a chase / water / upside down starting in a wrecked car -> damage max -> Driver 1's own end. Phase word
+  + the pre-wreck words = 32 B guest memory (rewind / replay consistent), allocated only with the switch on, cleared at every
+  mission parse. r2: Driver 1's wreck branch zeroes the cop-control flag 0x800976F8 in the wreck frame, so FUN_80064A64
+  clears player_position_known / CopsCanSeePlayer before our hook sees the wreck (a real chase read 'known 0'): the wreck-frame
+  and message-phase stuck test uses the last pre-wreck felony / known (Driver 2 tests TannerStuckInCar in the damage frame).
+- Cosmetic: the held max - 1 ends Driver 1's engine fire / smoke on the wrecked car (Driver 2 keeps AddFlamingEngine at max).
+- M8: host-only binding (PS1 path: the same word writes from guest code in FUN_8006A934's wreck branch + the ENTER code).
+- **Tests (runner, new):** c681_theft (CITY; C681=0|1; B = Tanner set down beside a standing civilian no cop is near, unseen 20
+  frames, runs in; A = beside another standing car, the active cop's car held 3200 in front of him across the car (CHI_C347_TEST
+  'car' aid), CopsCanSeePlayer 20/20, runs in) and c683_wreck (CITY; MODE=free|chase; C683=0|1; damage word poked to max as
+  c611_wreck; free: trace of the wreck words, exit, a civilian car taken at its door, driven, back into the wrecked own car;
+  chase: a real pursuit first (cops_d1's way: felony 0x1000, player set in front of a patrol cop until a state-4 record + known)).
+
+### #230 round 2: the Driver 1-city (Miami) family + the older C634 cases (Strategy go 26.11. evening)
+- **Cause 2 (Miami decks, = #219's 'c190 6/7', Miami split f2882 with the player on a deck): host vblank vs a render-time lend.**
+  C311 (deck shadow) sets city_index 0x80096834 = 1 and an odd corner y on the player from DrawCar's entry to DrawCarWheels (render).
+  A guest vblank landing inside that window ran the plugin's vblank hooks with 'city 1': d1_running() -> 1 -> c277_vblank's want 0
+  -> level entry 0 rewritten to Miami's own and DECK 0x800939EC = 0 until the next vblank (log pairs 'C277 level entry 0 -> Miami'
+  / '-> Pro Miami'); a game step in between had no decks and the car on the deck dropped. Where the vblank lands depends on the
+  render cost = different in the live run and the replay (other camera). #219's log: flip pairs at live f2892.. and replay f2881 /
+  2885, split f2882.
+- **Fix (same switch CHI_C634=1, default OFF):** the plugin's main vblank callback (area_switch_guard_vblank) puts the real city /
+  corner words back while its hooks run and lends them again afterwards; c277_vblank also skips a vblank while the lend is active;
+  d1_running() reads the real city while lent. Host-only (C311 / C277 plugin side; M8: C311 already listed).
+- **Evidence:** runner c277_decks STEPS=012 DRIVE=20 (player posed and driving on the south freeway deck): CHI_C634=0 161 flip lines
+  (= 161 vblanks with DECK 0), CHI_C634=1 0; both 5 / 5 checks.
+- **Cause 3 candidate, not reproduced:** the Miami inv,buses transient (car 10's hash f1768-1770 only, run 20261126-182041, no C277
+  flip in its log, player on the street) did not come back: 0 of 33 Miami runs since (20 with both fixes + 13 recorder runs).
+- **Proof (build c6d7408c = the tree + both fixes; probe-61 env + CHI_C666_TW=1 + CHI_C634=1; game runs through slot.py since the
+  resource policy):** Miami inv,buses **20 / 20** exact (loop_res_part1.txt 8 + loop_res.txt 12); classic c190 x5 (Miami / Chicago /
+  Havana / Las Vegas / Rio, Extra draw) **5 / 5** (res_tail.txt).
+- **Older C634 cases, one run each with CHI_C634=1:** #219's 6/7 (= Miami RUNNER_XDRAW, deck split) -> covered by cause 2 (deck
+  evidence above; its classic line PASS); #221 Chicago f860 (c190 DAY=var_infra221_chi_day CHI_XD_LEVELS=0) PASS -> consistent
+  with cause 1 (C237, Chicago); #225's live MIRR toggles (c663_mirror Chicago PART=all) **NOT covered**: the Film Director replay
+  still ends 25014 units from the live car (frame 3708, run 20261126-215819; same as #225's 7k-26k), + one 'orbit l1' check
+  (ON x -1). Not a player path (MIRROR changes only in the frontend); open, next = PSX_C634 recorder on that test.
+
+## C677 Tanner's strip seams + C680 night peds on foot (Infrastructure #236 26.11.; user probe 61; switches CHI_C677 / CHI_C680, runtime, default OFF)
+- **C677 cause:** in every Driver 2 city both Tanner textures sit in the 14-row strip under the frame buffer (C348 (a)) and
+  emit_banded cut every polygon at v = 13b. Three faults, none in Driver 2 (motion_c.c newShowTanner -> draw.c RenderModel ->
+  PlotModelSubdivNxN: one POLY_FT4 per polygon): (1) a quad was clipped as one 4-gon and re-fanned from its first clip vertex,
+  while the GPU maps a POLY_FT4 as the triangles (v0 v1 v3) + (v1 v3 v2) -> the texture jumps along the cut lines (face /
+  collar lines in Vulkan); (2) a band held its 13 rows + 1 row below, nothing above -> samples a hair above the cut read
+  frame-buffer row 239 or the next band (see-through / dark specks); (3) with PGXP + perspective texturing the cut point was
+  placed linearly in screen space while the GPU interpolates perspective-correctly (pieces meet the texture at different v).
+  The skeleton / model are not the cause: offline close-up turnaround of tanner_draw.c (devtest/infra236/h/th.c, z-buffer and
+  game-like NCLIP + painter) shows no gaps; D1 cities (no strip) unaffected.
+- **C677 fix (CHI_C677=1, chicago/c204/c204_plugin.c c677_emit):** quads split into the GPU's own two triangles first; bands of
+  12 texture rows + a guard row above and below (14 VRAM rows = texture rows 12b-1 .. 12b+12, clamped), 6 per texture at
+  x 16 + 96k + 16b, y 240 (k = texture; x 16..207 zero in every city; shadow x 256.., Jericho x 256..291 untouched); a
+  triangle inside one band's core rows is drawn uncut; a cut on a PGXP-precise edge is placed where the perspective-correct v
+  reaches the cut (1 / z weights, u / depth with the same weights). Log (CHI_C204_LOG): 'C677 fN Tanner strip triangles T,
+  cut C, colour'. ~150-165 strip triangles per frame (old path 490-525 primitives). M8: the same clipper in the guest drawer.
+- **C680 cause:** the D2 cities run their nights with Driver 1's night flag 0 and LOOK_CITY 0x8009789C = 3, so the frame sets
+  the model colour word 0x800971A0 to 0x808080 and only DrawCar (FUN_8003A698, first lines: LOOK_CITY 3 -> 0x282828, C132:
+  0x242323) darkens it. Driver 1 draws the peds (FUN_8005DB30, sprite colour read at 0x8005E4C4) right after DrawCar(0); on
+  foot the car-0 jal 0x800258A0 is C204's nop -> peds (and Tanner) kept 0x808080 (log: 'ped colour 0x808080 -> 0x242323').
+  D1 LA nights: on foot 0x1A1A1A vs 0x282828 in the car (same mechanism, darker way).
+- **C680 fix (CHI_C680=1, c680_colour at the ped-list entry hook):** on foot (car-0 jal = nop) and LOOK_CITY 3, do DrawCar's
+  colour line itself with the immediates read from DrawCar's own code words 0x8003A6D0 / D4 (C132's value follows).
+  Rendering only. Tanner (same word, same Driver 2 rule: Tanner and peds share combointensity) is drawn at the same level
+  as the peds, so at a D2 night he is darker than before (0x242323 instead of 0x808080). M8: 3 guest instructions.
+- **Seen, not changed:** a ped closer than ~1200 to the camera looks lit at night in the car AND on foot (same both ways, not
+  the toggle; D1's near ped path); Driver 2 itself draws peds and Tanner at night with combointensity 128 on day CLUTs.
+- Test: runner c677_tanner (CITY, NIGHT, CLOSE camera aid CAMD / CAMH, PED=1 moves the nearest ped ahead in / out of the car;
+  shots in car, back, L2 / R2 / L2+R2 looks, walk back, run, back in). Scripts devtest/infra236 (run.sh, lane.sh, sheet.py,
+  crop.py).
+
+## C684 camera after a car switch / C685 WIDE VIEW (Infrastructure #238, 26.11.; brief62_common; devtest/infra238 (env238.py = probe 61 + I238_NEW, run.sh / lane.sh / mkbuild.sh, i238_cam.py, sheet238.py), private build devtest/infra238/build, port 4468, one instance, headless + silent)
+All runtime, default OFF: **CHI_C684** (per-car camera on every car change), **CHI_C685** (WIDE VIEW cheat; needs CHI_C662). Code:
+chicago/c684/c684_cam.c (included after c627_cheats.c) + driver_chicago.c cam_vblank / cheat enum (C_WIDE) / c662_pages / labels.
+Test aids CHI_C685_D / CHI_C685_H (permille, default 1400 / 1400 = the user's choice 26.11.), CHI_C685_FORCE=1 (on without the menu).
+- **C684 cause (snapshot 20261126-200544 + its log driver-20261126-194138):** LA (a Driver 1 map) with the Chicago Tradesman pack
+  (d1pack_now), Tanner took a Driver 1 traffic car. C204 puts the LEFT car's words back on entering the next car (b.cam_h / cam_d /
+  cam_cur); C163 cam_vblank re-frames a taken car by its own model only in a DRIVER 2 city (ok == 2); in a Driver 1 map the taken
+  car fell into the own-car branch = the van's 2215 / -414 (box y 195 z 518) stayed (RAM of the snapshot: exactly that pair, eye 498).
+  Same class: GIANT's 2400 / -450 stayed on a taken car in a Driver 1 map (ok == 0 never wrote Driver 1's pair back), a C637 bus taken
+  in a Driver 1 map was framed as the own car. Driver 2 (camera.c PlaceCameraFollowCar) computes distance / height from the CURRENT
+  car's colBox every frame.
+- **C684 fix:** a taken car is framed by its own model in every map (CBXT / special box -> C163's ok == 2 path; none = a Driver 1 car
+  -> Driver 1's 1600 / -300, eye 500); when no per-car pair is wanted (ok == 0) a pair C163 wrote (last / C609 list) goes back to
+  Driver 1's (GIANT: x 1.5). Same per-vblank choice for entering a car on foot, C637's bus models, GIANT / MINIS and the car select
+  (level init = 1600 / -300). MINIS keeps Driver 1's camera (Q106). Classic Driver 1: the words already hold 1600 / -300 -> no write
+  (the boot's zero words are never 'mine').
+- **C685 WIDE VIEW (BEYOND DRIVER 2):** the chase camera's per-car pair x f (distance AND height: similar triangles around the
+  pivot keep the 25-degree framing; every car is simply smaller on screen, Mini to bus alike); cap 6000 while on (Driver 1's 4000);
+  in-car / bumper eye unchanged. Word SPD2 0x800933CC bit 0x1000 (exe c88 high-score OR: no record, like every SPD2 cheat). Live play
+  only: off in replays (director / recorded cuts, C358) and attract demos. No replay header bit (none left): the camera never reaches
+  the physics, so live = replay without it (c190 with WIDE on exact); a saved replay keeps the menu's state. Menu (C662): page 4 is
+  full, so WIDE VIEW is its own unit after PING | ULTRA = page 5 row 1 (WIDE VIEW, CHAOS, ALL BUSES, FREEZE TIMER, PAGE 1); no other
+  row moves. Label 'WIDE VIEW' in its own 12-byte guest block.
+- **User 26.11.: x 1.4 (distance and height) = the default** (build devtest/infra238/build2; x 1.4: Mini 1368 / -255, Bel Air 2017 / -378,
+  VW Combi 2430 / -454, GM bus 3395 / -636; c190 Chicago with WIDE VIEW exact, c627_cheats page 5 9/9; sheet devtest/infra238/sheet238_x14.png).
+- **Measured first (Havana, x 1.5 / option B x 1.3):** Mini 977 / -182 -> 1466 / -273 (B 1270 / -237); Bel Air 1441 / -270 -> 2162 / -405
+  (1873 / -351); VW Combi 1736 / -324 -> 2604 / -486 (2257 / -421); GM bus 2425 / -454 -> 3638 / -681 (3153 / -590). The user's
+  C684 glitch look = x 1.38 (2215 on a regular car).
+- **Runner (devtest/infra238/i238_cam.py):** MODE=c684 (own car -> out -> CHI_C204_TEST_BRING car -> drive / stop -> shot -> own car
+  back; WANT=d1 / own / bus), MODE=c685 (off -> SPD2 |= 0x1000 -> A -> option B poked into the words -> B). The bus case (Miami,
+  ALL BUSES forced) is not runner-verified: the test aid sets the C637 minibus down with Tanner outside its door window (dz 0).
+- Shared gate test edits (additive): c627_cheats.py C685=1 (with C662=1: WIDE VIEW row, PAGES662[5]), c190_replay.py 'wide' word.
+- Host-only (M8 list): like C163 (the init site would read the per-car pair + the factor from a guest word); menu row as C88 / C641.
+- **Gates (build devtest/infra238/build e96690e5, probe-61 env + CHI_C684 / CHI_C685, res_g.txt):** c190 exact 5/5 (chicago, havana,
+  vegas, rio, miami; 0 differing frames), c190 with WIDE VIEW on Chicago (inv,wide) + Miami (inv,wide,mirror) exact (live camera
+  2162 / -405 resp. 2400 / -450, replay Driver 1's); c627_cheats C662=1 C685=1 order 24/24, rows page 5 9/9, pairs 22/22;
+  c663_mirror Chicago PART=look 6/6, and 6/6 with WIDE VIEW forced. Proof sheet devtest/infra238/sheet238.png (viewed).
+
+## #235 C678 near car lights + C679 Extra draw rework (Infrastructure #235, 26.11.; brief62_common + resource_policy; devtest/infra235 (run.sh / lane.sh / env235.py / mkbuild.sh, i235_light.py, i235_xdpath.py, lights.py, sheet.py, xdsheet.py, snapinfo.py / nearcars.py), private build devtest/infra235/build (the tree), copy infra235, port 4462, one instance, hidden Vulkan 2x + silent; probe-61 env)
+### Test tools
+- **runner i235_light** (devtest/infra235/i235_light.py): Take a Ride CITY (night / WX), START pause (the pause frames redraw the
+  frozen world from the frozen camera, C214; the pause menu items 0x8008C3B4 (x, y halfwords) are moved off screen, NOMENU=0 keeps
+  them), then car 0 is placed in CAMERA space (camera 0x8008A8F0 / matrix 0x800BBE84, row 0 = x x 1.6 for the 512-wide mode) per pose
+  "lat,dep,yaw[,dy]" (series approach / tail / side / orbit / yaw / low* / user / userf), CAMH lowers / raises the camera; per pose a
+  screenshot (+ HIRES present shot, + GPU=1 one GP0 frame, lights.py lists the light-textured prims (texture details read from
+  0x800B9170 / 30 / 230 into tex.json) with their screen box and the GPU size-limit verdict). SNAP=<dump dir> replays a user snapshot:
+  pose at its car 0, pause, then its car structs (SNAPCARS) + draw matrices + car records + camera words are written.
+  Limits: the shadow stays where the game frame left it (game logic does not run while paused); a SNAP pose far from the start may
+  show an unloaded area.
+- **runner i235_xdpath** (devtest/infra235/i235_xdpath.py): Take a Ride CITY, XPATH = "step,n" poses along the start heading
+  (default 1500 x 10), settled, one shot each (+ HIRES, + PERF=1: guest FPS / emulation % / GP0 packets per pose); run with and
+  without RUNNER_XDRAW=1, xdsheet.py A B = normal | extra | diff rows. (Env name XPATH: PATH is the system PATH.)
+### C678 near car lights (user 194500 / 194501 / 200010, all Chicago night, Extra draw on)
+- **Snapshots (RAM):** 200010: car 2 (model 1, police) 210 ahead of / 500 below the chase camera, same heading = the camera sits on
+  its roof; 194500 / 194501: car 10 at the camera's left (camera space -695 / -639, 528 below, depth 148 / 97), rain.
+- **Driver 1 light code (ghq):** ShowCarlight 0x80043FDC -> glow FUN_8004449C (rejects SZ < 40, size x 1.5 wide), star flare
+  FUN_80045718 (size x 3, only SZ >= 320), wet-road streak FUN_8004A398 (SZ >= 150, down (z >> 3) + 250); identical to Driver 2
+  debris.c ShowLight / ShowFlare / DisplayLightReflections (no near guard there either). Pools FUN_80040BAC: back pool = one
+  light-textured FT4 at car-local x +-300, z 450..750 that tests only its third vertex's SZ (Driver 2 PlacePoolForCar sub_level 0
+  the same); head pool = 4 G4 through Driver 1's clipper FUN_8002B560.
+- **Replays:** i235_light SNAP=200010 / 194501 (pose at car 0, pause, snapshot words); GP0: the red trapezoid at the bottom = the
+  PLAYER car's back pool (legit, between camera and player); the police car under the camera: near-clipped body (dark wedges) and
+  its lights / streaks drawing with no body around them (the user's white blob = its headlight's wet-road streak shape / glow).
+  Synthetic series (CAMH, user / orbit / yaw poses, the police car posed in camera space with CARK=2): near glows up to ~80 x 50 px,
+  no GPU size-limit drops seen (lights.py verdicts), the problem is light without car, not sprite size.
+- **Fix CHI_C678=1 (runtime, default OFF, driver_chicago.c):** beam_entry -> c678_pool (back pool: nearest-corner depth fade 100..600,
+  CHI_C678_Z0 / _ZF; CHI_C678_FRONT=1 also the head pool by its near edge), c305_light_entry split (body + c678_light after C305's
+  point): every car light fades below depth CHI_C678_LZ 220 to 0 at SZ 40 and its glow half-height is capped at CHI_C678_SMAX 40 px;
+  lights / pools of a car other than car 0 fade with the camera's 3D distance to its centre (0 at CHI_C678_R0 600, full at
+  CHI_C678_RF 850). Without the switch Driver 1 bit for bit. Host-only (M8: the same tests as a guest cave at the ShowCarlight /
+  FUN_80040BAC entries, ~30 words). Beyond Driver 2 (it has no such rule; flagged).
+- **Proof:** devtest/infra235/c678_ab.png (OFF / ON pairs from the 200010 camera, police car at 450 / 350 / 210 / 80 ahead, beside,
+  orbit, yaw): its glows and pools gone once the camera is on / in it, dimmed at 600-850, farther lights unchanged. Left (not lights):
+  the near-clipped body of a car the camera is inside (near-plane class, C70_NEAR / C255_NEAR family).
+- Test caveat: the pause redraw keeps earlier poses' light sprites in some frames (accumulated glows in later series frames,
+  identical OFF / ON) = test artifact.
+### C679 Extra draw inventory (normal = Driver 1 / our D2 defaults, Extra draw = the C94 family)
+| class | normal | Extra draw | where |
+|---|---|---|---|
+| cell window | 19 x 19, radius 9 (~27k), PVS | 27 x 27, radius 13 (~39-42k), PVS only inside radius 9 | exe c94 + XW words |
+| ground tiles | near < 2000, XTB1 7000, XTB2 9000 (D2 cities 27000, C342) | XTB1 10500, XTB2 39000 (C300_FAR / C342) | XW words |
+| plain buildings | 16-bit path to the window edge | C283 / C546 halved-offset FAR path (D2 cities; D1 cities CHI_C610_D1B) to the edge, exact | exe + FARW |
+| trees / sprites | window edge | C217 axis cut 32767 + C610 depth <= 32766 (pop at ~32.7k) | exe C217 + code words |
+| other objects (specials, lights, animated lists) | window edge | C217 axis cut; past depth 32767 on diagonals drawn SATURATED (nearer, sliding) -> **CHI_C679_DEPTH** | cull_objects |
+| car models | full <= 10000 + zoom | full x 1.5 (0x80096A48) | plugin |
+| car list | Manhattan 27000 | 44000 + axis 32767 (C300 / C303) | exe + XCAR |
+| traffic spawn | ring 19 cells / D2 PingIn 21.9k | ring 25 (C303) / C300_PING 14 x 2048 ahead | exe + XRING / host |
+| car lights / pools / shadows | car list | far lights cut 31000 (C500), beams 30000 / shadows 32000 (C414) | host |
+| lamp glows (light list) | 11 entries, cell order | same 11 for 2x the cells (near glows can lose) | exe (open) |
+| peds / smoke / debris | PVS radius 9 | window radius 13 (FUN_800398B0) | exe c300 |
+| primitive buffers | 0x1E000 | 0x50000 host | C96 |
+| sky / fog | dome, no fog | unchanged | - |
+- **Paths (i235_xdpath, day, 10 poses x 1500 from the start, Vulkan 2x):** Rio / Miami / San Francisco: Extra draw adds the far street /
+  buildings / island fort, no near-range difference beyond traffic; Chicago k00 (Extra draw): a grey block floating over the park at
+  the right edge + a small piece in the sky = saturated far objects.
+- **Fix CHI_C679_DEPTH=1 (runtime, default OFF, driver_gameplay.c, entry hook 'driver.c679' at cull_objects 0x8002C5F0):** while
+  Extra draw owns the window (XWRAP set) an object whose centre is deeper than CHI_C679_ZCUT (32000) gets radius -0x7FFFFFF0 = its
+  frustum test fails (Driver 1's own -1); plain buildings with FARW enter at +4 (C283) and keep their FAR path. Host-only (M8: a depth
+  term in C217's cull_objects rewrite, ~6 words).
+- **Open (needs an exe window):** trees / lights / glows / specials through C283's halved-offset path so they reach the building
+  edge too (today ~32.7k vs ~39-42k); the 11-entry glow list sorted by depth; car list / spawn ring vs that edge.
+- **Gates / proof status:** see the hand-back + WORKLOG (lane devtest/infra235/res_p3.txt; build 9973b582 = the tree + these edits).
+
+## #234 C674 launcher round 3 + C675 controllers & memory cards rework (Infrastructure #234, 26.11.; user probe-61 feedback; brief62_common; devtest/infra234 (mkbuild.sh, land.sh = guarded landing of staged edits, mkcopy.py, lshot.py, shotsA/B/C.txt, smoke234.py, gates.sh, env234.py / run.sh, pre.py), private build devtest/infra234/build, copy infra234/copy (probe-61 layout, own cards), port 4461, one instance, hidden + silent)
+- **Switches (recomp-ui getenv, default OFF, launcher only; nothing in the game / exe / package changes):** `CHI_C674=1` launcher round 3,
+  `CHI_C675=1` controllers + memory cards. Both need the C653 launcher (default on). For probe 62: run_env CHI_C674=1 + CHI_C675=1.
+- **C674:** (1) Fast Loading (framework package psx.enhancement.fast-loading) no longer shown in Mods or Installed packages; a copy
+  that still had it on gets it switched off at PLAY (c674_before_play; no write when off). The package itself stays installed
+  (build-time removal = a manifest_overlay `.remove` marker, not done: affects every build, needs no switch decision now).
+  (2) "Smooth edges (anti-aliasing)" + "Extra-smooth edges (supersampling)" = ONE Mods > Visual option "Smooth edges" with a value
+  button Off / Smooth / Extra-smooth over the SAME two features (smooth-edges / supersample-edges of driver.personal): Off = both
+  off, Smooth = smooth-edges only, Extra-smooth = supersample-edges only; saved state, ids, runtime plugins unchanged; "More about
+  this" keeps the full text. (3) Installed packages: one "Driver 1 Pro" card (driver.chicago + driver.personal shown as ONE package:
+  version, what it holds, option / group count, "Installed and ready" or the parts' problems, "Technical details" = the two internal
+  ids), other packages as plain cards, "Add a mod package...". PRESENTATION merge only: the two packages stay two packages on disk,
+  so mods/state.toml, the mod loader, plugin ownership, probes, publish_playable and the installer recipe are untouched. A real
+  merge (moving driver.personal's features into driver.chicago) would rename every feature's package id in every saved state and
+  move 6 plugins: not done. (4) Main screen: "Export ISO" button greyed with a SOON tag and the tooltip "Coming later: make a
+  PlayStation disc image (ISO) of Driver 1 Pro to play on a real PlayStation or in an emulator" (M8 goal, not built; focusable, so
+  keyboard / pad users get the tip too). (5) No "8 cities" idea: header subtitle gone, PLAY carries no sub-line, Mods tile "Cheats
+  and extras", the discs card has no city list (shorter card), status "Ready to play (add both Driver 2 discs for the Driver 2
+  cities)", welcome text "plays the original Driver from copies of your own discs, with extras: the Driver 2 cities (from your
+  Driver 2 discs), cheats and options for today's PCs", "Driver's own cities" instead of "four cities".
+- **C675 page (Controllers & memory cards, rail: Controller (Player 1..n when the game has more) / Memory cards):** one chooser
+  "Controller" (Keyboard + every connected pad + the saved one marked "(not connected)"; hot-plug = live, SDL polled every frame)
+  with a fact line (PlayStation 5 DualSense / DualShock 4 / Xbox / Switch, USB cable or wireless (Bluetooth), battery %, rumble /
+  touchpad / motion); a procedural controller picture in the launcher style (DualSense white with touchpad + light bar, Xbox /
+  Nintendo / generic dark with offset sticks), held buttons light up, the focused / remapping control highlighted, yellow PS1 tags
+  on each control showing which PlayStation button it presses (PlayStation pads only where it differs from the symbol); the 16 PS1
+  buttons as a list with the pad's OWN names (Cross / Circle / L2 / Options / Create on PlayStation, A / B / LT / Menu / View on Xbox,
+  positional B / A / ZL / Plus / Minus on Nintendo); click a chip -> "press a button..." -> the press is bound (input.ini
+  [mapping.<guid>], the same psx_pad_binds store the old Configure page used); Mode Analog / D-Pad, stick dead zone (saved to the
+  controller's profile), Test rumble (both motors + Xbox trigger motors, 450 ms), Reset to defaults; keyboard source = the same list
+  with key capture. Removed as redundant: the disc / serial / region card (= Disc setup), the separate Configure sub-page, Rename /
+  Delete / Save Profile / Map All (profiles are per controller and saved automatically). Memory cards: two cards, In use switch,
+  file name, blocks used, a 15-block slot view with the save names (PS1 directory frames + Shift-JIS titles), Back up (copy to
+  <card dir>/backups/<name>_<date_time>.mcd), Open folder, Use another card..., New empty card....
+- **C675 input facts (launcher_input.c, additive):** launcher_input_pad_info (SDL3 type / family / connection / power / rumble +
+  trigger-rumble caps / touchpad / gyro), launcher_input_rumble(_triggers); test aids launcher_input_test_* = SDL virtual
+  controllers with real vendor / product ids (DualSense 054C:0CE6 + touchpad + sensors, Xbox Series 045E:0B12, DualShock 4,
+  Switch Pro), their rumble callback logs what the launcher sent. LNG_SCRIPT c653: tip:export|off, mouse:X,Y, padgroup:N,
+  vpad:ps5|xbox|ps4|switch, vunplug:N, vpress:N:BTN, vrelease:N:BTN, vrumble:N, usepad:N, usekb, padinfo, activate:map:<b> /
+  pad:rumble / pad:reset / card:backupN / mod:edges.
+- **Runtime input layer (checked, no runtime change needed):** SDL 3.4.10 (toolchain pin; DualSense / DualShock 4 / Xbox One-Series /
+  Switch HIDAPI drivers, rumble + trigger rumble, gamepad types, connection state, battery). The game (psxrecomp main.cpp) already
+  sets HIDAPI on, RAWINPUT off, HIDAPI Xbox on, PS5 enhanced reports (= SDL2's HIDAPI_PS5_RUMBLE, needed for DualSense rumble over
+  Bluetooth), background pad events, hot-plug (CONTROLLERDEVICEADDED / REMOVED -> refresh), DualShock motors -> SDL rumble, and falls
+  back to the first connected pad when the saved GUID is offline. Gaps found + fixed behind CHI_C675: (a) the launcher opened SDL
+  with DEFAULT hints (RAWINPUT on): an Xbox pad got a different GUID in the launcher than in the game -> its remap never reached the
+  game; launcher_platform_sdl3.c now sets the game's hints. (b) A DualSense over USB and over Bluetooth has two GUIDs (bus 0003 vs
+  0005; the user's saved one is the Bluetooth 050057564c050000e60c000000006800): a pad without its own profile now adopts the
+  profile of the same controller over the other connection (vendor + product + driver match; psx_pad_binds.c
+  rui_psx_pad_binds_adopt_sibling, written once). (c) Pre-existing: input.ini kept lines gained one CR per launcher write (read
+  binary, written text; probe files carry ~70 CRs per header line): stripped (CHI_C675). (d) Remapping a pad button to Circle also
+  meant "back" (left the page) and Cross could re-press a button: the pad does not drive the menu while listening and 0.6 s after.
+- **Only the user can verify (no gamepad on this PC; all pad tests used SDL virtual pads):** a real DualSense over USB AND Bluetooth
+  (name / glyphs, battery %, Test rumble felt, rumble in game, hot-plug), a real Xbox pad (that the launcher and the game now see the
+  same GUID: a remap reaches the game).
+- **Gates (private build of the tree, final c9b14bab):** launcher boot C674+C675 on (every Mods group, Settings, both Controller groups,
+  PLAY): game runs (frames 0 -> 1648), settings.toml + mods/state.toml byte-identical, input.ini text identical (CRs only); the same
+  with both off (83 -> 1658); edges round trip Off -> Smooth -> Extra-smooth back to the start + PLAY: state.toml equal in meaning (one new default-equal line 'smooth-edges enabled = false', the mod provider's normal record after any on -> off; the old page does the same); c190 exact x5 5/5 PASS (3/3 checks each, bit-exact replay). Shared edits landed only after a compile (land.sh:
+  staged files -> private build -> tree restored on failure) after my 20:58-21:14 build break (one bad string literal).
+- **Sheet (viewed):** devtest/infra234/sheet234.png (14 frames, 1280x720 each: main / Export ISO tip / welcome / Quality of Life
+  without Fast Loading / Visual with one edge option / Installed packages / DualSense / lit buttons / remap / Xbox / Switch /
+  unplugged / memory cards + backup / USB-Bluetooth carry-over); edges states devtest/infra234/edges_strip.png.
+- **Files (SHARED, additive):** recomp-ui NEW backends/imgui/launcher_c674.inl; launcher_c653.inl (switches, text hooks, Export ISO,
+  draw_page route, script hook, nav hold), launcher_c661.inl (Fast Loading hidden, edges merged, packages page), launcher_input.c/.h,
+  launcher_platform_sdl3.c, launcher_binds.c/.h, consoles/psx/psx_pad_binds.c/.h. Installer kit: needs #232's make_kit refresh.
+- **M8:** host-only launcher UI (a PS1 has no launcher); the PS1 pad itself is the game's. Nothing to port.
+- **#237 results (private build 630fd862 = the tree + C681 + C683 r2, probe-61 env, copy infra237, port 4465):** c681_theft Miami +
+  Chicago PASS (unseen 'see 0' felony 0 -> 0; held cop in front 'see 1' 20/20 frames, 0 -> 659; one run also showed the angry
+  value 992 -> 1321 = 659 x 2048 >> 12); C681=0: no line, felony unchanged. c683_wreck Miami free 9/9 (message 85-88 frames,
+  no game over 12 s, out, civilian car taken + driven, back into the wreck: no message, no drive, no end); Chicago + a 2nd Miami
+  free run 7/9 (the only fails: no standing civilian car near the start = runner target search); chase (real pursuit, 2 runs on
+  r2): 'stuck 1 (felony 4096 known 2 before the wreck)' -> Driver 1's 60-frame end; C683=0 = game over. Gates: c190 exact 5/5
+  (off), c190 Chicago + Miami with both switches on 2/2, c204_onfoot Miami on 8/8 (Quick Replay bit-exact), c561_mission d1 on
+  5/5, u2_mission M1 functional on 8/8, M4 sub 2 x3 on 3/3 with 0 set-backs (non-VK: the VK=1 variant 3 x 'cheats screen not
+  reached' = menu timing under load, no game reached). Sheet devtest/infra237/sheet237.png.
+### #235 r2 (27.11.)
+- **C678 r2:** the 200010 red triangle = the PLAYER car's back pool (820-1120 deep, never near; the police car's own pool was already
+  faded to 0) seen through the near-clipped police car. CHI_C678=1 now also hides a non-player car (body, lights, pools) while the
+  camera lies inside its car-space box (|x| < 450, |z| < 800, 300 below .. 1100 above its centre; CHI_C678_BX / _BZ / _BYD / _BYU):
+  hook 'driver.c679' at cull_objects, DrawCar's call (ra 0x8003A9E0) gets radius -0x7FFFFFF0 = Driver 1's culled path. Also fixed:
+  c678_depth / c678_prox used car y with the camera's sign (ShowCarlight: -cam.y - y). Build 07dc4197; sheet
+  devtest/infra235/c678_ab2.png (i235_light now resumes + re-pauses before each pose: the pause redraw keeps earlier light sprites).
+  Known: a small red wedge at p07 (police car 450 ahead, yaw 60, beside the camera). Strategy accepted r2 pending gates.
+- **C679 DEPTH withdrawn:** Chicago proof (c679_chi_depth_ab.png) identical, no cut logged; the 'floating block' at k00 is a real far
+  building behind the park trees. Keep CHI_C679_DEPTH OFF (code inert by default). The consistent edge needs the booked exe group
+  (C283 halved-offset path for trees / lights / glows, glow list nearest-first).
+## #233 r2: C671 Q1 (Rio walls without recorded data) + C673 player build time (Infrastructure #233, 26./27.11.; devtest/infra233 tools/prof.py, psum.py, verify673*.sh, patches/; resource policy 6 / 7: one conversion at a time in slot.py 'convert', IDLE; no game run)
+- **Q1 (Strategy: no disc-derived data ships):** work/c557_walls_rio.json was listed by c557_walls.py from #188's r3 Rio day,
+  before the r6 hole re-level. New converter switch **CHI_C557_PRE_R6=1** (default OFF, diagnostic input only) skips that re-level;
+  a wall-less Rio day converted with it gives **exactly #188's 549 edges** (reach 3903, floor 3684; only the file's 'level' field
+  differs). recipe.py: FROZEN_RULES empty; gen writes rec['c557'] (Rio day env - CHI_C557_WALL + CHI_C557_PRE_R6=1, for the 4 Rio
+  levels); build runs it as conversion job '@c557' before Rio (OUT/levels/c557_<key>.json), the Rio conversions read it through
+  CHI_C557_WALL=<path> (dev work/ untouched). Recipes 60 / 61 regenerated (no frozen data). Proof below: Rio levels byte-identical.
+- **Profile (cProfile, today's code, chi_day / rio_night):** 1 146 / 2 050 s profiled; polish_areas.fix_pingpong (switch entries,
+  1.2 billion _fire calls) 344 / 1 047 s; texrepack._free_spot (a 256 x 256 summed-area table + meshgrid per call, ~1-1.5 M calls in
+  pack_per_area, the C329 floor repack and its grow attempts) 385 / 603 s; road_values (called twice: ROADS water pass) 136 / 82 s;
+  polish_cars.pack_twins 79 / 113 s. Day / night converter caches (road_levels, sea_kinds, sea_fixed, level_switches, split_samples,
+  polish_reach, polish_pvs): 24 day / night pairs byte-identical but keyed apart (file name / first MB of the level).
+- **C673 fast paths, CHI_C673=1 (default OFF in the converter; recipe.py's conversions set it, CHI_C673=0 = old paths):**
+  texrepack._free_spot_c673 = the same first spot (row-major) from strided views of one reused int32 summed-area table, exact
+  rejections first (empty map, too few free texels, no h rows with >= w free / no w columns with >= h free); polish_areas._pp_c673
+  counts per band class (an edge's cells 0-12 / 13-17 / 18-29 answer alike: 13 / 5 / 12 of them) with a memo; day and night of a
+  city share their converter caches (convert._city_key, polish_reach and polish_pvs keys = city + md5-pinned day input). Fuzz:
+  free spot 0 / 6 000 and _pp 0 / 30 000 mismatches; profiled rio_night: ping-pong 1 047 -> 83 s, free spot 603 -> 164 s (before
+  the prefilters; the prefilters halve the rest in the fuzz set).
+- **Proof (fresh root, copies of the 4 discs + git files, clean cache, 1 conversion at a time, audited):** 16 / 16 levels md5-
+  identical to work/var_m61_*, package 423 / 478 identical = exactly C671's result (the 55 others = the inputs no disc holds).
+  No file outside the fresh root read (temp files aside). Times (SHARED PC: other agents' 2 test games + builds, IDLE priority,
+  NOT a QUIET measurement): levels 5 226 s wall at 1 job (@c557 734 s, 16 levels 4 492 s; C671's 16 levels were 9 923 s CPU =
+  -55 %), products 17 s, package 27 s, total 5 272 s.
+- **Player estimate:** recipe.py bench (~1 s of the converter's kind of work) + recipe 'cost' table (recipe.py cost RECIPE LOG from a
+  clean build) + REF_BENCH; `recipe.py estimate NAME [--jobs N]` -> '@@INFO This takes about N minutes on your PC' (list-scheduled with
+  the real dependencies; no table = a generic line). Provisional table / REF_BENCH 0.218 from the shared-PC run: this PC 1 job 88 min,
+  2 jobs (#232 CONV_JOBS here) 45 min; 4-core / 8-thread laptop (2 jobs, cores 1.3 x slower) ~58 min, 4-core / 4-thread (1 job) ~114 min.
+- **Open:** the QUIET timed run (no user game, slot alone) to replace the provisional table; next candidates: the @c557 job (a full
+  Rio conversion, 734 s), the C329 floor repack (a second full repack per level), road_values' double call, loads_near.
+- **#237 r3 (Strategy 27.11.: the wreck burns on, as in Driver 2):** Driver 1's FUN_8003A698 (= Driver 2 cars.c) draws flames
+  FUN_80046C58 only while the car's damage >= player_max_damage 0x80096E7C (smoke FUN_80046A1C from the zone damage +0x114 /
+  +0x118 > 2000 / 3000); the r2 hold at max - 1 stopped the flames. Now phase 2 keeps the damage at max and clears the mission's
+  'a wreck ends it' flag (block +0x11C bit 4 = 0x800C7020; set by script opcode 0x37, cleared by Driver 1's own opcode 0x38), so
+  FUN_8006A934 never enters its end; the script's bit is kept in the guest block and put back for a healthy car, for a stuck
+  wrecked car (-> Driver 1's end) and at the parse. C204's exit test lets him out of a max-damage car in phase 2
+  (c683_may_leave). The empty wreck (car 24) burns too. Build 36d6a64a: c683_wreck Miami free 10/10 (damage stays at max,
+  flame + smoke series +3.5..+11.5 s, after getting out and back in), chase 2/2 (D1's end), c190 Chicago + Miami with both
+  switches on 2/2 exact. Sheet devtest/infra237/sheet237b.png. Test: ZONES=1 (default) also sets the front zones to 0xFFF.
+
+## #244 C694 Interview Police Car damage (Infrastructure #244, 26./27.11.; devtest/infra244, private build devtest/infra244/build 64836a7c = the tree, copy infra244, port 4456, one instance, headless + silent)
+- **Retail (FINDINGS 26.11.):** IVIEW.LEV lump 28 m00 (96 v / 150 p) ships a dented damage model + 7 twins at u + 128 (POLICE10 / 9 / 6
+  / 3 / 5 / 7 / 2 -> 1COP1-7COP1); DTI.BIN civ row 1 is empty -> never dents. BEYOND DRIVER 1 (user 26.11.: 'as close as possible to its
+  potential authentic self'); the beta cars m06-m08 untouched.
+- **Derivation (chicago/c694/c694_ivcop.py; `--check` = table == derivation, `--sheet` = dent-vertex overlay):**
+  1. vertices = the cop's own damage model: it is translated (-0.24, 0, +7.51) as a whole (51 of 96 vertices differ by exactly that =
+     export offset) -> a vertex dents iff |damaged - clean - offset| > 3 (gap 0.9 .. 10.8): 45 dent vertices, every one zoned, the 51
+     others never.
+  2. zone layout = Driver 1's Miami Police Car row (DTM civ row 1): meshes aligned per axis (bbox, then 10 least-squares rounds on nearest
+     pairs; scale 1.024 / 1.007 / 1.021, y -30, mean nearest distance 41.7), each dent vertex takes the zone SET of the nearest zoned
+     Miami vertex (Miami's overlaps kept: front 0 / 1 share the centre, rear 3 / 4, the door corners side + front).
+  3. polygons: twin texture only (POLICE4 / 8 / 1, UNDER, flats out); in zone Z when its centre's nearest Miami polygon is in Z (layout)
+     or all its vertices dent in Z (Miami's own measured rule: every Miami zone polygon has all its vertices in the zone); and at least
+     one of its vertices dents in Z (the cop's data wins: no art switch on undented metal).
+  - Result: vertices [21, 21, 2, 19, 20, 2], polygons [28, 29, 5, 30, 31, 5] (Miami [29, 29, 12, 25, 25, 12] / [32, 32, 10, 33, 33,
+    10]); 81 distinct switching polygons, all 7 twins used. Zone entries removed: 18 UNDER + 5 flat (rule 2), 11 Miami-layout polygons
+    without an own dent vertex (rule 4); 4 added by the all-vertices rule. Sides only 2 dent vertices each (the cop's own model dents only
+    the door middle, v68-71); hood-back polygons 34 / 87 deform (v24 / 25 / 59 / 74) but keep their art (neither rule).
+- **CHI_C694=1 (pack build, polish_carpack.py, default OFF; needs CHI_POLISH_D1AIRULE=1):** ('interview', 0)'s DMGR rows = C694_ROWS (also
+  the C192 zone set -> its twins packed). OFF = var_infra217_carpacks' interview packs byte-identical (m00 / m02 / m07 checked). ON pack
+  72,356 -> 73,932 B: PGA +2,813 texels (1COP1 twin), CLUTs A 2 / B 25 unchanged, nothing dropped (no room []), LVLR 1: 211 -> 235;
+  packed twins = IVIEW's own u + 128 texels (0 / 255 UV-corner samples differ). Same VRAM slots (pack pages A / B), RAM 0.
+  PS1-native: pack data only. MDMG unchanged (the +7.5 z offset rides along on dented vertices: <= 5.6 at the max lerp).
+- **Engine rule seen in game (not changed):** a Driver 1 AI pack as the player's car runs C192's Driver 2 rule (LTAB set): body polygons
+  (LVLR 1) switch to the twin at summed zone level 2 (>= 2048), not Driver 1's AI level 1 - the same for the Miami cop pack.
+- **Proof (runner c694_dmg = devtest/infra244/c694_dmg.py; sheet devtest/infra244/sheet244.png + zoom244.png, overlay c694_overlay.png):** Interview cop pack in Interview 30/30 (front / rear / left / right x 1000 / 2400 / 4095: offsets = the rows exactly, only zone vertices dent; real c176 hits 36 / 36 polygons, 45 / 45 vertices; drives), Miami cop pack in Miami 30/30 (same test = reference), Interview cop in Miami 11/11 (drives). Visual: front = crushed grille 4COP1 + bumper, rear = 6COP1 lights / trunk, sides subtle like Miami's (2 dent vertices, 5 polygons).
+- **Versioned set:** chicago/work/var_infra244_carpacks = var_infra217_carpacks + the ON d1_interview_m00.cpk (md5 2bf64b17). Recipe
+  (recipe.py PRODUCT_RULES, not added): the var_infra217 rule's two steps with env + CHI_C694=1.
+
+## C692 Driver 2 gears / revs for Driver 2 cars + C693 demo Buick idle (Infrastructure #243, 26./27.11.; brief62_common; devtest/infra243 (run.sh / lane.sh / env243.py / mkbuild.sh / pre.py, c692_snd.py, plot692.py, wav693.py), private build devtest/infra243/build 19b14224, copy infra243, port 4457, one instance, headless + silent; probe-61 env; switches CHI_C692 / CHI_C693 / CHI_C692_LOG, runtime, default OFF; code chicago/c692/c692_snd.c + 3 one-line hooks in driver_chicago.c)
+- **Gear models (both 4 gears):** Driver 1 ControlCarRevs 0x8004C72C / GetEngineRevs 0x8004C610 and REDRIVER2 gamesnd.c ControlCarRevs /
+  GetEngineRevs are the same algorithm (gear from wheel_speed >> 11 + throttle, revs = ws x ratio, revs move <= -1440 / +1600 per frame,
+  a bigger drop = changingGear -> thrust 1 for the player: D2 handling.c, D1 pad handler 0x80020430; burnout 20000 (D1) / 20160 (D2),
+  D2 airborne with throttle 30719). Tables {lowidl, low, hi, ratio_ac, ratio_id}: Driver 1 0x8008A9B4 (0,0,245,96,90) (130,200,390,60,57)
+  (130,350,540,40,38) (130,490,9999,32,30); Driver 2 geard[0] (0,0,163,144,135) (86,133,260,90,85) (186,233,360,60,57) (286,326,9999,48,45)
+  (geard[1] = civilians). Same rev band per gear; Driver 1's shift speeds = Driver 2's x 1.5. A Driver 2 car here runs at Driver 2's
+  speed x 1.32 (map scale), so in D1 ws >> 11 units: Driver 2 upshifts at 215 / 343 / 475, Driver 1 at 245 / 390 / 540 (1.14 x later; a
+  D2 pack in Miami tops out at ws ~535 = stays in 3rd, runner); coasting Driver 2 drops a gear below 114 / 246 / 378, Driver 1 keeps its
+  gear down to 130 (lowidl), so a coasting Driver 1-modelled car drones low in top gear. Pitch: D1 engine arg = revs / 4 - (+0x182 >> 7)
+  + 1000 (FUN_0004CF50), idle fixed 0x1000; D2 engine revs / 4 + revsvol / 64 + 1500, idle revs / 4 + 4096. So Driver 2 has NOT more gears;
+  its gears come sooner, it reaches 4th, and it shifts down while coasting / braking.
+- **C692 fix (sound only):** car physics keep Driver 1's table (gear +0x184 / revs +0x180 / changingGear +0x185 untouched; the ported D2
+  handling never included the gear table, so the thrust cut at shifts stays Driver 1's). A shadow copy of D2's ControlCarRevs /
+  GetEngineRevs (type 0, incl. revsvol / idlevol) runs once per game frame (frame counter 0x800970D8; reset on a new car / restart /
+  replay / rewind) on the player car's inputs (car index 0x80096888: ws +0x104 x 100 / 132, thrust +0xF0, wheelspin +0x100, wheels 1 / 3
+  contact +0x7C / +0x84); channel 0 / 1 rates (+0x44) and voice pitch registers follow its revs with D2's formulas (C83 / C664 method).
+  Where: Driver 2 maps while slot 1 plays a Driver 2 engine (C242's d1car rule: not a Driver 1 pack; a taken D2 car included; replaces C83's
+  linear map while on), Driver 1 maps with a Driver 2 pack (C177 slots 29 / 30, choice 0, own car). Driver 1 cars untouched.
+  First private build reset the shadow every vblank (c692_d1map cleared it in D2 maps) -> fixed (D2 maps return early).
+- **C693 cause:** the Euro Demo 43 engine (SOUND.SBK s1) is a 0.335 s noise loop (2,112 B @ 11025, loop flags 6 .. 3 fine, seam step 16405
+  < the waveform's own p99 19382, 36 Hz rumble). The demo plays it on ONE channel: 0x800404C4 -> SetChannelPitch 0x80041198 (pitch =
+  rate x arg / 44100) with arg = revs / 4 from its own piecewise rev curve 0x80040984 (revs 4000 + 62.5 s at ws >> 12 < 256, shifts at 256 /
+  384 / 512 to 12000 / 11500 / 11000; wheelspin: a variable >> 1), i.e. 0.24 x at a standstill. Our pack gives the same sample as the idle
+  loop and Driver 1 plays the idle channel at the sample's own rate (1.0 x): at rest / coasting the idle channel is the only audible voice
+  (runner: c1 vol 20684, c0 0) = the 0.335 s noise loop repeating ~3 x a second at a mid-rev pitch. **Fix CHI_C693=1:** while the demo Buick
+  (pack INFO game 1 + flag 0x40) is the own car, channel 1 plays at the demo's standstill pitch (rate x 1000 / 4096 = 0.244 x), D1 and D2
+  maps (slot 30 / 2). The engine channel keeps Driver 1's curve (0.23 x at rest = the demo's 0.24 x; same range under throttle).
+- **Proof (runner c692_snd: NOCLIP, Chicago #79 straight / Miami start, 3 s rest, 16 s throttle with heading hold, 4 s brake, 4 s rest;
+  ~20 Hz voice telemetry + C692 per-frame log + tap-0 WAV; sheet devtest/infra243/sheet243.png):** Chicago default car OFF D1 gears 1-4
+  (ws 590 > 540), ch0 0.34-1.51 x; ON D2 gears 1-4 reached ~1 s sooner, 11 D2 changes, ch0 0.33-2.2 x (2.2 = D2's airborne 30719 at the
+  ws code 840 spikes). Miami + d2_chicago_m01 OFF stays in 3rd (ws 535), ON D2 reaches 4th, 16 D2 changes vs 13 D1, downshifts while
+  slowing, idle ch1 1.32 -> 1.0 x (D2 idle = revs / 4 + 4096). Demo Buick: ch1 at rest 1.00 -> 0.24 x; WAV rest phase spectral centroid
+  1226 -> 492 Hz (low idle instead of the mid-rev repeat). WAVs: devtest/_out/runner/<run>/c692_<tag>.wav (runs in devtest/infra243/res_*.txt).
+- **Gates (private build 19b14224, probe-61 env + CHI_C692=1 + CHI_C693=1, devtest/infra243/res_rest.txt):** c190 exact 5/5 (Chicago / Havana / Vegas / Rio / Miami), c643_police Rio + Havana night 2/2, c650_buses Chicago / Havana / Miami / Rio 4/4 (C664 on).
+- **M8:** host-only (channel rate / SPU pitch writes). PS1 path: D2's 4-row table + ~30 words of shadow state in the sound update
+  FUN_0004CF50 (guest RAM); C693 = the idle entry's rate word in the pack's SNDB at package time.
+- Gates (#236, private build 0ef8706a, probe-61 env + CHI_C677=1 + CHI_C680=1): c190_replay Chicago / Havana / Vegas / Rio / Miami 5/5 exact, u2_mission 29 (Las Vegas night, on foot, functional, CHI_C530=0) complete 8/8, fan_city 16/16, 0 dumps (devtest/infra236/res_gates.txt).
+
+## #246 C696 skid / burnout trails vs each car's tyres (Infrastructure #246, 27.11.; user 27.11.; brief62_common + resource_policy; devtest/infra246 (env246.py = probe 61 + I246_NEW, run.sh / lane.sh / mkbuild.sh / syntax.sh, edit696.py, c696_proof.py, c696_sheet.py), private build devtest/infra246/build, port 4454, one instance, headless + silent)
+- **Driver 1's rule (Ghidra + runner dumps):** FUN_800299B8 (= D2 GetTyreTrackPositions) puts a car's two tracks at the row's
+  (wheel 0 x, -wheel 1 z) and (wheel 2 x + 25, -wheel 3 z), rotated by FUN_8004EAC0 (call at 0x80029AD4, ra 0x80029ADC; car matrix
+  0x800AF6A0 + 32 car; s6 = car record as KUSEG 0x0009B0A4 + 0x18C car, s5 = row, s1 = 0 / 2). FUN_80029C00 (= AddTyreTrack) lays the
+  40-wide strip from the point to ONE side (p1 = old + 40 u, p2 = old, p3 = new + 40 u, p4 = new, u = (vz, -vx) / |v|). DrawCarWheels
+  draws a tyre at +-25 - vx (centre |vx| - 25; Driver 1 wheel model 50 wide, Driver 2 car 44 with C424). So for EVERY car: forward =
+  right strip on the outer 40 of its tyre (+5), left strip 20 outside its tyre centre (15 past the outer face); reverse = right strip
+  45 out (fully outside), left 20 in; x from the FRONT axle (Driver 2 trucks / ambulance with a wider rear axle: up to 30 inside the
+  rear tyres); strip / tyre width 0.80 (Driver 1 car) / 0.91 (Driver 2 car). Player row = SKC (C149): in a Driver 1 map row 1 = model
+  1's wheels (Driver 1 quirk: classic cars up to 45 off in z, a Driver 1 car pack there inherits it, up to 55). GIANT (C627 copy + 12,
+  strip 60): -55 .. +65; MINIS (C305 copy / 4, strip 10): up to 16; car 23 under MINIS keeps full-size offsets. Driver 2 (REDRIVER2
+  shadow.c): the REAR wheels' wheelDisp x -+ 17 = the tyre centre, strip centred, half-width FixHalfRound(35 sin, 13) = 17.5 / tyre 17.
+- **Audit (offline, chicago/c696/audit.py -> devtest/infra246/c696_audit.csv / .md, 812 rows):** classic Driver 1 choices / AI rows
+  of the 4 Driver 1 maps (exe table 0x800853D8), the 4 Driver 2 cities day + night (choices, residents, every special = the ALL BUSES
+  picks; the Driver 1 bus slots C628 / C637 load the same spc rows), every car pack (74 + twins), each normal / MINIS / GIANT. Now:
+  classic |err| fwd <= 36, rev <= 61, z <= 45; non-classic fwd <= 40, rev <= 65, z <= 55; GIANT <= 65; MINIS <= 16. C696: 0 (+-0.5).
+- **Fix CHI_C696=1 (runtime, default OFF; chicago/c696/c696_tracks.c):** Driver 2's rule on Driver 1's tracks for every non-classic car
+  (Driver 2 maps, packs / twins, C628 / C637 buses, MINIS, GIANT): (1) rotpoint_entry (FUN_8004EAC0 entry, ra 0x80029ADC; already in
+  mod_function_entry_funcs, no regenerate) writes the vector = the car's OWN row (car 0 row 0 / a taken car row m, car 23 Driver 1's s5)
+  REAR wheel 1 / 3, x -+ 25, z (/ 4 MINIS; GIANT's row 0 holds the x 1.5 values) -> Driver 1 rotates / offsets / takes the height /
+  lays the smoke at the tyre centre; (2) FUN_8002A084 entry (from c305_skid_entry, own entry plugin when C305 is off): each NEW strip
+  centred on its track line, half-width round(hw x 35 / 34) (/ 4 MINIS), hw = the car's drawn tyre half-width noted in wheels_entry
+  (c696_tyre: 22 / 25, x 1.5 GIANT); MINIS keeps C305's 3 above the road; C305's MINIS pass and c627_skid skip C696's tracks. Classic
+  Driver 1 cars untouched unless CHI_C696_D1=1 (user decision). Test aids: CHI_C696_WORD=1 (on / off from a logged guest word: A / B
+  in one session), CHI_C696_LOG=1 (placement + 'diag' lines). Shared edits: driver_chicago.c 6 lines, c627_cheats.c 2 lines.
+  Pitfall found: s6 holds the car record as a KUSEG address (0x0009B0A4), not 0x8009B0A4.
+- **Proof (runner devtest/infra246/c696_proof.py, GTA VIEW top-down C691, OFF / ON in one session; c696_sheet.py: overlay = the 4
+  drawn tyres (yellow) + strips (red / cyan) projected by an affine fitted on the GPU frame's track polys (fit 0.3-0.5 px); 'spread' =
+  mean outward offset of both strips, free of the car's lateral drift):** sheet devtest/infra246/sheet246.png (+ sheet246.txt), 8 cars x
+  brake / burnout / handbrake turn, OFF | ON: Havana Mini OFF +5 / +20 -> ON spread +0; Miami classic (ON = CHI_C696_D1) +2 / +16 (row-1
+  quirk) -> 0, width 0.80 -> 1.04; Miami Police pack x0.9 in Las Vegas +5 / +20 -> 0; F-350 ambulance -25 / -11 (front-axle x) -> 0;
+  Rio Flxible bus (= Rio ALL BUSES pick, CHI_C691_H=4000: the roof fills the frame at 1500) -0 / +20 -> 0; Havana box truck +5 / +20 -> 0;
+  GIANT Challenger -5 / +18 (width 60 / 66) -> 0 (68 / 66); MINIS Mini +2 / +5 (10 / 11) -> 0 (12 / 11). Every OFF number = the audit's.
+  Gates (private build da7171aa, probe-61 env + CHI_C696=1): c190_replay exact 5/5 (Chicago / Havana / Vegas / Rio / Miami), fan_city
+  16/16 (8 maps day + night), 0 dumps.
+- **Host-only (M8):** the rear-wheel / -+25 pick in 299B8's loop + a centred strip in 29C00 (~20 guest words, cave) + a per-car tyre
+  half-width byte.
+
+## #239 C676 Driver 2 police pack siren in Driver 1 maps + C682 Driver 2's parked police cars (Infrastructure #239, 26.11.; brief62_common; devtest/infra239: env239.py / run.sh / lane.sh, tools/c676_siren.py, tools/c682_parkcop.py, tools/wavpitch.py, tools/sheet239.py; private build devtest/infra239/build, port 4469)
+- **C676 cause (user RAM 20261126-192720, Miami, Rio Police Car):** COPF 1 / 0x80096840 1 / siren word 0x80097080 8; channel 4
+  = bank 0 entry 4 = Driver 1's siren sample 4 (0x1C5E0, 1,920 B loop @11025) at the FIXED pitch 0x0400 (volume 1000). Driver
+  1's player cop siren (FUN_8004CF50 -> FUN_8004DDA8(4, .., 1000 / -10000 by R1, pitch 0x1000)) never sweeps; Driver 1 makes its
+  wail only on the AI cop channels 5 / 6 (0x8004CA5C phase sweep) -> the player hears the bare 0.17 s loop = a flat buzz. In a
+  Driver 2 city entry 4 is the city's Driver 2 siren (C137: the wail is in the sample) -> right there, at the same fixed pitch.
+  Driver 2 (gamesnd.c StartPlayerCarSounds + CarHasSiren, UpdatePlayerSounds): the player's police car plays the level's cop
+  siren (VOICES SBK_COP_SIREN_START + city, sample 0) on its own channel at pitch 4096, volume by horn.on.
+- **Fix CHI_C676=1 (runtime, default OFF; chicago/c676/c676_siren.c + 3 lines in d1pack_sound_vblank):** a Driver 2 police
+  pack (INFO game 2, flags & 1; + C575 siren specials) in a Driver 1 map puts its own city's Driver 2 siren (assets/<city>/
+  car_sfx.bin kind 3: Chicago / Las Vegas bank 69 6,048 B, Havana 70 14,848 B, Rio 71 12,336 B, all 8 kHz loops) where its horn
+  would go (C176 placement: behind the engine pair, else the other region; police packs have no horn) as table slot 27;
+  channel 4 keyed by Driver 1 on entry 4 in player cop mode is restarted on slot 27 (sx_restart: start address, rate, key-on),
+  C191's horn-hold rule skips channel 4 then. Pitch = Driver 1's per-frame FUN_8004DACC from the slot rate = 0x02E7 (8000 Hz)
+  + Driver 1's doppler, volume / R1 toggle unchanged. Driver 1 AI cops keep Driver 1's swept siren (entry 4, ch 5 / 6); Driver
+  1 police packs keep Driver 1's behaviour. Host-only (M8: SPU upload of the pack city's siren + one table slot + the channel-4
+  sample word, the shape of C176's pack horn).
+- **Driver 1 police packs in Driver 2 cities:** not affected (entry 4 = the city's Driver 2 siren since C137 = Driver 2's rule:
+  every police car of the level plays the level's siren); runner c676 rio CAR=1.
+- **C682 (user: 'a Rio spot where only police cars park', snapshot 200010 at the obelisk, D2 (-215870, -472223)):** Driver 2
+  has NO police parking zone: REDRIVER2 civ_ai.c (PingInCivCar, CreateStationaryCivCar = roadblocks / cutscenes / mission
+  targets, the 'try parking it' rule), spool.c SpecialByRegion (Rio specials 8-12 = bus, Dodge C-Series, GMC Pumper,
+  limousine, Fleetstar), mission.c, MISSIONS.BLK 56 / 57 (Rio Take a Ride: point targets + the secret car only), the Rio LEV's
+  1,257 model names (no car props). Snapshot 200010's RAM: one pursuing cop, no parked car within 12 k. Driver 2's only parked
+  police rule: PingInCivCar civ_ai.c 2153-2165 modelRandomList[12] = 3 (cop slot) when (Random2(0) & 0x40) == 0, reset to 0 for
+  a driving ping-in / mission 32, model = modelRandomList[Random2(0) & 15] -> ~1 in 32 PARKED ping-ins are a police body
+  (controlFlags 0 = plain parked car, no cop AI / siren, palette 0), on any parking lane of every Driver 2 city. Ours: Driver 1
+  picks the model (SPAWN 0x800932B8, slot 12 = civilian) before C129's PingIn decides parked / driving, and C284B pings out
+  Driver 1's own parked patrol cars -> no parked police car ever.
+- **Fix CHI_C682=1 (runtime, default OFF; chicago/c682/c682_parkcop.c + 2 call lines in c129_phase3_frame, ping-in and
+  adopt):** a fresh PARKED C129 ping-in (no cop ping / slot, not a Driver 2 mission car) becomes the police model (record +0x10
+  / +0x11 = 1 / 1, car +2 = 1) on the Driver 2 draw (h & 0x40) == 0 && ((h >> 8) & 15) == 12 (h = guest-derived hash of frame
+  + car, stateless Random2 stand-in like C518: replays redraw the same; slot 12's carry-over across consecutive parked ping-ins
+  not reproduced). Test aid CHI_C682_EVERY=1 (every parked ping-in = police; screenshots only, never in a probe). Driver 2
+  cities only (C129). Known gap (beyond this row): C248's enter rule locks 'police model driving (state != 1)', so such a parked
+  police car (C129 state 10) is not enterable, while Driver 2 lets Tanner take it (no CONTROL_FLAG_COP) -> owner C204 / #237.
+- **C686 (Strategy extra row, user 26.11.: NIGHTMARE / HELL = no parked traffic, all 8 maps):** parking paths: (1) Driver 1
+  FUN_800154A8's parked branch (param 3 == 1 or road cell byte +0xB 0x81 / 0x83 = a parking spot) -> AI record state 1, held by
+  Driver 1's parked handler (every map; in Driver 2 cities every phase-3 spawn takes it and C129 decides); (2) Driver 2 C129
+  PingInCivCar tryPingInParkedCars + CivControl's 'try parking it' (both need numParkedCars < maxParkedCars, C284 = 7).
+  **Fix CHI_C686=1 (runtime, default OFF; chicago/c686/c686_noparked.c, 1 call at GlobalTimeStep's entry after C129 phase 3 =
+  fixed guest point before the physics / draw):** while NIGHTMARE (0x800933C8) or HELL (0x8009342C) is set: maxParkedCars 0
+  (no parked ping-in, no pulling over; C284's 7 back when the cheat goes off), a C129 car standing PARKED (thrust STOP + ctrl
+  PARKED) and every Driver 1 state-1 traffic record are despawned with Driver 1's FUN_80017C50 (c208_pingout; C129 released)
+  -> the dispatcher spawns driving traffic (a fresh parked spawn goes in its own frame, never drawn). Kept: cop / chaser slots,
+  the car Tanner left (C204), Driver 2 mission cars (u2_rec_reserved: steal targets, M33 limo, LORRY...), every Driver 1 mode
+  other than Take a Ride (0x17) / Survival (0x13) (Undercover / Driving Games scripted cars). Host-only (M8: a guest check in
+  the dispatcher's parked branch + the C129 cap). Runner devtest/infra239/tools/c686_parked.py (RAM: traffic standing >= 15 s
+  while driving + Driver 1 state-1 count per second; frame series w00 / mid / end).
+- **#239 proof (build devtest/infra239/build, probe-61 env + switches; sheet devtest/infra239/sheet239.png):** C676 runner
+  c676_siren (Take a Ride, police pack, R1, voice 4 sampled 10 Hz, WAV tap 0): OFF Miami + Rio police = voice 4 on 0x1C5E0
+  pitch 0x0400 (Driver 1's fast yelp loop); ON Miami + Rio = slot 27 0x6ED00 (12,336 B Rio siren) pitch 0x02E7, spectrogram =
+  the Rio-in-Rio reference; ON LA + Chicago (6,048 B), Frisco + Havana (14,848 B), NY + Las Vegas (6,048 B) each on its city's
+  siren; Miami + Driver 1 Miami police unchanged (entry 4, 0x0400); Rio + Driver 1 Miami police = C504's Driver 1 siren (the
+  user's C504 rule, unchanged); Rio + Rio police unchanged (entry 4). C682 runner c682_parkcop (CHI_C682_EVERY aid for the
+  shots): Rio day + night parked police cars at the curb (side view near / mid / far, the obelisk spot); normal rate 1 police
+  of 19 parked ping-ins in 150 s (Driver 2: ~1 in 32). Gates (switches on): c190 exact Miami / LA / Chicago / Havana / Rio
+  5/5 + Rio / Havana with CHI_C682_EVERY (conversions in play and replay) 2/2, c643_police Rio + Miami, c650_police Miami night
+  + Rio, chase M38 subs 2 / 3 / 4 PASS, 0 set-backs.
+
+
+## #245 C695 cheats kept into every mission start, off in attract demos, selection back after (Infrastructure #245, 26./27.11.; brief62_common; devtest/infra245 (env245.py = probe 61 + I245_NEW, run.sh / lane.sh / mkbuild.sh, sheet245.py), private build devtest/infra245/build 3fb67791, copy infra245, port 4455, one instance, headless + silent)
+- **Inventory (runner c695_keep, wtrace on the 16 cheat words, CHEATS = GIANT + MIRROR + ALL BUSES + INVINCIBILITY chosen in the
+  Cheats screen; C695 off = today):**
+  - **New Game (Driver 1) and New Game (Driver 2): every cheat in the C88 zero block is LOST** (SPD2 = GIANT / ALL BUSES / SUPER /
+    ULTRA SPEED / #191 / #204 / #207 / #225 / #238 bits incl. WIDE / GTA VIEW, INFM / FEATHER, NIGHTMARE, HELL, LOW POLY, NOCLIP,
+    PING PONG (ULTRA), TANK / ONE HIT). Cause: the story's FMV runs libetc ResetCallback FUN_80077840, which clears 0x1BC words from
+    0x80093310 (wtrace pc 0x80077D54 ra 0x800778A0) = the zero block our words live in. Driver 1's own 7 words (0x8009681C/20,
+    0x8009D8DC..EC) and MIRROR (0x8009D8F0) survive. Back in the menu C265 then takes the cleared words as the choice (lost there too).
+    Baseline run d1story C695 off: in the interview SPD2 = 0 (INV, MIRR kept).
+  - Select Mission (D1 Bank Job / D2 Train pursuit): kept (no FMV); C695 had 0 words to restore.
+  - Take a Ride / Driving Games: kept. Driver 1's Survival (0x13: INV + IMM) / Getaway (0x15: IMM) clears at 0x80024838 / 3C / 48
+    are already dead (exe C89 stores them into the dummy word 0x800933D0).
+  - Attract demo: already off during + back after: the demo branch 0x80024CF8.. + C190DM clear Driver 1's words, INFM, NGHT, the
+    WHOLE SPD2 word and the C190 table words; C642 clears MIRROR at its vblank (before the demo's parse); C265 / C642 restore after
+    the demo (button or its end). c695_keep demo C695 off: words all 0 in both demos (D1 Miami + D2 400), selection back after each.
+  - Replays: Quick Replay keeps the RAM words (C190) = the live run's cheats, menu untouched. A SAVED replay (frontend, mode 0x10,
+    load block 0x80024868 + C190UN + the host header syncs) writes the replay's cheats into the words and they STAY after the replay:
+    the menu then shows the replay's cheats, the player's choice is gone (not runner-checkable: empty MCARD dialog headless; emulated in
+    c695_keep smd1 FOREIGN=1 = other words poked in the mission before Quit: C695 off -> menu shows them, on -> the choice back).
+  - High scores / story progress: Driver 1's end screen FUN_8006C964 refuses a record with REAR WHEEL / MINIS / STILTS / LOW GRAVITY
+    (+ exe c88's words); its mission-end / save path has no cheat test: the story saves progress with cheats on. Kept as is.
+- **Fix chicago/c695/c695_keep.c, runtime CHI_C695 (default OFF; test aid CHI_C695_LOG=1):** the selection = the 16 words, host-side,
+  taken when the Cheats screen is left (c695_commit) and from stable frontend values (no game since the last return, no demo, not the
+  Cheats screen, 8 vblanks after a restore). (1) mission parse of a live game (no replay flag, s0 = mission word): words != selection
+  -> written back + the C190-table header bits 4-20 of 0x80097644 re-packed (C190PK ran at 0x80024F1C before the parse), so a saved
+  replay of that game carries them; (2) attract demo parse: all 16 words 0 (determinism with any menu state; today MIRROR is cleared
+  only by C642's vblank); (3) every way back to the menus (C215 'left' 1 -> 0) and every demo end: the selection back. Shared edits:
+  driver_chicago.c 4 lines (include after c265_vblank, c695_commit at the Cheats-screen exit, c695_vblank after c265_vblank,
+  c695_parse in mission_parse_entry). Never writes mission state. PS1 path (M8): host-only; guest version = a copy of the 16 words at
+  the Cheats-screen exit + stores at the parse / ReInitFrontend. Limit: an FMV in the MIDDLE of a level (none known) would clear the
+  zero block until the next parse.
+- **Proof (C695 on, runs devtest/_out/runner/20261127-*-c695_keep, sheet devtest/infra245/sheet245.png):** d1story (log 'C695 mission
+  start: 1 word(s) back', SPD2 C0 in the interview, 3 frames), d2story (same, M1 with the school bus), smd1 (0 restores; FOREIGN
+  words -> 'back in the menus: 4 word(s)', menu = selection), smd2 (0 restores), demo x2 (button + its end: all 0 during, selection
+  back) PASS. Gates (C695 on): c190 exact Chicago / Havana / Las Vegas / Rio / Miami 5/5, c627_cheats C662 order 24/24 + pairs 22/22,
+  c649_demo CHEATS=GIANT,MIRROR,ALL BUSES DEMO 0 + DEMO 2 x3 identical 18/18 each (no word on during a play, selection back after
+  each); u2 M1 functional PASS 7/7. Side finding: u2 M1 with GIANT + MIRROR + ALL BUSES chosen FAILs at the CHI_U2_TEST door aid
+  (Tanner never gets into car 6) with C695 on AND off (run 20261127-050244) = pre-existing, not C695. Runner: new c695_keep.py; c649_demo.py CHEATS= (SHARED GATE TEST EDIT, additive).
+
+## C689 Snow in the Driver 2 cities (Infrastructure #242, 26./27.11.; brief62_common; devtest/infra242 (env242.py / run.sh / lane.sh / mkbuild.sh, c689_snow.py, c190wx.py = private c190 with WX), private build devtest/infra242/build 59c0806e, copy infra242, port 4458, headless + silent)
+- **CHI_C689=1** (runtime, default OFF; driver_chicago.c c689_snow_rows + c689_sky_vblank): Snow row 6 on the weather screen of
+  Chicago / Havana / Las Vegas / Rio (Take a Ride + their Survival = the same screen; the other Driving Games stay Driver 1 maps).
+  Story missions unchanged (wx_apply only for Take a Ride 0x78..0x7E + Driving Games picked on this screen, C61).
+- **Beyond Driver 2:** Driver 2 has no snow at all (REDRIVER2 dr2types.h WEATHER: NONE / RAIN / WET; gWeather 2 = wet road,
+  not snow). Everything else = Driver 1's own snow (President's Run, opcode 0x42 -> 0x80096AA9 = 0x80) through the C174 path:
+  flakes FUN_80049914 (light sprite 0x800B9170, resident in every D2 level), wetness 7000 -> grip x 0.78, skid sound muted
+  (FUN_8002054C), tyre smoke / sprite shadows off; NO lightning (FUN_8002360C calls FUN_8004A654 only for rain without snow), NO
+  splashes (FUN_8004A064 is called from the rain streaks FUN_80049590 only), day brightness 0x80 (only rain gives 0x4E), replay
+  header bit 1 (FUN_8001AE7C at level init). Music = the city's own day song (Q79 rule, wx_song; log 'song 8 / 10 / 12 / 14').
+- **Level / budget:** the DAY level (no new variant). Sky = the city's Driver 2 RAIN image (SKYn.RAW segment 2, day overcast; in
+  the package SKY.BIN already, unused since Take a Ride rain runs at night) = sky block day + 2 (Chicago 15, Havana 19, Las Vegas
+  24, Rio 29) = also what LoadSky's rain / snow immediate names in a D2 city (sky_vblank base + 2), so memcard replays with bit 1
+  get the same sky. Every sky is 17,568 B / 12 pieces (same upload as the day sky). RAM +0, VRAM +0, CD +0.
+- **Sky colour:** the D2 rain images are dark storm clouds (sky means Chicago ~110, Havana ~96, Rio ~87, Vegas ~206). While a D2
+  city runs Snow, DrawSkyDome's dry multiplier immediate 0x8004F334 (0x80) = Chicago 0xB0, Havana 0xB8, Vegas 0x80, Rio 0xD0
+  (CHI_C689_SKY=c,h,v,r hex) and the fill colour above the dome 0x80097090 x the same factor. Render-only. Sheet sheet242_sky.png.
+  A Design-made pale snow overcast per city would look better (optional, described in the hand-back).
+- **Proof / gates (build 59c0806e, probe-61 env + CHI_C689=1):** c689_snow 4/4 cities (snow 0x80, rain / night / dawn / dusk 0,
+  bright 0x80, wet 7000, own sky); D2 Survival Havana in snow (log 'C181 driving game 0x66 ... weather 5', flakes in frame; the
+  test's old 'Interview / Desert grey' list-style check fails independently of C689: it reads [1,0,0,..] from a stale list address);
+  c190 in snow exact x4 (Chicago / Havana / Vegas 10 / Rio 6; replay snow 0x80, wet 7000, own sky); c190 exact x5 (Miami / LA /
+  Chicago / Havana / Rio); replay header +0x12 weather bits = 0x2 (snow, runtime-read in Las Vegas); c622_menu 13/13; fan_city 3/3 PASS (Miami day + night, SF; lane stopped early on Strategy's hand-back request, the remaining 13 not run). Sheet devtest/infra242/sheet242.png (viewed).
+- **M8:** the engine bytes + sky immediate are guest data; host-only = the menu row (like every C174 row) and the vblank writes of
+  0x8004F334 / 0x80097090 (a level-init stub could write both).
+
+## #247 C679 Extra draw: trees to the building edge + lamp glow list nearest-first (Infrastructure #247, 27.11.; takes over #235's C679 exe part; brief62_common + resource_policy; devtest/infra247 (c679.py private group, exe_patches_c679.txt + integrate.py = the window edit, pyhook/, run.sh / lane.sh / env247.py / pre.py, i247_xdpath.py, xdsheet.py / crop.py), PRIVATE GENERATE devtest/infra247/gen (game.toml exe = devtest/infra247/exe/SLUS_008.42 = CHI_C679_EXE=1 apply 4fd81be0, own seeds copy + 6 C679 seeds, junctions; gen/build), copy infra247, port 4453, one instance, hidden Vulkan 2x, silent; probe-61 env)
+- **Exe group C679 (exe_patches.py, CHI_C679_EXE, default OFF; window #247 source only):** gate G679 0x80093600 (zero block; zero in 19
+  probe-60/61 RAM dumps, refscan 0) = guest address of a 20-word depth array, 0 = Driver 1 bit for bit.
+  - TC (cell-loop cull call 0x8002CDFC -> TC, then C283W): with the gate a pure sprite (word 0 of the model & C283_MASK == 0x4000 =
+    tree) enters cull_objects after its XWRAP load = no C217 axis cut (C283's building rule). Lamps (flag 4) and animated sprites keep
+    the cut (their glows still come from FUN_8002C564's 16-bit vector, see 'open').
+  - TF / TFAR (draw_trees 0x8002C6DC 'mtc2 t3, IR1' -> j TF): gate 0 or |x| + |z| < 0x7000 = Driver 1's words (C610's runtime near
+    test included); else C283's FAR path: offset halved, MVMVA, TR = MAC x 2 (true 32-bit depth), Driver 1's near reject, OT slot from
+    min(depth, 0x7FE8) (= slot 4093 of the 4224-entry OT; TRZ keeps the true depth for the cell loop's sp + 0x2C).
+  - GL / GF / GT (glow-list add 0x8002D038 'bne s4, v0' -> j GL): gate 0 = Driver 1's append / last-slot overwrite; else a light deeper
+    than 32700 is not listed (its glow would come from the saturated GTE IR = nearer / sliding), the list appends while < 20 with its
+    depth, and a full list replaces its farthest entry when the new light is nearer (Driver 1: the 20 slots fill in cell order, later
+    lights overwrite slot 19 - the list is 20 entries, not 11).
+  - Caves (all refscan + current-exe branch scan, 0 inbound): CV1 C76D's 46-word nop slide 0x8004F638.. (0x8004F630 -> 'b 0x8004F6F0';
+    needs C76D), CV2 the area-switch rewrite tail 0x800340EC..0x80034138, CV3 dead libspu setter 0x800822A8..0x80082300 (Ghidra 0
+    xrefs, no raw word anywhere), CV4 the dead libmcrd function's tail after C255BIL's BUV 0x80078618..0x8007865C, CV5 the C42M
+    group-builder tail 0x8003BD8C..0x8003BDC8. NOT usable: 0x800849D8 (refscan --live 'dead', but 0x800849AC..0x80084A1C is a block
+    copied at runtime: lui pairs at 0x80084B4C / 54 -> boot hang in my first exe). Seeds: c679_seeds() = TF 0x800340EC, TFAR
+    0x8004F638, TC 0x8004F6BC, GL 0x800822A8, GF 0x80078618, GT 0x8003BD8C.
+  - Runtime CHI_C679=1 (default OFF; chicago/c679/c679_xd.c, included at the end of driver_gameplay.c): G679 = the array (host-allocated
+    80 B, mod memory) while Extra draw owns the window (XWRAP) and the exe group is in, else 0; written at VSync entry (0x80079B00, once
+    per game frame). NOTE: vblank plugins run only for MANIFEST plugin ids - 'driver.c679' has none, so #235's c679_log_vblank never
+    runs (its entry hook at 0x8002C5F0 does: entry plugins fire for every id).
+  - PS1-native: exe + RAM (M8: a fixed 80-byte guest buffer instead of the host allocation; the level-load code writes G679).
+- **Interpreted run crashes:** the C679 exe on a build generated from the shared disc exe (changed functions in the dirty interpreter)
+  hung at boot (0x800849D8 cave, fixed) and then crashed at the Chicago level start with the gate still OFF (unknown dispatch
+  0x1F800170 in an interrupt; run 20261127-021929). The private generate of the same exe runs clean. So the group needs its
+  generate: an integration window flips CHI_C679_EXE=1, appends c679_seeds() to seeds/ghidra_funcs.txt and generates; never ship
+  it through CHI_PATCHED_EXE alone.
+- **Runs (private generate 17b7088c, probe-61 env, hidden Vulkan 2x, i247_xdpath):** gate on logged ('C679 ... gate on (0x9F08ABB0)'),
+  Chicago straight path x10 + 45-degree paths (3000 x 5) in Chicago / Miami / Rio off vs on, Chicago night glow readout: all PASS, no
+  garbage / no crash / no dumps. Sheets (viewed): devtest/infra247/chi_ab.png + chi_crop.png (straight, #235's XD-before 005650 vs on),
+  chi45_ab.png + chi45_crop.png, mia45_ab.png, rio45_ab.png (off vs on, same build). Visible change at these poses is small: in the
+  Chicago park a few far tree crowns between near ones change; Miami / Rio diagonals differ only by traffic / peds (their far views are
+  walled by buildings or water). GP0 frames (trees.py, draw_trees prims per pose off / on 50/46, 40/37, 35/39, 31/38, 22/17) are not
+  comparable 1:1 (different captured frames). The glow list on the Chicago night start path holds 6 lights (never full), so the
+  nearest-first part is not exercised there (needs a dense-light spot, e.g. Las Vegas night).
+- **Open:** lamps (flag 4) still keep the axis cut and their glows the 16-bit FUN_8002C564 vector (a far-glow path needs ~50 more cave
+  words + a depth cap for the glow drawers' OT, no dead space left that I could prove); perf A/B not run (no QUIET slot: #233's QUIET
+  was queued behind); a proof pose with open ground to 33-42k.
+
+## #241 C688 Havana buses sound weird with ALL BUSES + HELL, + crash sounds missing with ALL BUSES (Infrastructure #241, 26./27.11.; brief62_common + resource_policy; devtest/infra241 (env241.py = probe 61 + I241_NEW / I241_DROP, run.sh / lane.sh / mkbuild.sh / pre.py, c688_snd.py = #224's c664_snd + CHEAT=hell|nm|none, INV, crash position, voice-2 events, bank-0 SPU hashes; ana241.py, table241.py, crashsum.py, crash241.py, ram241.py), private build devtest/infra241/build (the tree), copy infra241, port 4460, one instance, headless + silent)
+- **Measurement (c688_snd, probe-61 env, Take a Ride, ALL BUSES forced, music muted, every tick spu_voices + channel table, every
+  KEYON, one WAV per run; table: devtest/infra241/table241.py):** engine = AI engine channels 7 / 8 (the two nearest chasers), ratio =
+  playback pitch / the sample's own pitch.
+
+  | run (Havana night unless noted) | ch7 p50 / p90 / max | ch8 p50 / p90 / max | chaser revs p50 (u16) | run dir |
+  |---|---|---|---|---|
+  | ALL BUSES + NIGHTMARE (C664 proof case) | 0.69 / 1.56 / 2.61 | 0.88 / 1.55 / 2.02 | 10656 | 20261126-235225 |
+  | ALL BUSES + HELL (the user's case) | 1.52 / 1.60 / 1.73 | 1.51 / 1.60 / 1.67 | 27520 (max 42240, wraps) | 20261126-232944 |
+  | ALL BUSES + HELL, day | 1.49 / 1.60 / 1.74 | 1.60 / 1.60 / 1.73 | 44000 | 20261127-001857 |
+  | HELL alone (no buses, C664 inactive) | 1.50 / 2.02 / 2.30 | 1.42 / 2.16 / 2.50 | 22464 | 20261127-000615 |
+  | ALL BUSES + HELL + CHI_C688 | 0.65 / 0.74 / 0.81 | 0.69 / 0.93 / 0.98 | | 20261127-043857 |
+  | ALL BUSES + NIGHTMARE + CHI_C688 (inert) | 0.64 / 1.53 / 1.69 | 0.85 / 1.57 / 1.66 | 10080 | 20261127-050545 |
+  | HELL alone + CHI_C688 | 0.49 / 1.09 / 1.16 | 0.47 / 0.70 / 1.13 | | 20261127-052716 |
+  | Rio day ALL BUSES + HELL: before -> C688 | 1.48 / 1.60 / 1.74 -> 0.95 / 0.97 / 1.00 | 1.48 / 1.64 / 1.69 -> 0.69 / 0.96 / 0.98 | 29440 | 20261127-031441 -> -051606 |
+  | Miami (Driver 1) ALL BUSES + HELL: before -> C688 | 1.58 / 1.63 / 1.69 -> 0.68 / 0.97 / 1.03 | 0.90 / 1.57 / 1.65 -> 0.66 / 0.98 / 1.05 | 54080 | 20261127-034114 -> -045210 |
+
+  Everything else checked per voice: one bus sample (slot 16 = the C664 bus bank) on both engine channels in every bus run, crash
+  (bank 0 s0, ch 2) at 0.9-1.2 x (C669's spread), sirens (ch 5 / 6) silent with the police buses (0 audible samples; 20-53 without
+  the cheat), horns = the bus horn, cone / bump s11 at Driver 1's 0.1 x, no voice exhaustion (max 22 active), doppler scale 0.9-1.27 x
+  (never wrapped). WAV centroid p50 Havana HELL + buses 1169 Hz -> 598 Hz with C688 (NIGHTMARE 1150).
+- **Cause (engine):** HELL (C99, exe_patches SPD cave) gives the chasers x 2 drive (x 4 where Driver 1 halves it, car +0x12E == 1).
+  Driver 1's ControlCarRevs 0x8004C72C takes AI revs from the wheel speed (FUN_8004C610: gear ratio x wheel speed, nothing caps it past
+  the 4th gear) or 20000 on wheelspin, so HELL chasers flat out or pinned with spinning wheels sit at revs 26000-57600; FUN_8004CA5C's
+  pursuit pitch revs / 4 - (+0x182 >> 7) + 1000 then hits C664's Driver 2 cap (1.6 x) all the time (with buses) or Driver 1's
+  uncapped 2.0-2.5 x (no buses); above 32767 the signed revs wrap, the arg drops <= 0x80 and FUN_8004DACC freezes the pitch. Not the
+  shared bank, not sirens, not voice stealing, not C669 (its spread is on the crash only). Driver 2 (REDRIVER2 gamesnd.c
+  GetEngineRevs / ControlCarRevs, AI pitch revs / 4 + 1500) has no HELL.
+- **Fix CHI_C688=1 (runtime, default OFF; chicago/c688/c688_snd.c, included after c664_snd.c; c664_pitch takes c688_arg (1 fwd decl +
+  2 lines), c688_pitch() after c664_pitch in R36 step 5 + sfx_vblank for Driver 1 maps):** only while the HELL word 0x8009342C is on:
+  a pursuit engine voice on ch 7 / 8 is pitched from the car's revs read unsigned and divided by HELL's own drive factor (/ 4 for
+  +0x12E == 1 chasers, / 2 else = the revs at the speed the car drives without HELL), then C664's map + cap (bus in) or Driver 1's rule
+  (no buses / Driver 1 maps without the cheat); rate word + the voice's pitch register (also through wrapped frames); the sample's own
+  rate back when HELL goes off. v1 halved the revs: Havana / Rio fine, Miami (revs ~56000) still at the cap -> v2 = the drive factor.
+  User rule beyond Driver 2 (no HELL there). M8: host-only (PS1: ~8 words in FUN_8004CA5C's pursuit arg under the HELL word).
+- **Crash sounds 'missing' with ALL BUSES (Strategy addition):** not the C664 bank: bank 0 s0 = SPU 0x01010..0x04720, below the C664
+  area 0x04720..0x12ED0; its first 2 KB and table entry are identical with the cheat on / off; plain wall / traffic crashes (no
+  NIGHTMARE / HELL, INVINCIBILITY off, 30 s straight drive) key and sound the same on / off: Havana 49 / 65 crash key-ons (91 / 73 %
+  audible the next tick), Chicago 84 / 33 (92 / 87 %), Miami 47 / 24 (93 / 95 %), player damage hits with a crash 94 / 92 % (Miami)
+  (runs 20261127-003321 / -004728 / -010039 / -011556 / -013053 / -014435). The loss is in pile-ups: Driver 1 has ONE crash channel
+  (ch 2) and every car-car impact > 0x3555 of ANY pair restarts it at that pair's position (GlobalTimeStep 0x8001C960); with ALL BUSES
+  + HELL the never-wrecking chaser buses jam up away from the player and grind: crash requests 10-27 / s, 83-92 % of them > 8000 units
+  away (inaudible); C669's 2-frame mask blocks the key-on but the blocked request still writes its far position into ch 2
+  (+0x60..0x68), so the next 3D update moves a playing near crash out of earshot. Crash voice loud (> 3000) in 9-16 % of the ticks
+  (Havana / Rio HELL + buses) vs ~50 % with HELL alone or NIGHTMARE. Driver 2 (gamesnd.c CollisionSound -> Start3DSoundVolPitch on
+  GetFreeChannel) plays each collision on its own channel at its own position.
+- **Fix CHI_C688_CRASH=1 (runtime, default OFF, every map; chicago/c688/c688_crash.c, included after c669_crash.c, called after
+  c669_vblank in sfx_vblank and after c669_step in chi_c669_sat):** while an audible crash (< 8000 units from the listener, voice not at
+  its end) plays, ch 2's voice mask stays 0 (C669 / C581's trick); each blocked request is judged by its position: nearer by > 1000
+  and >= 2 game frames after the last crash (Driver 2's crash_timer) -> keyed here at its distance (C581's Driver 2 -2750 volume on
+  Driver 1's 3D curve, C669's 3584..4607 pitch); else dropped and the playing crash's position words put back. Released at the
+  voice's end / out of range / pause / level end / C581's wreck hold. Havana night ALL BUSES + HELL + C688 (one run each): crash
+  voice audible 14 -> 48 % of ticks, loud 9 -> 48 %; the rule dropped 188 far requests and took 5 nearer ones in 30 s
+  (20261127-043857 -> -053818). Miami ALL BUSES + HELL + C688_CRASH loud 34 % (before 18-40 %, -060605); HELL alone + C688_CRASH 18 %
+  (more far jams, -054940): run-to-run spread is large, so the effect is proven for Havana only -> user ear test. Plain crashes with
+  it (Chicago walls / traffic, buses): 98 key-ons, 96 % audible, player hits with a crash 85 % (-055748). Test aid CHI_C688_LOG.
+  M8: host-only (PS1: ~20 words in FUN_8004D7E4 for channel 2).
+- **Gates (private generate 17b7088c, exe 4fd81be0, CHI_C679=1):** c190_replay exact 5/5 Extra draw off (gate stays 0) + 5/5 Extra draw on (gate on), 0 dumps (devtest/infra247/res_b.txt + res_c.txt). Still running when #247 handed back (res_c.txt): fan_city x8 (Extra draw, gate on), c645_map Rio, c190 x5 on the tree build with the disc exe (the shared c679_xd.c include inert).
+- **Gates (private build 80f25330 = the tree, probe-61 env + CHI_C688=1 + CHI_C688_CRASH=1, copy infra241, port 4460; devtest/infra241/res_gates.txt + res_g2.txt):** c190_replay Chicago / Havana / Vegas / Rio / Miami XDRAW 5/5 exact; c650_buses Havana GM bus 6/6 + Miami VW minibus 5/5 (C688 touches neither: no HELL); c650_police Miami night + Rio 2/2 (0 channel-9 starts, 0 audible siren samples, 5 pursuing cop buses); chase ALL BUSES + HELL + INVINCIBILITY: M4 sub 2 x 2 + M10 sub 2 PASS, C452 / C443 / C386 set-backs 0; M11 sub 2 fails the same with C688 off and on ('mission failed reason 4' at f195 / f207, HELL's doubled chase car gets away; harness pose timeout after it) -> HELL + M11 gameplay, not this change.
+- **Probe:** run_env + CHI_C688=1 + CHI_C688_CRASH=1 (runtime, default OFF). Test aid (never in a probe): CHI_C688_LOG. WAVs (tap 0, music muted): devtest/_out/runner/<run>/c688_<tag>.wav, runs in the tables above.
+
+## C691 GTA VIEW cheat (Infrastructure #238, 27.11.; private build devtest/infra238/build2, i238_gta.py, port 4468, headless + silent)
+Runtime, default OFF: **CHI_C691** (needs CHI_C662). Code chicago/c684/c691_gta.c (included after c684_cam.c) + driver_chicago.c cheat
+enum C_GTA / c_real / ch_get / ch_put_all / ch_exclusive (WIDE VIEW | GTA VIEW) / c662_pages / label, c691_vblank (next to cam_vblank),
+c691_frame (post-physics hook 0x8004C15C, after c204). Test aids CHI_C691_FORCE=1, CHI_C691_H (height, default 5000), CHI_C691_ZOOM
+(permille, 250) / CHI_C691_ZS (wheel speed of the full zoom, 0x60000), CHI_C691_LEAD (frames of look-ahead, 8), CHI_C691_ROT=1
+(option B heading-up), CHI_C691_HWORD=1 (height from a guest word, runner).
+- **User snapshot 20261126-231540 (SF):** camera mode 1 at 40000 above the car looking down (angles 994 / 137): everything behind the
+  old view direction missing (blue void) = Driver 1 culls by the camera YAW only; the red triangles = Driver 1's cop indicators
+  (FUN_80055820 = D2 DrawCopIndicators, HUD, not geometry; they stay in GTA VIEW).
+- **Camera:** Driver 1's own fixed camera (mode 5, FUN_8003D4D0) with tracking off: angles 0x80096C48 = (1024 straight down, yaw 0
+  = north-up, 0), position 0x8008A8F0 written every game frame. Car +0x1C y is UP, the camera's y is DOWN. Camera = car + this frame's
+  motion (the camera is placed before the next physics step) + look-ahead (8 frames of motion, cap 0.18 x height, smoothed 1/8), y
+  smoothed 1/6 (hills followed, a crest shows), height 5000 + up to 25 % at speed (smoothed 1/12). The mode / angles are put back
+  every frame: look L2 / R2, L1, SELECT do nothing (checked). The main loop sets the tracking byte 0x80097658 = 1 every live frame,
+  so FUN_8003D4D0's 'beqz track' (0x8003D50C) -> 'b' while on (else it aims at the car and overwrites the angles). Option B: yaw =
+  -heading (camera yaw = -atan2(m +8, m +20)): works, but a spinning car spins the whole screen -> north-up kept as the default.
+- **Culling (code words, C572 method, Driver 1's words back when off):** cell loop FUN_8002C8FC side / back plane and PVS tests
+  (0x8002CC6C / 7C / 8C / CCF0 -> nop: every cell of the 19 x 19 window, corners trimmed); FUN_8002DADC (cull_objects' three yaw
+  planes in the light-matrix rows 0x800A5E1C) -> 'jr ra', the plugin writes a fixed triangle round the camera instead (inward normals
+  at 90 / 210 / 330 degrees, inradius 0.85 x height + 2000, threshold 0x800A5E30); DrawSkyDome 0x80050024 -> 'jr ra' (never in view).
+  The cell loop's page entry word re-written (C572). Live play only: off in replays (director cameras) and attract demos.
+- **Driver 1 PC:** the PC version has a high-score-name cheat N3WJ0rk listed as 'overhead view' / 'GTA view' (supercheats /
+  gamesradar lists; no description of its orientation or culling found). Ours: north-up, fixed height + speed zoom, 360-degree
+  culling, a cheat-menu row (no name entry), PS1 path = code words.
+- **Cheat word:** SPD2 0x800933CC bit 0x2000 (exe c88 high-score OR = no record), either-or with WIDE VIEW (0x1000) in the menu and
+  in game memory (ch_exclusive pair; GTA VIEW wins if both bits are poked). Menu C662 page 5: WIDE VIEW, GTA VIEW, CHAOS, ALL BUSES,
+  FREEZE TIMER, PAGE 1 (one unit, no split). No replay header bit: rendering only (c190 with GTA VIEW on exact).
+- **Perf (not a timing run, no QUIET slot; runner perf(), loaded machine):** SF start 25.7 -> 23.3 FPS, GP0 packets 1366 -> 1340 /
+  frame; Chicago 27.1 -> 21.9 FPS, 1302 -> 1921 packets. Cost = the cell loop + cull for every cell of the window (no PVS / frustum)
+  running in the dirty-RAM interpreter while the words are patched, and off-screen tiles inside the triangle. PS1: more cells
+  through cull_objects + the bigger primitive count; the 19 x 19 window keeps it bounded.
+- M8: host-only now (camera words from the plugin, code words from the plugin); PS1 path = a guest patcher for the words + the
+  camera block in guest code.
+- **r2 (Strategy 27.11.: perf + fan_city NY night / Miami frames):**
+  - Cause of the two fan_city frames: GTA VIEW's fixed 5000 was below the towers there (NY downtown / Miami front): their walls
+    reached past the camera (no near clipping in Driver 1) = the 'low among buildings' look; the white blob = a lamp glow on a roof
+    right beside the camera. Fix: the camera rises over the tallest scenery under its footprint (Driver 1's cell walk + each object's
+    collision boxes, top = -(object y + box y) + box h / 2), height = max(5000 + zoom, top - car + 1500), cap CHI_C691_HMAX (12000),
+    up 1/4 per frame, down 1/24. NY / Miami re-run: above the roofs, no blob.
+  - Perf: the cell loop's plane block (12 words 0x8002CC64..90) is now a rectangle test on a guest mask (32 B per window row):
+    only the cells under the camera's ground footprint + 1 (7 x 5 at 5000, 9 x 7 at ~9800) instead of every cell of the window;
+    the PVS test stays off. Packets per frame (runner perf(), not a timing run; QUIET queue busy): at height 5000 Chicago start
+    chase 1316 / r1 1921 / r2 1630 (FPS 21.9 -> 30.0), SF 1354 / 1340 / 1200 (23.3 -> 28.0); Chicago start with the
+    adaptive height (rises to ~9800 beside the Loop towers) 2268 packets at 27.4 FPS.
+  - Gates (build2 fcacd9ee): c190 exact 5/5 + c190 Chicago with GTA VIEW exact (3040 frames), fan_city 16/16 PASS (GTA forced),
+    sheet devtest/infra238/sheet691b.png (viewed). Left: Chicago Loop / LA downtown towers still reach past the camera at the
+    12000 cap (fan_city Chicago night / LA night frames) - a higher cap makes the car tiny; a cutaway of objects above the camera
+    needs a guest cull rewrite (model-top table) and leaves holes where no ground lies under a tower.
+- **Gates (build devtest/infra238/build2 75d13448, probe-61 env + CHI_C684 / C685 / C691, res_gp / res_gg / res_fan):** i238_gta SF + Chicago
+  (heights 3500 / 5000 / 7000, 360-degree quadrant check, camera buttons, north-up while turning, off again = chase camera) + option B
+  PASS; c627_cheats C662+C685+C691 order 24/24-class PASS, rows page 5 PASS, pairs PASS (WIDE | GTA both ways); c190 exact 5/5 with
+  the switch on; c190 with GTA VIEW on Chicago (2526 frames) + Miami (2480) exact; fan_city 16/16 (8 maps x day / night, GTA VIEW
+  forced) PASS, no dumps. Proof sheet devtest/infra238/sheet691.png (viewed).
+
+## #240 C687 far-LOD bus / truck undersides + C690 Survival HUD garbage with ALL BUSES (Infrastructure #240, 26./27.11.; brief62_common; devtest/infra240 (env240.py, run.sh / lane.sh / chain.sh, tests/i240_surv.py, offline lowscan.py / lowsheet.py / focus.py / under_map.py / dims.py / vimg.py / vdiff.py, c687_lowunder.py dev copy, patch690.py), private build devtest/infra240/build (the tree + C690), copy infra240, port 4464, one instance, hidden Vulkan 2x + silent)
+- **C687 audit (every bus / truck that can be drawn far):** the 4 Driver 2 cities' specials assets (specials_<day|night|xd_day|xd_night>.bin
+  = the regional specials Chicago m4 / 8 / 9 / 10 / 12, Havana m4 / 8-12, Las Vegas m4 / 8-12, Rio m4 / 8 / 9 / 11 / 12 = also all 8
+  ALL BUSES vehicles on all 8 maps, C650 picks). Driver 2 level cars 0-8 hold no bus / truck; car packs are player cars (drawn high,
+  CHI_C574); Driver 1's own models: no bus / truck (the LA pickup = C652). Every special's low model is byte-for-byte Driver 2's own low
+  model (lowscan.py: same polygons / textures as d2_*.LEV lump 28, x1.33 fit scale): 54-66 vertices, 66-86 polygons, black box wheels
+  (flat t0, open at the bottom like Driver 2) and ONE floor rectangle (2 FT3 of the city UNDER, 32 x 64, u 40..71 v 0..63). REDRIVER2
+  cars.c DrawCar: past CAR_LOD_SWITCH_DISTANCE (5500) NewLowCarModel = that low model (our LOD switch: Driver 1's 10000, i.e. later than
+  Driver 2; not the cause). C659's retarget / C651_FLAT (Interview lows only) are not involved: the low floor's UVs and texture are right.
+- **C687 cause:** the near (clean) floor tiles the UNDER in 5-8 sections (half / mirrored copies, 12-21 polygons, Driver 2's own UVs,
+  open wheel arches); the low floor stretches the WHOLE UNDER once over the full floor: x1.5 on a car (unnoticed), x2.5-4 lengthwise on
+  a bus / truck floor of 1050-2050 units -> two big blurred blobs instead of the chassis pattern, wheel arches covered, a visible jump at
+  the LOD switch (= Driver 2's own far look; under_map.py, focus*.png).
+- **CHI_C687=1 (package build, default OFF; chicago/c687_lowunder.py + build_package.c687_copy at the two specials copies):** per special,
+  the low floor (its convex outline, or its own polygons) is cut along the near floor's section borders (z, and x only where one quad
+  cannot follow the near mapping within 3 texels, CHI_C687_TOL; pieces off by > 6 texels halved up to twice); every piece takes the
+  near model's texture and affine UVs of the LOWEST near floor polygon under it (UNDER, or e.g. the flatbed's / box truck's slot
+  texture), pieces over the near model's open wheel arches are flat black like the arches; same plane, outline, winding (Driver 1's
+  quad cull by (v0, v1, v3), collinear corners dropped), tail bytes. Result (all 16 assets, 21 specials): floor 2 -> 9-33 polygons,
+  +10-33 vertices, max nv 112 (<= 128), max polygons 120 (<= 150); assets +1.3-2.4 KB, VRAM 0 (same textures / CLUTs), RAM +0.3-0.8 KB
+  per loaded special (C650's per-map check: 18.6 KB worst of 29.6 KB). C659 / C637 work unchanged (UNDER pieces stay inside the UNDER
+  UV box; slot pieces inside their slot entries' boxes). OFF = plain copy (byte-identical assets). PS1-native data.
+- **C690 cause (user snap 20261126-230846 + repro i240_surv, Chicago Survival, ALL BUSES + HELL):** C637's c637_place hands the bus
+  every ZERO texel of a car tpage holding AI texels (+ a 4-row / 2-halfword band). Driver 1 uploads its big timer digits (0-9 ':',
+  4-bit, (720..767, 0..55) = Chicago's car page 11) only at the Survival start, after the bus loaded -> the bus's 16 CLUTs (720..767,
+  0..5) and entry 7 (745, 24) 17 x 22 sat on the digits, and c637_vblank's re-upload every 16 frames wrote them back over the font.
+  VRAM ON vs OFF (vdiff.py): the only differences outside the frame buffers are the bus rects (576..767 x 0..63); only the digits are
+  non-car content among them.
+- **CHI_C690=1 (runtime, default OFF, needs CHI_C637; c637/c637_slots.c):** (a) zero texels and the edge band are a second choice
+  (value 4; the band grows from polygon texels only): the bus packs into the AI models' own texels first and takes zero texels only when
+  it does not fit; logged 'C690 bus textures packed ...'; (b) a bus rect on second-choice texels that someone else wrote since (a texel
+  neither 0 nor the bus's) is left to that upload ('C690 bus entry / CLUT ... claimed by another upload - left to it'). 0 B VRAM / RAM.
+  M8: host-only like C637.
+- **Proof (viewed):** devtest/infra240/sheet240_c687.png (i223_series, ALL BUSES forced, one vehicle held nose-up 1300 / 4000 / 12500 =
+  low model, hidden Vulkan 2x; rows Havana GM bus + Las Vegas box truck (CHI_C650_PICK=2:10), Miami (Driver 1) VW minibus + Chicago
+  fire truck (0:8), Las Vegas box truck + Havana GM bus (1:10); OFF | CHI_C687=1): OFF far = one stretched UNDER, ON far = the near
+  layout (sections + dark arches), near / mid identical. Offline: focus2-5.png (near | far now | far C687 from below, 13 buses /
+  trucks). devtest/infra240/sheet240_c690.png (Survival + ALL BUSES + HELL + Invincibility, HUD at 1-12 s): Chicago before = the
+  user's garbage glyphs over the digits, Las Vegas before = colon / digits replaced by bus texels, Miami (Driver 1) clean before and
+  after (its digits are not on a car page); CHI_C690=1: all clean; VRAM digit rect = cheat-off in all 6 dumps (vdiff: the only
+  other differences are the bus's own AI texels). The 'glows gone' remark: no glow / light texture lies in the overwritten rects
+  (vdiff), so only the digits were damaged; glows look the same before / after in the frames.
+- **Gates (private build devtest/infra240/build bca28ae2 = the tree + C690, probe-61 env + CHI_C687=1 + CHI_C690=1; res_g.txt):**
+  c190 exact 5/5 (Chicago / Havana / Las Vegas / Rio XDRAW + Miami), fan_city 16/16 (8 maps day + night), c650_buses 8/8 (every map
+  logs 'C690 bus textures packed into the AI models' own texels only'); series 12/12 + Survival 6/6 PASS.
+- **Probe recipe:** probes.json env (package build) + CHI_C687=1; run_env (bat) + CHI_C690=1; exe = a build-test from the current tree
+  (c637_slots.c with C690). Levels unchanged (specials assets are rebuilt by the package build); budget: VRAM 0, RAM +0.3-0.8 KB per
+  loaded special.
+- **#247 r2 (Strategy 27.11.: C679 not in probe 62):** lane devtest/infra247/res_c.txt 32/32 PASS, 0 dumps: c190 5/5 gate off + 5/5 Extra draw on, fan_city 8/8 (Extra draw, gate on), c645_map Rio, c190 5/5 tree build + disc exe (c679_xd.c inert). Glow list readout (i247_xdpath GLOW=1): Las Vegas night start path lists 4 lights, Chicago night 6 -> the 20-slot list never fills there, nearest-first not exercised (identical off / on). 8-heading spins at the Rio / Chicago starts (HDGS, GPU=1): draw_trees prims e.g. Chicago 135 deg 49 -> 68, but the screenshots (chispin_ab.png, chispin_crop23.png, viewed) show no identifiable new far tree: the far views end at the skyline / buildings. Verdict: the group is safe but its visible gain is not demonstrated. Perf A/B booked as QUIET after #233 (window_queue.md; private generate devtest/infra247/gen/build 17b7088c, junctions removed - rebuilding it needs them re-created). Lamp glows past 32.7k -> backlog C697. C678 fix: driver_gameplay.c c678_hide's unsequenced '++s & (s - 1)' split.
+- **#239 C686 results (27.11.):** the Driver 2 parked set = ctrl PARKED (5) AND EMPTY (7) with thrust STOP (InitCivState: a
+  parked ping-in on a parking-only lane is EMPTY = permanently parked); both are pinged out. The cap (maxParkedCars 0) is set
+  by c686_pre in the spawn picker hook (c129_spawn_pick_entry: c129_pend_make's PingIn runs there, before GlobalTimeStep) and
+  before C129 phase 3: a cap set after phase 3 diverged c190 Rio NIGHTMARE at frame 0 (a quick replay does not reload the roads,
+  so the first picks saw the live run's last cap). Runner c686_parked (cheat OFF 45 s drive, then NIGHTMARE / HELL on; plugin
+  count aid CHI_C686_LOG=1 every 30 frames = Driver 2 PARKED / EMPTY (C129 core) + Driver 1 state-1 records): switch ON = 0 in
+  every cheat-on sample in Miami / Chicago / Rio, day + night, NIGHTMARE + HELL; switch OFF: Miami day / night Driver 1 parked
+  records max 2 under NIGHTMARE; Rio 6-10 parked before the cheat, Rio night NIGHTMARE 1 and Rio HELL 1-2 left after it
+  (Driver 1's Nightmare already turns most standing traffic into chasers), ON pings 5-7 out in the cheat's frame. Replay:
+  c190 NIGHTMARE + C686 Miami / Chicago / Havana / Rio exact. Findings: (1) **Chicago has NO parked traffic at all** in the
+  probe-61 build (no C129 parked ping-in in 90 s of Take a Ride, 374 count samples; Rio / Havana have them; same C284 cap and
+  road blob with 685 parking straights) -> new row for C284 / C129 owner; (2) one GP0 halt ('unimplemented command 0x1F' after
+  a C117 OT parser reset, hoststall dump devtest/infra239/dev/dumps/20261127-080233-v30256-hoststall) in Chicago NIGHTMARE,
+  not reproduced on the rerun; (3) in both Rio ON runs one police-model car without a cop slot stood 30 s (not in a parked
+  state: a wrecked / stuck chaser, not checked further).
+- **#239 C698 / C699 (27.11.):** C698 cause = Driver 2's data: CHICAGO.LEV DRIVER2_STRAIGHT NumLanes (byte 22) has the parking
+  bits 0x40 / 0x80 on 103 of 779 straights (17 % of the length; Rio 436 / 655, Havana 492 / 611, Las Vegas 286 / 525; curves 3
+  / 73 / 82 / 75), none in the Take a Ride start district; Chicago's ordinary streets are NumLanes 0x02 AILanes 11 (232). Core
+  numParkedCars 0 < maxParkedCars 7 the whole time (aid CHI_C686_LOG 'C686 core', c129_park_stats). CHI_C698 (driver_chicago.c
+  c129_load_city, Chicago only, beyond Driver 2): those 232 straights get NumLanes |= 0xC0 (Rio's street shape). Runner
+  devtest/infra239/tools/c698_curbs.py: OFF 0 parked, ON max 2-4 (day / night shots at the curb). Chicago c190 diverges
+  without any switch too (baseline 2/3 exact; first car = the pursuing cop) -> pre-existing, not C698.
+  C699 (CHI_C699, c204_plugin.c rec_is_patrol + chi_c682_parked_police in c682_parkcop.c): a C682 parked police car is
+  enterable (Driver 2 TannerCanEnterCar); marks carry the conversion frame (a replay restarts the frame count: stale marks
+  ignored; without that c190 Chicago differed). Runner c699_getin.py (copy of c204_getin, MODELS=1, pose beside the car): ON
+  in (car 0 model 1), OFF refused.
+  GPU halt 0x1F (hoststall 20261127-080233): GP0 word 0x1F8001F0 = the value at 0x80096950 (Driver 1's scratchpad pointer table
+  0x80096940: 0x1F8000C0, ..F2, ..124, ..134, ..1F0; read by FUN_80028FA4 / FUN_80027E08) -> the DMA list ran into that table
+  via a bad link; static trace stops there (needs the C117 ring on a live repro).
+- **#239 C699 garbled taken police car (27.11.):** cause = C682 changes the model AFTER Driver 1's spawn built the car's
+  deformable vertex copy: FUN_800154A8 -> FUN_8003EB0C(car, model) copies the clean model's vertices (0x800A1AB0[m] + 0x10,
+  count + 0xC; x / y / z per 8 bytes) to 0x800B09BC + car x 0x400 and zeroes the polygon damage bytes (0x800AF97A + car x 0x96,
+  count + 0xE; FUN_8003ECCC is a no-op). An undamaged AI car draws from the clean model (looked right), car 0 / a dented car draw
+  model 1's polygons on the civilian model's vertices = spikes. Driver 2 picks the model before InitCar (civ_ai.c PingInCivCar
+  -> InitCar(newCar, ..., model)). Fix (CHI_C699, c682_parkcop.c c682_dent_reset at the conversion): FUN_8003EB0C's copy for
+  model 1. Proof sheet devtest/infra239/sheet239c.png: Rio + Havana parked police car entered, driven, crashed (damage 22162 /
+  9375), body intact; c190 Rio + Havana with C682 EVERY + C699 exact. Note: without CHI_C699 a C682 police car hit by traffic
+  (AI dents) still draws on the wrong vertices -> recommend the dent reset under CHI_C682 itself.
+- **#239 C700 (27.11.):** the Chicago c190 misses without new switches (first car = the pursuing cop) are the C634 class (#230: C237 cop-map dlog / heap carried into the Quick Replay); the #239 runs used the probe-61 env, which lacks CHI_C634. With CHI_C634=1 + CHI_C676 / C682 / C686 / C698 / C699: Chicago 10/10 exact, Miami / LA / Havana / Rio 2/2, classic Miami / Frisco / LA / NY / Newtown 5/5 (devtest/infra239/res_k.txt). No new code.

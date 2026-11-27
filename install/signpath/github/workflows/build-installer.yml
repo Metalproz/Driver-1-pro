@@ -1,0 +1,87 @@
+# build-installer.yml - C670 (Infrastructure #232): CI for the separate GPL-only installer repository (SignPath option (b)).
+# PREPARED, NOT ACTIVE: this file lives under driver_personal/install/signpath/github/ and never runs from the main
+# repository. In the installer repository it goes to .github/workflows/. No secrets are configured; the SignPath step
+# stays commented out until SignPath Foundation accepts the project.
+#
+# On every tag v*: build 'Driver 1 Pro Setup.exe' from source with a pinned Inno Setup, (later: sign it via SignPath with
+# a manual approval), attach it to the GitHub Release. The setup downloads the main project's portable release at install
+# time; its URL + SHA-256 come from release-pins.json in the installer repository (updated per release).
+name: build-installer
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  INNO_VERSION: "7.1.1"
+  INNO_URL: "https://github.com/jrsoftware/issrc/releases/download/is-7_1_1/innosetup-7.1.1-x64.exe"
+  INNO_SHA256: "8a5a6711c3766a6e5fb74f280ba0e3551e719ce94538d901fdbd1f8f9920b3f0"
+
+jobs:
+  build:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4   # pin to a full commit SHA in the installer repository
+
+      - name: Get Inno Setup (official release, pinned + SHA-256)
+        shell: pwsh
+        run: |
+          $f = "$env:RUNNER_TEMP\innosetup.exe"
+          Invoke-WebRequest -Uri $env:INNO_URL -OutFile $f
+          $h = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLower()
+          if ($h -ne $env:INNO_SHA256) { throw "Inno Setup download hash mismatch: $h" }
+          Start-Process -Wait -FilePath $f -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/NOICONS','/SP-',"/DIR=$env:RUNNER_TEMP\inno"
+
+      - name: Read the release pins
+        id: pins
+        shell: pwsh
+        run: |
+          $p = Get-Content -Raw release-pins.json | ConvertFrom-Json
+          $v = "${{ github.ref_name }}".TrimStart("v")
+          if ($p.version -ne $v) { throw "release-pins.json is for $($p.version), the tag is $v" }
+          "version=$v" >> $env:GITHUB_OUTPUT
+          "fileversion=$($p.file_version)" >> $env:GITHUB_OUTPUT
+          "url=$($p.portable_url)" >> $env:GITHUB_OUTPUT
+          "sha=$($p.portable_sha256)" >> $env:GITHUB_OUTPUT
+
+      - name: Build the setup
+        shell: pwsh
+        run: |
+          & "$env:RUNNER_TEMP\inno\ISCC.exe" /Qp `
+            "/DAppVersion=${{ steps.pins.outputs.version }}" "/DFileVersion=${{ steps.pins.outputs.fileversion }}" `
+            "/DPayloadUrl=${{ steps.pins.outputs.url }}" "/DPayloadSha256=${{ steps.pins.outputs.sha }}" `
+            Driver1ProSetup.iss
+          Get-FileHash -Algorithm SHA256 "out\Driver 1 Pro Setup.exe"
+
+      - name: Upload the unsigned setup (input of the signing request)
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
+        with:
+          name: driver-1-pro-setup-unsigned
+          path: out/Driver 1 Pro Setup.exe
+          if-no-files-found: error
+
+      # ---- SignPath (enable only after SignPath Foundation accepted the project; needs the SIGNPATH_API_TOKEN secret and
+      # ---- the organization / project / policy ids from SignPath; every request is approved by hand in SignPath) ----
+      # - name: Sign with SignPath
+      #   id: sign
+      #   uses: signpath/github-action-submit-signing-request@v1
+      #   with:
+      #     api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+      #     organization-id: "<SignPath organization id>"
+      #     project-slug: "driver-1-pro-installer"
+      #     signing-policy-slug: "release-signing"
+      #     artifact-configuration-slug: "setup-exe"
+      #     github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+      #     wait-for-completion: true
+      #     output-artifact-directory: signed
+
+      - name: Attach to the GitHub Release
+        uses: softprops/action-gh-release@v2   # pin to a full commit SHA in the installer repository
+        with:
+          files: out/Driver 1 Pro Setup.exe    # after signing: signed/Driver 1 Pro Setup.exe
+          draft: true

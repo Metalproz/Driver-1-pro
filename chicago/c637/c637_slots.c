@@ -37,6 +37,21 @@ static uint32_t s_c637_save_ptr[3][5], s_c637_save_cos[5][25], s_c637_save_st[5]
 static uint32_t s_c637_cos[25], s_c637_st[15];
 static uint16_t s_c637_clut[C637_NCL][16];
 static uint8_t s_c637_free[512][1024];                  /* 1 = freed (AI-only) texel, 2 = taken */
+/* C690 (Infrastructure #240, 26.11.; user probe-61 snapshot 230846: Survival in Chicago with ALL BUSES + HELL, the big timer
+ * digits garbled, light glows gone): c637_place also hands out the ZERO texels of a car tpage (and a 4-row / 2-halfword band
+ * around every freed texel, grown from those zero texels too). Driver 1 uploads some of its own sprite textures into such
+ * zero areas only AFTER the bus loaded (the big timer digits 0-9 at (720..767, 0..55) of Chicago's car page 11 appear at the
+ * Survival start; light / glow sprites the same way), so the bus's CLUTs / texels landed there and c637_vblank's 16-frame
+ * re-upload kept writing over Driver 1's textures. CHI_C690=1 (runtime, default OFF, needs CHI_C637): (a) zero texels and
+ * the edge band are only a SECOND choice (value 4; the band grows from polygon texels only): the bus packs into the AI
+ * models' own texels first and takes zero texels only when it does not fit otherwise; (b) a bus rect that sits on zero texels
+ * and was since written by someone else (a texel that is neither 0 nor the bus's) is left to that upload (logged, never
+ * re-uploaded over it) - the HUD / glows win, the bus loses at most that one texture. 0 B VRAM / RAM. M8: host-only like
+ * C637 (PS1 path: the same packing order in the guest loader). */
+static int c690_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C690"); v = e && *e == '1'; } return v; }
+static uint8_t s_c690_zr[512][1024];                    /* 1 = handed out from the zero / band second choice */
+static uint8_t s_c690_save[512][1024];
+static uint64_t s_c690_yield;                           /* rects left to another upload (bit j = entry j, bit 20 + j = CLUT j) */
 /* the cheat is on and C637 rules: C628's own model-5 bus logic steps aside */
 static int c637_active(void) { return c637_on() && c628_code_on() && c628_active_raw(); }
 int chi_c637_bus_model(uint32_t m) { return s_c637 == 1 && m >= 1u && m <= 4u; }
@@ -171,7 +186,7 @@ static int c637_place(int d1, uint32_t n) {
             if (!car) continue;
             for (int y = y0; y < y0 + 256; y++)
                 for (int x = x0; x < x0 + 64; x++)
-                    if (s_c637_free[y][x] == 0xFF && !gpu_vram_peek(x, y)) s_c637_free[y][x] = 1;
+                    if (s_c637_free[y][x] == 0xFF && !gpu_vram_peek(x, y)) s_c637_free[y][x] = c690_on() ? 4 : 1;
             /* texture edges the polygons' UVs do not reach (the rest of an AI texture's rectangle): an unknown texel within 4 rows /
              * 2 halfwords (8 texels) of an AI texel in the same car page counts as AI (Miami page 3: 1-row seams between textures) */
             for (int y = y0; y < y0 + 256; y++)
@@ -184,7 +199,7 @@ static int c637_place(int d1, uint32_t n) {
                         near = (x - d >= x0 && s_c637_free[y][x - d] == 1) || (x + d < x0 + 64 && s_c637_free[y][x + d] == 1);
                     if (near) s_c637_free[y][x] = 3;
                 }
-            for (int y = y0; y < y0 + 256; y++) for (int x = x0; x < x0 + 64; x++) if (s_c637_free[y][x] == 3) s_c637_free[y][x] = 1;
+            for (int y = y0; y < y0 + 256; y++) for (int x = x0; x < x0 + 64; x++) if (s_c637_free[y][x] == 3) s_c637_free[y][x] = c690_on() ? 4 : 1;
         }
     return 1;
 }
@@ -523,7 +538,27 @@ static void c637_load(void) {
     if (c659_on()) c659 = (s_c637_mc && psx_mod_read_word(0x800A1AB4u) == s_c637_mc) ? s_c659_pg >= 0 : c659_find_under(d1);
     c637_place(d1, s_c637_n);
     if (c659) c659_protect();
-    if (!c637_pack(s_c637_n)) {
+    int packed;
+    s_c690_yield = 0;
+    if (c690_on()) {                                     /* C690 (a): the AI models' own texels first, then the second choice */
+        memcpy(s_c690_save, s_c637_free, sizeof s_c637_free);
+        memset(s_c690_zr, 0, sizeof s_c690_zr);
+        packed = c637_pack(s_c637_n);
+        int zr = 0;
+        if (!packed) {
+            memcpy(s_c637_free, s_c690_save, sizeof s_c637_free);
+            for (int y = 0; y < 512; y++) for (int x = 0; x < 1024; x++)
+                if (s_c637_free[y][x] == 4) { s_c637_free[y][x] = 1; s_c690_zr[y][x] = 1; }
+            packed = c637_pack(s_c637_n);
+            for (uint32_t j = 0; packed && j < s_c637_n; j++) {
+                if (s_c637_ex[j] >= 0) for (int r = 0; r < s_c637_eh[j]; r++) for (int c = 0; c < s_c637_ew[j]; c++) zr += s_c690_zr[s_c637_ey[j] + r][s_c637_ex[j] + c];
+                for (int c = 0; c < 16; c++) zr += s_c690_zr[s_c637_cly[j]][s_c637_clx[j] + c];
+            }
+        }
+        fprintf(stdout, "driver.chicago: C690 bus textures %s (%d halfwords on zero / edge texels)\n",
+                !packed ? "do not fit" : zr ? "packed with the second choice" : "packed into the AI models' own texels only", zr);
+    } else packed = c637_pack(s_c637_n);
+    if (!packed) {
         fprintf(stdout, "driver.chicago: C637 the bus's textures (%u halfwords) do not fit the freed car texels of this level - normal traffic\n", (unsigned)texels);
         return;
     }
@@ -608,6 +643,33 @@ static void c637_spawn_entry(void) {
     s_c637_lastfc = fc;
 }
 /* every vblank (via c628_d1_vblank's caller): level end -> state reset; VRAM kept (re-upload after a texture reload) */
+/* C690 (b): re-upload only the rects nobody else claimed (a texel on a second-choice zero texel that is neither 0 nor ours) */
+static int c690_claimed(int x0, int y0, int w, int h, const uint16_t* px) {
+    for (int r = 0; r < h; r++)
+        for (int c = 0; c < w; c++) {
+            int x = x0 + c, y = y0 + r;
+            if (!s_c690_zr[y][x]) continue;
+            uint16_t v = gpu_vram_peek(x, y);
+            if (v && v != px[w * r + c]) return 1;
+        }
+    return 0;
+}
+static void c690_reput(void) {
+    for (uint32_t j = 0; j < s_c637_n; j++) {
+        if (s_c637_ex[j] >= 0 && !(s_c690_yield & (1ull << j)) && !vram_matches(s_c637_ex[j], s_c637_ey[j], s_c637_ew[j], s_c637_eh[j], s_c637_epx[j])) {
+            if (c690_claimed(s_c637_ex[j], s_c637_ey[j], s_c637_ew[j], s_c637_eh[j], s_c637_epx[j])) {
+                s_c690_yield |= 1ull << j;
+                fprintf(stdout, "driver.chicago: C690 bus entry %u at VRAM (%d, %d) claimed by another upload - left to it\n", (unsigned)j, s_c637_ex[j], s_c637_ey[j]);
+            } else vram_put(s_c637_ex[j], s_c637_ey[j], s_c637_ew[j], s_c637_eh[j], s_c637_epx[j]);
+        }
+        if (!(s_c690_yield & (1ull << (20u + j))) && !vram_matches(s_c637_clx[j], s_c637_cly[j], 16, 1, s_c637_clut[j])) {
+            if (c690_claimed(s_c637_clx[j], s_c637_cly[j], 16, 1, s_c637_clut[j])) {
+                s_c690_yield |= 1ull << (20u + j);
+                fprintf(stdout, "driver.chicago: C690 bus CLUT %u at VRAM (%d, %d) claimed by another upload - left to it\n", (unsigned)j, s_c637_clx[j], s_c637_cly[j]);
+            } else vram_put(s_c637_clx[j], s_c637_cly[j], 16, 1, s_c637_clut[j]);
+        }
+    }
+}
 static void c637_vblank(void) {
     if (!c637_on()) return;
     int in_level = s_lvl_seen && s_vbl_n - s_lvl_beat <= LVL_BEAT_MAX && psx_mod_game_started();
@@ -616,6 +678,7 @@ static void c637_vblank(void) {
     uint32_t fc = psx_mod_read_word(0x800970D8u);
     static uint32_t lfc;
     if ((fc & 15u) == 0u && fc != lfc && !c637_vram_ok()) {
+        if (c690_on()) { c690_reput(); lfc = fc; return; }
         c637_vram_put();
         if (c637_log_on()) fprintf(stdout, "driver.chicago: C637 bus VRAM re-uploaded (frame %u)\n", (unsigned)fc);
     }

@@ -246,6 +246,7 @@ static const int16_t* c627_rect(uint32_t ci, const int16_t* r) {
     for (int i = 0; i < 6; i++) o[i] = i < 4 ? (int16_t)c627_x15(r[i]) : r[i];
     return o;
 }
+static int c696_managed(uint32_t t);                   /* #246 C696 (chicago/c696/c696_tracks.c): 1 = C696 owns track t's strips */
 /* tyre-track strips (FUN_8002A084 entry, before they are drawn): each new segment's width 40 -> 60 (C305's MINIS pairs, x 1.5) */
 static void c627_skid(void) {
     static uint32_t fixed[4][64][2];
@@ -256,6 +257,7 @@ static void c627_skid(void) {
             uint32_t s = 0x800A295Cu + 0xD00u * t + 0x34u * i;
             uint32_t w4 = psx_mod_read_word(s + 4u), w10 = psx_mod_read_word(s + 0x10u);
             if (fixed[t][i][0] == w4 && fixed[t][i][1] == w10) continue;      /* already widened */
+            if (c696_managed(t)) { fixed[t][i][0] = w4; fixed[t][i][1] = w10; continue; }   /* #246 C696 owns these strips */
             for (int k = 0; k < 4; k++) {
                 int32_t a = (int32_t)psx_mod_read_word(s + pr[k][0]), c = (int32_t)psx_mod_read_word(s + pr[k][1]);
                 psx_mod_write_word(s + pr[k][0], (uint32_t)(c + c627_x15(a - c)));

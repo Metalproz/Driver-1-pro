@@ -1,0 +1,48 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+//
+// resolve.scaled.comp: program `resolve_to_scaled` - native word -> scaled colour (upsample), one 8x8 native block
+// per rect (spec 2.3, 4, 6.1). Dispatch (s, s, n), local 8x8: scaled pixel P = rect.offset*s + gid.xy*8 + lid.xy.
+// Spec ids: 8 only (ExpandedColor). Ids 0 / 3 would be stale here and are not declared.
+#include "cr_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(constant_id = 8) const bool EXPANDED_COLOR = true;
+
+layout(set = 0, binding = 0, rgba8) uniform writeonly image2D u_scaled;
+layout(set = 0, binding = 1) uniform usampler2D u_vram;   // native, NearestClamp
+
+struct Rect
+{
+    ivec2 offset;
+    uvec2 extent;
+};
+
+layout(set = 1, binding = 0, std140) uniform Rects
+{
+    Rect rects[1024];
+};
+
+layout(push_constant, std430) uniform ResolvePush
+{
+    vec2 inv_size;
+    uint scale;
+} pc;
+
+void main()
+{
+    Rect r = rects[gl_WorkGroupID.z];
+    uint s = max(pc.scale, 1u);
+    uvec2 local = gl_WorkGroupID.xy * 8u + gl_LocalInvocationID.xy;   // 0 .. 8s-1 inside the block
+    if (local.x >= r.extent.x * s || local.y >= r.extent.y * s)
+        return;
+    ivec2 p = r.offset * int(s) + ivec2(local);
+    ivec2 n = p / int(s);
+    if (n.x >= FB_WIDTH || n.y >= FB_HEIGHT)
+        return;
+    uint w = texelFetch(u_vram, n, 0).r;
+    uvec3 c8 = cr_word_rgb8(w, EXPANDED_COLOR);
+    imageStore(u_scaled, p, vec4(cr_u8_to_unorm(c8), (w & W_MASK_BIT) != 0u ? 1.0 : 0.0));
+}

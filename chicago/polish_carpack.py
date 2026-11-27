@@ -403,6 +403,35 @@ D1AIRULE = os.environ.get("CHI_POLISH_D1AIRULE", "") == "1"
 # (damage rows stay valid); UNDER is kept out of the C192 zone twins (no damage copy: LVLR 3 = no shift). Default OFF.
 C651_PICKUP = os.environ.get("CHI_C651_PICKUP", "0") == "1"
 C651_PICKUP_CARS = {("la", 1)}
+# C694 (Infrastructure #244, 26.11.; user: turn on the Interview Police Car's damage 'as close as possible to its potential
+# authentic self'): IVIEW.LEV's cop (m00, 96 v / 150 p) ships a dented damage model and 7 damage twins at u + 128 (POLICE10 / 9 /
+# 6 / 3 / 5 / 7 / 2 -> 1COP1-7COP1) but DTI.BIN's cop row is empty, so it never dents (FINDINGS 26.11.). CHI_C694=1 (pack build,
+# with CHI_POLISH_D1AIRULE=1 so the twins get packed): the d1_interview_m00 pack's DMGR rows = C694_ROWS, derived offline by
+# c694/c694_ivcop.py (docstring: the cop's own dent vertices, twin-textured polygons only, zone layout of Driver 1's Miami cop
+# row DTM civ row 1; `--check` proves this table). Default OFF (DTI's empty row: packs byte-identical). PS1-native: pack data only.
+C694 = os.environ.get("CHI_C694", "0") == "1"
+C694_ROWS = {"verts": [[9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 24, 25, 34, 35, 36, 59, 65, 70, 71, 77, 78],
+                       [9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 24, 25, 34, 35, 36, 65, 68, 69, 74, 77, 78], [68, 69],
+                       [0, 1, 4, 5, 6, 7, 37, 41, 47, 48, 49, 50, 66, 81, 82, 83, 87, 92, 93],
+                       [0, 1, 4, 5, 6, 7, 41, 47, 48, 49, 50, 66, 72, 81, 82, 83, 86, 87, 92, 93], [70, 71]],
+             "polys": [[4, 6, 11, 12, 13, 14, 16, 21, 22, 38, 45, 47, 48, 62, 63, 66, 79, 84, 85, 113, 114, 125, 126, 127, 128, 129,
+                        130, 134],
+                       [1, 2, 3, 10, 11, 12, 13, 16, 21, 22, 38, 45, 47, 48, 62, 63, 67, 79, 80, 84, 85, 114, 125, 126, 127, 128,
+                        129, 131, 135], [0, 2, 41, 92, 119],
+                       [9, 23, 27, 28, 29, 39, 40, 51, 52, 53, 58, 64, 65, 81, 83, 89, 98, 102, 105, 106, 115, 116, 121, 122, 124,
+                        138, 139, 141, 142, 143],
+                       [9, 27, 28, 29, 39, 40, 43, 51, 52, 53, 58, 64, 65, 81, 83, 88, 98, 101, 105, 106, 115, 116, 121, 122, 123,
+                        138, 139, 140, 141, 142, 147], [5, 7, 42, 100, 118]]}
+
+
+def c694_rows() -> bytes:
+    """C694_ROWS as a DentCar row (d1_rows_dtl layout): 6 x 50 vertex bytes + 6 x 70 polygon bytes, 0xFF-terminated / padded."""
+    r = bytearray(b"\xff" * 720)
+    for k in range(6):
+        v, p = C694_ROWS["verts"][k], C694_ROWS["polys"][k]
+        r[50 * k: 50 * k + len(v)] = bytes(v)
+        r[300 + 70 * k: 300 + 70 * k + len(p)] = bytes(p)
+    return bytes(r)
 
 
 def c651_bottom(clean: bytes, under, col: bytes = bytes((0, 7, 0, 0x18))) -> bytes:
@@ -762,7 +791,8 @@ def build_d1(outdir: str, only=None) -> list:
             airule = D1AIRULE and not player
             used = None
             if airule:                                 # C192: every texture of a damage-zone polygon gets its (wrapped) twin
-                dm_rows = d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1)
+                dm_rows = c694_rows() if C694 and (tag, m) == ("interview", 0) else \
+                    d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1)
                 zone = set()
                 for k in range(6):
                     for v in dm_rows[300 + 70 * k: 370 + 70 * k]:
@@ -799,7 +829,8 @@ def build_d1(outdir: str, only=None) -> list:
             cosr = rows[m - 5] if player else rows[5 + m]
             # C192: rule word 2 for an AI model = PDMG 2 in a Driver 1 map (plugin C177 row: a Driver 1 pack's rule word 2 ->
             # player cap 1, +128) = Driver 1's own AI rule; word 0 = Driver 1's player rule (+64 per stage, cap 3)
-            dmgr = struct.pack("<I", 2 if airule else 0) + d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1)
+            dmgr = struct.pack("<I", 2 if airule else 0) + (c694_rows() if C694 and (tag, m) == ("interview", 0) else
+                                                             d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1))
             # LVLR (Driver 2 rule words): player choices 0 = +64 per stage (Driver 1's player rule, stages on the special pages
             # kept), AI models 1 = their +128 twin at level 2 (Driver 1's AI rule); 3 = no damage copy in the pack
             if player:

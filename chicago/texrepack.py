@@ -624,8 +624,53 @@ def pack_area_aware(groups: dict, budget: int):
 ALIGN = 4      # texture positions on a 4-texel grid (4-bit pages: 2 texels per byte)
 
 
+# C673 (Infrastructure #233, player build time): CHI_C673=1 (default OFF) = the same first free spot, found without
+# meshgrid / fancy indexing (strided views of one int32 summed-area table) and with empty / too-full shortcuts. Byte-identical.
+C673 = __import__("os").environ.get("CHI_C673", "0") == "1"
+
+
+_FS_BUF = []
+
+
+def _runs_ok(free, need, length):
+    """Aligned starts s where free[s:s + length] >= need everywhere (a necessary condition for a spot there)."""
+    import numpy as np
+    bad = np.concatenate(([0], np.cumsum(free < need)))
+    return (bad[length:] - bad[:-length] == 0)[::ALIGN]
+
+
+def _free_spot_c673(occ, w, h):
+    import numpy as np
+    if w > PAGE or h > PAGE:
+        return None
+    ny, nx = (PAGE - h) // ALIGN + 1, (PAGE - w) // ALIGN + 1
+    if not occ.any():
+        return 0, 0
+    rows = PAGE - np.count_nonzero(occ, axis=1)
+    if int(rows.sum()) < w * h:
+        return None
+    if not _runs_ok(rows, w, h).any() or not _runs_ok(PAGE - np.count_nonzero(occ, axis=0), h, w).any():
+        return None                                  # no h rows with w free texels each (or no w such columns)
+    if not _FS_BUF:
+        _FS_BUF.append(np.zeros((PAGE + 1, PAGE + 1), dtype=np.int32))
+    integ = _FS_BUF[0]                               # row / column 0 stay 0
+    np.cumsum(occ, axis=0, dtype=np.int32, out=integ[1:, 1:])
+    np.cumsum(integ[1:, 1:], axis=1, out=integ[1:, 1:])
+    ey, ex = (ny - 1) * ALIGN + 1, (nx - 1) * ALIGN + 1
+    s = integ[h:h + ey:ALIGN, w:w + ex:ALIGN] - integ[0:ey:ALIGN, w:w + ex:ALIGN] - integ[h:h + ey:ALIGN, 0:ex:ALIGN] \
+        + integ[0:ey:ALIGN, 0:ex:ALIGN]
+    z = s == 0
+    f = int(z.argmax())
+    if not z.flat[f]:
+        return None
+    j, i = divmod(f, nx)
+    return i * ALIGN, j * ALIGN
+
+
 def _free_spot(occ, w, h):
     """First (x, y) where a w x h rectangle is free in the boolean map, or None."""
+    if C673:
+        return _free_spot_c673(occ, w, h)
     import numpy as np
     if w > PAGE or h > PAGE:
         return None
@@ -1006,13 +1051,15 @@ def c334_blob(entries) -> bytes:
 
 def _c329_floor_sizes(chicago, base, model_areas, model_near, cars) -> dict:
     """C329 floor: every texture's size with all C329 switches off (= today's level), {(src, page, detail): w * h}."""
-    global C329_PERMFILL, C329_GROW, C329_NOHIDDEN, _C329_IN_FLOOR
-    keep = (C329_PERMFILL, C329_GROW, C329_NOHIDDEN)
+    global C329_PERMFILL, C329_GROW, C329_NOHIDDEN, _C329_IN_FLOOR, C329_FAST
+    keep = (C329_PERMFILL, C329_GROW, C329_NOHIDDEN, C329_FAST)
     C329_PERMFILL, C329_GROW, C329_NOHIDDEN, _C329_IN_FLOOR = 0, 0, False, True
+    if C673:                    # C673 (#233): the floor run packs with the bitmask packer too (same choices; no warm start here)
+        C329_FAST = True
     try:
         r = repack(chicago, base, model_areas, model_near, cars)
     finally:
-        (C329_PERMFILL, C329_GROW, C329_NOHIDDEN), _C329_IN_FLOOR = keep, False
+        (C329_PERMFILL, C329_GROW, C329_NOHIDDEN, C329_FAST), _C329_IN_FLOOR = keep, False
     return {k: v[8] * v[9] for k, v in r.remap.items()}
 
 

@@ -569,6 +569,16 @@ def c291_traffic_thrust(cos_asset, lev_path):
     print("C291: traffic rows thrust (model, D2 model, scale) %s -> %s" % (done, os.path.basename(cos_asset)))
 
 
+def c687_copy(src, dst):
+    """C687 (Infrastructure #240): CHI_C687=1 -> the specials' low (far) model floors rebuilt along the near model's UNDER
+    layout (c687_lowunder.py; buses / trucks / every ALL BUSES vehicle), else a plain copy (default OFF)"""
+    if os.environ.get("CHI_C687") == "1":
+        import c687_lowunder
+        c687_lowunder.apply_file(src, dst)
+    else:
+        shutil.copyfile(src, dst)
+
+
 def city_assets(day, night, adir, xd_src=None):
     """M3: the per-city car / specials / damage / cosmetics assets of one Driver 2 city into adir (assets/ for Chicago,
     assets/havana/ for Havana). Returns (cars, d2ply): the car-set CITY word (day | night << 8 | 0x10000) and whether the
@@ -641,7 +651,7 @@ def city_assets(day, night, adir, xd_src=None):
     night_differs(d2ply and lvl_src, args, ".lvl.bin", os.path.join(adir, "dmg_levels_night.bin"))
     for tag_, x_ in xd_src.items():                 # C101: the xd levels' specials (area placement differs)
         if d2ply and os.path.exists(x_ + ".spc.bin"):
-            shutil.copyfile(x_ + ".spc.bin", os.path.join(adir, "specials_xd_%s.bin" % tag_))
+            c687_copy(x_ + ".spc.bin", os.path.join(adir, "specials_xd_%s.bin" % tag_))
     # C334 (#106): full-size originals of the halved textures (convert CHI_C334_HRT=1 -> <lev>.hrt.bin; disc-derived,
     # package only) for the Mods option 'Full-quality city textures' (PC / Vulkan). No sidecar = no asset.
     for tag_, lev_ in (("day", day), ("night", night), ("xd_day", xd_src.get("day")), ("xd_night", xd_src.get("night"))):
@@ -670,7 +680,7 @@ def city_assets(day, night, adir, xd_src=None):
     for tag_, lev_ in (("day", args.chicago), ("night", args.night)):   # C42 r3 (c): regional specials per level
         spc_asset = os.path.join(adir, "specials_%s.bin" % tag_)   # (their area-page placement differs)
         if d2ply and lev_ and os.path.exists(lev_ + ".spc.bin"):
-            shutil.copyfile(lev_ + ".spc.bin", spc_asset)
+            c687_copy(lev_ + ".spc.bin", spc_asset)
         elif os.path.exists(spc_asset):
             os.remove(spc_asset)
         sps_asset = os.path.join(adir, "spcshadow_%s.bin" % tag_)   # C102: the specials' shadow quads (SPS1)

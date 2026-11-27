@@ -25,7 +25,9 @@ WORDS = {"inv": (0x8009681C, 1), "imm": (0x80096820, 1), "rear": (0x8009D8DC, 1)
          "ghost": (0x800933CC, 0x100), "hjump": (0x800933CC, 0x200), "freeze": (0x800933CC, 0x400),   # #204 C629-C631
          "shjump": (0x800933CC, 0x800),                              # #207 C639 SUPER HORN JUMP (CHI_C639 = 1)
          "mirror": (0x8009D8F0, 1),                                  # #215 C642 MIRROR (Driver 1's flag; CHI_C642 = 1)
-         "mega": (0x800933CC, 0xA00)}                                # #225 C662 MEGA HORN JUMP (both bits; CHI_C662 + CHI_C662_MEGA)
+         "mega": (0x800933CC, 0xA00),                                # #225 C662 MEGA HORN JUMP (both bits; CHI_C662 + CHI_C662_MEGA)
+         "wide": (0x800933CC, 0x1000),                               # #238 C685 WIDE VIEW (SHARED GATE TEST EDIT; CHI_C685 + CHI_C662)
+         "gta": (0x800933CC, 0x2000)}                                # #238 C691 GTA VIEW (SHARED GATE TEST EDIT; CHI_C691 + CHI_C662)
 WATCH = sorted({a for a, _ in WORDS.values()})
 
 

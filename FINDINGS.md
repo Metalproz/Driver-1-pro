@@ -120,3 +120,14 @@ A word at 0x8009D8F0 (known to GameShark users as "backwards
   the whole 3D world left-right while the HUD stays normal; the cars then draw inside-out (backface sign) and steering /
   minimap stay unmirrored. Together with ANTIPODEAN (a 180-degree roll) it gives a plain vertical flip. Looks like an
   unfinished "mirror" cheat. Proof: devtest/infra213/ab_full.png.
+
+## Driver 1's Interview police car has unused damage textures (lev-analyst, 26.11.)
+- The Interview level's "Interview Police Car" (96 v / 150 p) ships real damage art: 7 of its 10 POLICE textures have a
+  dented / scratched twin at u+128 on the same page (POLICE10->1COP1 page 3; page 4: POLICE9->2COP1, POLICE6->3COP1,
+  POLICE3->4COP1, POLICE5->5COP1, POLICE7->6COP1, POLICE2->7COP1; 40-88 % of texels changed), plus its own dented
+  96-vertex damage model.
+- But the level's damage table DTI.BIN has an empty row for it (0 dent vertices / 0 damage polygons in all 6 zones), so the
+  cop never dents and the 1COP1-7COP1 textures are never shown in the retail game.
+- The Interview beta cars m06 / m07 / m08 share one 128-vertex damage model that matches none of them (a leftover of yet another
+  car); IVIEW names damage stages for m06 / m08 but ships no texels; m07 has no damage set at all.
+- Contact sheet: devtest/_strategy/iview_dmg.png. Scripts: session scratchpad iv/.

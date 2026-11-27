@@ -52,9 +52,19 @@ def enabled():
     return mode() in ("1", "2")
 
 
+def inputs_md5(name: str) -> str:
+    import inputs
+    return inputs.INPUTS[name][3]
+
+
 def reachability(d2_path: str):
     """(reach bool[H, W], X0, Z0) in Driver 2 coordinates, cached (inputs.cache_dir(): work/ or the setup cache)."""
     key = hashlib.md5(open(d2_path, "rb").read(1 << 20) + open(__file__, "rb").read() + repr(SPAWN_D2).encode()).hexdigest()[:8]
+    if C673:                    # C673 (#233): day and night share it (byte-identical results, md5-pinned disc inputs)
+        from cityprofile import P as _P
+        if os.path.basename(d2_path) in (_P.lev_day, _P.lev_night):
+            key = "c673_" + hashlib.md5(("%s|%s" % (_P.name, inputs_md5(_P.lev_day))).encode() + open(__file__, "rb").read()
+                                        + repr(SPAWN_D2).encode()).hexdigest()[:8]
     import inputs
     cache = os.path.join(inputs.cache_dir(), "polish_reach_%s.pkl" % key)
     if os.path.exists(cache):
@@ -308,7 +318,42 @@ def _edge_cells(d):
     return [((k, 0), (k, RC - 1)) for k in range(RC)]
 
 
+# C673 (Infrastructure #233, player build time): CHI_C673=1 (default OFF): _pp counts per band class instead of per edge cell
+# (_fire only compares a cell's varying coordinate with BAND_LO / BAND_HI: cells 0-12, 13-17 and 18-29 of an edge answer alike,
+# 13 / 5 / 12 of them) and remembers each answer. Same counts, byte-identical levels.
+C673 = os.environ.get("CHI_C673", "0") == "1"
+_PP_MEMO = {}
+_PP_CLASSES = ((0, BAND_LO), (BAND_LO + 2, BAND_HI - BAND_LO + 1), (RC - 1, RC - 1 - BAND_HI))
+
+
+def _pp_c673(e1, e2, d, loads):
+    key = (tuple(map(tuple, e1)), tuple(map(tuple, e2)), d, frozenset(loads))
+    n = _PP_MEMO.get(key)
+    if n is not None:
+        return n
+    n = 0
+    for kc, cnt in _PP_CLASSES:
+        if d == 1:
+            (x1, z1), (x2, z2) = (RC - 1, kc), (0, kc)
+        elif d == 3:
+            (x1, z1), (x2, z2) = (0, kc), (RC - 1, kc)
+        elif d == 0:
+            (x1, z1), (x2, z2) = (kc, RC - 1), (kc, 0)
+        else:
+            (x1, z1), (x2, z2) = (kc, 0), (kc, RC - 1)
+        for ea, eb, xa, za, xb, zb in ((e1, e2, x1, z1, x2, z2), (e2, e1, x2, z2, x1, z1)):
+            for L in loads:
+                m = _fire(eb, xb, zb, L)
+                if m != L and _fire(ea, xa, za, m) == L:
+                    n += cnt
+                    break
+    _PP_MEMO[key] = n
+    return n
+
+
 def _pp(e1, e2, d, loads):
+    if C673:
+        return _pp_c673(e1, e2, d, loads)
     n = 0
     for (x1, z1), (x2, z2) in _edge_cells(d):
         for a, b, ea, eb, xa, za, xb, zb in ((1, 2, e1, e2, x1, z1, x2, z2), (2, 1, e2, e1, x2, z2, x1, z1)):

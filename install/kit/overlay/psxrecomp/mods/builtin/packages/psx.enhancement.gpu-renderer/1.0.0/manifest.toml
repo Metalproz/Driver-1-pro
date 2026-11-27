@@ -1,0 +1,64 @@
+format_version = 5
+id = "psx.enhancement.gpu-renderer"
+version = "1.0.0"
+name = "GPU renderer (enhanced)"
+author = "psxrecomp / driver_personal"
+description = "Renders the game with the Vulkan GPU renderer at a chosen internal resolution (1x to 16x), optionally with PGXP precision. Disabled by default: with it off, the launcher's video settings are used exactly as before. When it is on, its settings replace the launcher's renderer, supersampling and PGXP settings at the next game start."
+resolver = "declarative"
+save_compatibility = "shared"
+
+# A property of the host renderer, not of a disc: ships with the framework for every game.
+[[target]]
+game_id = "*"
+
+[[feature]]
+id = "gpu-renderer"
+name = "GPU renderer (enhanced)"
+description = "Disabled by default. On: the game starts on the Vulkan renderer with the internal resolution below, ignoring the launcher's Renderer / Supersampling / PGXP choices (they come back unchanged when this is switched off). If this PC has no usable Vulkan driver, the launcher's OpenGL renderer is used instead (at most 4x). Higher internal resolutions need more GPU memory (about 6 MB x scale squared: 2x 24 MB, 4x 96 MB, 8x 384 MB, 16x 1.5 GB); a choice the graphics card cannot hold is lowered automatically and a message says so. The game's own logic sees the same pixels as before: only the picture on screen is sharper. Takes effect at the next game start."
+group = "Visual"
+default_enabled = false
+
+[[option]]
+feature = "gpu-renderer"
+id = "scale"
+label = "Internal resolution"
+description = "Rendering resolution as a multiple of the PS1's. 2x is the recommended start on laptops (integrated graphics); 4x and up are for desktop graphics cards. 16x needs about 1.5 GB of GPU memory and a fast card."
+group = "Visual"
+type = "choice"
+default = "2"
+choice = [
+  { value = "1", label = "1x (native, ~6 MB)" },
+  { value = "2", label = "2x (~24 MB, laptop default)" },
+  { value = "3", label = "3x (~54 MB)" },
+  { value = "4", label = "4x (~96 MB)" },
+  { value = "6", label = "6x (~216 MB)" },
+  { value = "8", label = "8x (~384 MB, desktop GPU)" },
+  { value = "12", label = "12x (~864 MB, desktop GPU)" },
+  { value = "16", label = "16x (~1.5 GB, high-end GPU)" },
+]
+
+[[option]]
+feature = "gpu-renderer"
+id = "variant"
+label = "Renderer variant"
+description = "Which Vulkan renderer draws the picture. 'Vulkan (ours)' is this project's renderer. 'Vulkan (Beetle)' uses Beetle PSX HW's MIT-licensed Vulkan renderer with this project's own shaders, for an A/B comparison; if it cannot start on this PC, 'Vulkan (ours)' is used and a message says so. Both draw the same game; only the picture differs."
+group = "Visual"
+type = "choice"
+default = "ours"
+choice = [
+  { value = "ours", label = "Vulkan (ours)" },
+  { value = "beetle", label = "Vulkan (Beetle)" },
+]
+
+[[option]]
+feature = "gpu-renderer"
+id = "pgxp"
+label = "PGXP precision"
+description = "Sub-pixel vertex positions and perspective-correct textures (less wobble and texture warping on 3D surfaces). Visual only: the game's own math is unchanged. Off by default."
+group = "Visual"
+type = "boolean"
+default = "false"
+
+[[plugin]]
+feature = "gpu-renderer"
+id = "psx.gpu-renderer"

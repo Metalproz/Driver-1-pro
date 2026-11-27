@@ -1,0 +1,208 @@
+--- a/psxrecomp/runtime/src/mod_runtime.cpp
++++ b/psxrecomp/runtime/src/mod_runtime.cpp
+@@ -1296,13 +1296,150 @@
+     }
+ }
+ 
++/* C634 test aid (driver_personal Infrastructure #230, 26.11.; PSX_C634=1, default OFF, inert without it): every host input a
++ * plugin gives the guest, per game frame, to diff a live run against its replay. Records (binary, c634_<pass>.bin in the cwd,
++ * pass = frame-counter restarts): kind 0 = one function-entry plugin call (hook address, ra / a0 / sp before, number + hash
++ * of its guest writes, hash of gpr / hi / lo after vs before); kind 1 = one vblank plugin call (writes); kind 2 = a snapshot
++ * at the entry of a PSX_C634_SNAP function (before its plugins): main RAM hash per 1 KB block, mod memory (PSX_C634_MODKB)
++ * per 1 KB, scratchpad raw, GTE data / control; kind 3 = a guest vblank edge (cycle count). PSX_C634_FC = the frame counter
++ * word (default Driver 1's 0x800970D8), PSX_C634_LO / _HI = the frame window. */
++#include "cpu_state.h"
++extern "C" uint8_t *memory_get_ram_ptr(void);
++extern "C" uint8_t *memory_get_scratchpad_ptr(void);
++static int s_c634 = -1, s_c634_inv;
++static uint32_t s_c634_fc_addr = 0x800970D8u, s_c634_lo, s_c634_hi = 0xFFFFFFFFu, s_c634_modkb = 512u, s_c634_pass,
++                s_c634_lastfc = 0xFFFFFFFFu;
++static uint32_t s_c634_snap[8], s_c634_nsnap, s_c634_wn;
++static uint32_t s_c634_wl[1024], s_c634_wln, s_c634_wfn[8], s_c634_nwfn;   /* PSX_C634_WFN: full write lists of these hooks (kind 4) */
++static uint32_t s_c634_full_lo = 1u, s_c634_full_hi;   /* PSX_C634_FULL=lo+hi: whole RAM + mod memory at the first SNAP */
++static uint32_t s_c634_raw[16][2], s_c634_nraw;   /* PSX_C634_RAW=addr+len+addr+len..: raw words at every SNAP (kind 5) */
++static uint64_t s_c634_wh;
++static FILE* s_c634_f;
++static int c634_on(void) {
++    if (s_c634 < 0) {
++        const char* e = std::getenv("PSX_C634"); s_c634 = e && *e == '1';
++        if ((e = std::getenv("PSX_C634_FC")) && *e) s_c634_fc_addr = (uint32_t)std::strtoul(e, nullptr, 0);
++        if ((e = std::getenv("PSX_C634_LO")) && *e) s_c634_lo = (uint32_t)std::strtoul(e, nullptr, 0);
++        if ((e = std::getenv("PSX_C634_HI")) && *e) s_c634_hi = (uint32_t)std::strtoul(e, nullptr, 0);
++        if ((e = std::getenv("PSX_C634_MODKB")) && *e) s_c634_modkb = (uint32_t)std::strtoul(e, nullptr, 0);
++        if ((e = std::getenv("PSX_C634_FULL")) && *e) { char* t; s_c634_full_lo = (uint32_t)std::strtoul(e, &t, 0);
++            s_c634_full_hi = *t == '+' ? (uint32_t)std::strtoul(t + 1, nullptr, 0) : s_c634_full_lo; }
++        if ((e = std::getenv("PSX_C634_RAW")) && *e)
++            for (const char* q = e; q && *q && s_c634_nraw < 16u; ) {
++                char* t; uint32_t ad = (uint32_t)std::strtoul(q, &t, 0); if (*t != '+') break;
++                uint32_t ln = (uint32_t)std::strtoul(t + 1, &t, 0);
++                s_c634_raw[s_c634_nraw][0] = ad; s_c634_raw[s_c634_nraw][1] = ln > 4096u ? 4096u : ln; s_c634_nraw++;
++                q = *t == '+' ? t + 1 : nullptr;
++            }
++        if ((e = std::getenv("PSX_C634_WFN")) && *e)
++            for (const char* q = e; q && *q && s_c634_nwfn < 8u; q = std::strpbrk(q, ",+") ? std::strpbrk(q, ",+") + 1 : nullptr)
++                s_c634_wfn[s_c634_nwfn++] = (uint32_t)std::strtoul(q, nullptr, 0);
++        if ((e = std::getenv("PSX_C634_SNAP")) && *e)
++            for (const char* q = e; q && *q && s_c634_nsnap < 8u; q = std::strpbrk(q, ",+") ? std::strpbrk(q, ",+") + 1 : nullptr)
++                s_c634_snap[s_c634_nsnap++] = (uint32_t)std::strtoul(q, nullptr, 0);
++    }
++    return s_c634;
++}
++static inline uint64_t c634_mix(uint64_t h, uint64_t v) { h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2); return h * 0x100000001B3ull; }
++/* the frame counter, with the pass / file switch; 0xFFFFFFFF = outside the window (nothing recorded) */
++static uint32_t c634_frame(void) {
++    if (!psx_mod_game_started()) return 0xFFFFFFFFu;
++    uint32_t fc = psx_read_word(s_c634_fc_addr);
++    if (s_c634_lastfc == 0xFFFFFFFFu || (fc < s_c634_lastfc && s_c634_lastfc - fc > 50u)) {   /* a restart */
++        s_c634_pass++;
++        if (s_c634_f) { std::fclose(s_c634_f); s_c634_f = nullptr; }
++    }
++    if (fc != s_c634_lastfc && s_c634_f) std::fflush(s_c634_f);
++    s_c634_lastfc = fc;
++    if (fc < s_c634_lo || fc > s_c634_hi) return 0xFFFFFFFFu;
++    if (!s_c634_f) {
++        char p[64]; std::snprintf(p, sizeof p, "c634_%u.bin", (unsigned)s_c634_pass);
++        s_c634_f = std::fopen(p, "wb");
++    }
++    return s_c634_f ? fc : 0xFFFFFFFFu;
++}
++static void c634_rec(uint32_t kind, uint32_t fc, const uint32_t* w, uint32_t n) {
++    uint32_t h[4] = { 0x34364343u, kind, fc, n };
++    std::fwrite(h, 4, 4, s_c634_f);
++    if (n) std::fwrite(w, 4, n, s_c634_f);
++}
++static uint64_t c634_regs(const CPUState* c) {
++    uint64_t h = 1469598103934665603ull;
++    for (int i = 0; i < 32; i++) h = c634_mix(h, c->gpr[i]);
++    return c634_mix(c634_mix(h, c->hi), c->lo);
++}
++static void c634_snapshot(const CPUState* cpu, uint32_t fc, uint32_t address) {
++    static std::vector<uint32_t> w;
++    uint32_t nmod = s_c634_modkb;
++    w.assign(8u + 2048u + nmod + 256u + 64u, 0u);
++    w[0] = address; w[1] = (uint32_t)psx_cycle_count; w[2] = (uint32_t)(psx_cycle_count >> 32); w[3] = nmod;
++    const uint8_t* ram = memory_get_ram_ptr();
++    for (uint32_t b = 0; b < 2048u; b++) {
++        uint64_t h = 1469598103934665603ull;
++        const uint32_t* q = (const uint32_t*)(ram + 1024u * b);
++        for (uint32_t k = 0; k < 256u; k++) h = c634_mix(h, q[k]);
++        w[8u + b] = (uint32_t)(h ^ (h >> 32));
++    }
++    for (uint32_t b = 0; b < nmod; b++) {
++        uint64_t h = 1469598103934665603ull;
++        for (uint32_t k = 0; k < 256u; k++) h = c634_mix(h, psx_read_word(0x9F000000u + 1024u * b + 4u * k));
++        w[8u + 2048u + b] = (uint32_t)(h ^ (h >> 32));
++    }
++    std::memcpy(&w[8u + 2048u + nmod], memory_get_scratchpad_ptr(), 1024u);
++    for (int i = 0; i < 32; i++) {
++        w[8u + 2048u + nmod + 256u + (uint32_t)i] = cpu->gte_data[i];
++        w[8u + 2048u + nmod + 256u + 32u + (uint32_t)i] = cpu->gte_ctrl[i];
++    }
++    c634_rec(2u, fc, w.data(), (uint32_t)w.size());
++    if (s_c634_nsnap && address == s_c634_snap[0] && fc >= s_c634_full_lo && fc <= s_c634_full_hi) {
++        char p[64]; std::snprintf(p, sizeof p, "c634full_%u_f%u.bin", (unsigned)s_c634_pass, (unsigned)fc);
++        FILE* fo = std::fopen(p, "wb");
++        if (fo) {
++            std::fwrite(ram, 1, 0x200000u, fo);
++            static std::vector<uint32_t> mm; mm.resize(256u * nmod);
++            for (uint32_t k = 0; k < 256u * nmod; k++) mm[k] = psx_read_word(0x9F000000u + 4u * k);
++            std::fwrite(mm.data(), 4, mm.size(), fo);
++            std::fwrite(memory_get_scratchpad_ptr(), 1, 1024u, fo);
++            std::fclose(fo);
++        }
++    }
++    for (uint32_t r = 0; r < s_c634_nraw; r++) {
++        static uint32_t rw[2 + 1024];
++        uint32_t nw = s_c634_raw[r][1] / 4u; rw[0] = address; rw[1] = s_c634_raw[r][0];
++        for (uint32_t k = 0; k < nw; k++) rw[2 + k] = psx_read_word(s_c634_raw[r][0] + 4u * k);
++        c634_rec(5u, fc, rw, 2u + nw);
++    }
++}
++
++static inline void c634_write(uint32_t address, uint32_t value, uint32_t len) {
++    if (s_c634 == 1 && s_c634_inv) {
++        s_c634_wn++; s_c634_wh = c634_mix(c634_mix(s_c634_wh, address | (uint64_t)len << 32), value);
++        if (s_c634_wln < 1024u) { s_c634_wl[s_c634_wln++] = address | (len == 4u ? 0u : len); s_c634_wl[s_c634_wln++] = value; }
++    }
++}
++static void c634_vblank_edge(void) {
++    if (!c634_on()) return;
++    uint32_t fc = c634_frame();
++    if (fc == 0xFFFFFFFFu) return;
++    uint32_t w[2] = { (uint32_t)psx_cycle_count, (uint32_t)(psx_cycle_count >> 32) };
++    c634_rec(3u, fc, w, 2u);
++}
++
+ extern "C" void mod_runtime_on_vblank(void) {
+     using namespace PSXRecompV4;
+     RuntimeMods& s = state();
+     if (!s.initialized || !s.plan.ok) return;
++    c634_vblank_edge();                                  /* C634 test aid (PSX_C634) */
++    uint32_t c634fc = c634_on() ? c634_frame() : 0xFFFFFFFFu;
+     for (const ModResolution::Plugin& plugin : s.plan.plugins) {
+         s.current_plugin = &plugin;
++        if (c634fc != 0xFFFFFFFFu) { s_c634_inv = 1; s_c634_wn = 0; s_c634_wh = 1469598103934665603ull; }
+         mod_invoke_vblank_plugin(plugin.id);
++        if (c634fc != 0xFFFFFFFFu) {
++            s_c634_inv = 0;
++            uint32_t w[3] = { s_c634_wn, (uint32_t)s_c634_wh, (uint32_t)(s_c634_wh >> 32) };
++            c634_rec(1u, c634fc, w, 3u);
++        }
+         s.current_plugin = nullptr;
+     }
+ }
+@@ -1370,6 +1507,7 @@
+ }
+ 
+ extern "C" void psx_mod_write_byte(uint32_t address, uint8_t value) {
++    c634_write(address, value, 1u);   /* C634 test aid */
+     psx_write_byte(address, value);
+     mod_bless(address, 1u);
+ }
+@@ -1379,6 +1517,7 @@
+ }
+ 
+ extern "C" void psx_mod_write_half(uint32_t address, uint16_t value) {
++    c634_write(address, value, 2u);   /* C634 test aid */
+     psx_write_half(address, value);
+     mod_bless(address, 2u);
+ }
+@@ -1388,6 +1527,7 @@
+ }
+ 
+ extern "C" void psx_mod_write_word(uint32_t address, uint32_t value) {
++    c634_write(address, value, 4u);   /* C634 test aid */
+     psx_write_word(address, value);
+     mod_bless(address, 4u);
+ }
+@@ -1476,8 +1616,29 @@
+ extern "C" uint32_t g_mod_entry_skip_once = 0;
+ static void fire_function_entry_plugins(CPUState* cpu, uint32_t address) {
+     using namespace PSXRecompV4;
++    uint32_t c634fc = 0xFFFFFFFFu;
++    if (c634_on() && (c634fc = c634_frame()) != 0xFFFFFFFFu)     /* C634 test aid (PSX_C634) */
++        for (uint32_t i = 0; i < s_c634_nsnap; i++) if (s_c634_snap[i] == address) c634_snapshot(cpu, c634fc, address);
++    uint32_t c634ord = 0;
+     for (const FunctionEntryPlugin& plugin : function_entry_plugins()) {
+-        if (plugin.address == address) plugin.callback(cpu, address);
++        if (plugin.address != address) continue;
++        c634ord++;
++        if (c634fc == 0xFFFFFFFFu) { plugin.callback(cpu, address); continue; }
++        uint32_t ra = cpu->gpr[31], a0 = cpu->gpr[4], sp = cpu->gpr[29];
++        uint64_t rb = c634_regs(cpu);
++        uint32_t in4[4] = { 0, 0, 0, 0 };
++        { uint32_t p = a0 & 0x1FFFFFFFu; if ((p >= 0x10000u && p < 0x1FFFF0u) || (p >= 0x1F800000u && p < 0x1F8003F0u)) for (int k = 0; k < 4; k++) in4[k] = psx_read_word(a0 + 4u * (uint32_t)k); }
++        s_c634_inv = 1; s_c634_wn = 0; s_c634_wln = 0; s_c634_wh = 1469598103934665603ull;
++        plugin.callback(cpu, address);
++        s_c634_inv = 0;
++        uint64_t rh = c634_regs(cpu);
++        uint32_t w[10] = { address, ra, a0, sp, s_c634_wn | c634ord << 24, (uint32_t)s_c634_wh, (uint32_t)(s_c634_wh >> 32),
++                           (uint32_t)(rh ^ rb), (uint32_t)((rh ^ rb) >> 32), (uint32_t)(rb ^ (rb >> 32)) };
++        int full = 0; for (uint32_t i = 0; i < s_c634_nwfn; i++) if (s_c634_wfn[i] == address) full = 1;
++        if (!full) { c634_rec(0u, c634fc, w, 10u); continue; }
++        static uint32_t big[14 + 1024]; std::memcpy(big, w, sizeof w); std::memcpy(big + 10, in4, sizeof in4);
++        std::memcpy(big + 14, s_c634_wl, 4u * s_c634_wln);
++        c634_rec(4u, c634fc, big, 14u + s_c634_wln);
+     }
+ }
+ extern "C" void psx_mod_function_entry(CPUState* cpu, uint32_t address) {

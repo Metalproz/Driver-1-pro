@@ -1,11 +1,12 @@
 """C311: collision boxes that stop a car ON a C277 deck (car y up = deck top + 164).
 python scan_boxes.py [LEV] [--all]"""
 import sys, os, math, struct, json
-CHI = r"D:/recomps/Apps/Driver-DriverRecompiled/driver_personal/chicago"
+CHI = os.path.dirname(os.path.dirname(os.path.abspath(__file__))).replace("\\", "/")   # C671 (#233): was this PC's absolute path (same folder)
 sys.path.insert(0, CHI); sys.path.insert(0, CHI + "/devtools")
 from levfile import Lev
 import models as M, d1cells
-lev_path = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else CHI + "/work/var_infra88_miami_decks_v3.lev"
+# C671 (#233): C311_LEV / C311_BIN (set by c311_walls.py) = its input level and the deck table next to it; unset = as before
+lev_path = sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else (os.environ.get("C311_LEV") or CHI + "/work/var_infra88_miami_decks_v3.lev")
 SHOW_ALL = "--all" in sys.argv
 lev = Lev.parse(open(lev_path, "rb").read())
 mem, cnt = M.inmem_models(lev); area = M.area_models(lev)
@@ -28,7 +29,7 @@ def model_boxes(mid):
     elif m.flags2 & 0x800: r = "nocar"
     return boxes_of(src), r
 # deck quads
-raw = open(CHI + "/work/c277_decks_v1.bin", "rb").read()
+raw = open(os.environ.get("C311_BIN") or CHI + "/work/c277_decks_v1.bin", "rb").read()
 n = struct.unpack_from("<I", raw, 4)[0]
 quads = []
 for i in range(n):
@@ -112,4 +113,4 @@ for (key, bi), h in sorted(hits.items(), key=lambda kv: (sorted(kv[1]["sites"]),
     print("%-5d %-12s %-6s %-26s %-44s %-12s %4d %7.0f %5.0f %s" % (h["model"], h["name"][:12], h["reason"] or "-", "%d,%d,%d,%d" % h["obj"],
           "%d,%d,%d,%d,%d,%d,%d,%d" % (b[0], b[1], b[2], b[3], b[5], b[7], b[8], b[9]), "%d..%d" % h["ycar"], len(h["quads"]), ln, h["depth"], "".join(sorted(h["sites"]))))
     rows.append({"model": h["model"], "obj": h["obj"], "box": b, "box_index": key and bi, "key": str(key), "len": ln, "depth": h["depth"], "sites": sorted(h["sites"]), "filt": h["reason"], "quads": h["quads"]})
-json.dump(rows, open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "hits_%s.json" % os.path.basename(lev_path)), "w"), indent=0, default=str)
+json.dump(rows, open(os.path.join(os.path.dirname(os.path.abspath(lev_path)) if os.environ.get("C311_LEV") else os.path.dirname(os.path.abspath(__file__)), "hits_%s.json" % os.path.basename(lev_path)), "w"), indent=0, default=str)

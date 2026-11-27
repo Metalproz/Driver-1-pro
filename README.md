@@ -1,6 +1,6 @@
 # Driver 1 Pro
 
-**Driver 1 Pro** is Driver (1999) on your PC, with all eight cities of the first two games in one place.
+**Driver 1 Pro** is Driver (1999) on your PC, with the cities of both Driver 1 and Driver 2 in one place.
 You drive Driver 1's **Miami, San Francisco, Los Angeles and New York** and Driver 2's **Chicago, Havana,
 Las Vegas and Rio de Janeiro**, and you can play **Driver 2's story** too. It runs on
 [driver-recomp](https://github.com/alexbeavs-ps1-ports/driver-recomp), which turns the PlayStation game into a
@@ -13,7 +13,7 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 ## Features
 
 **The big things**
-- **8 cities in one game.** Take a Ride has two pages: Driver 1's cities and Driver 2's cities.
+- **Driver 1 and Driver 2 cities in one game.** Take a Ride has two pages: Driver 1's cities and Driver 2's cities.
 - **Pick the time and weather** for every city: Day, Night, Rain, Dawn or Dusk (Driver 1's cities also get Snow).
 - **Driver 2's story.** Undercover has *New Game (Driver 1)* and *New Game (Driver 2)*. All 37 Driver 2
   missions, in order, with their own save.
@@ -65,8 +65,8 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 - **A PC or laptop from the last few years.** Tested on a desktop PC and a 2025 mid-range laptop. Older
   machines have not been tested yet: there, use Sharpness 1x or 2x and leave Extra draw distance off.
 - **Graphics** that support Vulkan or OpenGL. Integrated laptop graphics work at Sharpness 2x.
-- **About 5 GB free disk space** (your disc images take about 2 GB of it).
-- **Python 3** (free, from python.org). The launcher uses it to build the Driver 2 cities from your discs.
+- **About 5 GB free disk space**: about 3 GB for Driver 1 Pro and its tools, plus your disc images (about 2 GB).
+- **An internet connection for the first setup** (about 290 MB of free tools; nothing else to install).
 - **Your three discs**, US versions (NTSC-U). Other versions or regions are not accepted:
 
   | Disc | Serial (printed on the disc and the case spine) |
@@ -83,48 +83,53 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 
 ## Install
 
-There is **no ready-to-play download** and no one-click installer yet. The game program contains Driver's own
-code, so it can't be shared. You build it once on your PC from the source code here and your own discs.
-Today that needs some computer experience. These steps have not yet been tried on a fresh PC.
-
 **1. Make disc images of your own discs.** Use a PC with a CD/DVD drive and any free CD-copying program that
 can save a disc as **BIN/CUE**. If it asks for a mode, pick *raw* / *2352 bytes per sector*. Copy each disc on
 its own: Driver, Driver 2 disc 1 and Driver 2 disc 2. You get a small `.cue` and a big `.bin` file for each.
 Keep each pair together. Plain `.iso`, `.chd`, `.pbp` or `.ecm` files don't work.
 
-**2. Install Python 3** from python.org (tick *Add python.exe to PATH*). Then open a command prompt and run:
-```
-python -m pip install numpy pillow scipy
-```
+**2. Download Driver 1 Pro** from the [Releases page](https://github.com/Metalproz/Driver-1-pro/releases):
+- **Driver 1 Pro Installer.zip** (recommended): unzip it and double-click **Install Driver 1 Pro.bat**. A setup
+  window opens: Welcome, the install folder (no administrator rights needed), then it copies Driver 1 Pro and
+  gets the free tools. At the end you get a desktop and Start-menu shortcut and an entry in Windows *Apps* to
+  uninstall it.
+- **Driver 1 Pro Portable.zip**: unzip it anywhere (a USB stick works too) and start **Driver 1 Pro.exe** in the
+  *Driver 1 Pro* folder. Nothing is installed; delete the folder to remove it.
 
-**3. (Optional) Install the Vulkan SDK** from vulkan.lunarg.com if you want the Vulkan renderer. Without it
-the game is built with OpenGL only.
+Nothing else needs to be installed. The tools Driver 1 Pro needs (Python, Driver Recompiled 0.3.6 and its build
+tools, about 290 MB) come from their official websites, are checked with a fingerprint (SHA-256) and stay inside
+the Driver 1 Pro folder. The first setup needs an internet connection; after that everything works offline.
 
-**4. Install Driver Recompiled v0.3.6.** Get the setup zip from the
-[driver-recomp releases](https://github.com/alexbeavs-ps1-ports/driver-recomp/releases), unzip it, start
-`Driver_Recompiled` and give it your Driver disc image. Follow its *Generate & rebuild* guide: it downloads
-its own build tools and builds the game once. Check that Driver 1 starts.
+**3. Start Driver 1 Pro.** Its setup guide opens (see *Playing*): tools, your disc images, the BIOS, then
+**Prepare** builds the game from your Driver disc (a few minutes) and the four Driver 2 cities from your Driver 2
+discs (about 30 minutes, once). Then press **PLAY**.
 
-**5. Add Driver 1 Pro.** Put this repository into the game folder as a folder named `driver_personal`:
-```
-git clone https://github.com/Metalproz/Driver-1-pro.git driver_personal
-```
+**"Windows protected your PC".** Driver 1 Pro's files are not code-signed yet, so Windows SmartScreen may warn
+the first time you open *Install Driver 1 Pro.bat* or *Driver 1 Pro.exe*. Click **More info**, then
+**Run anyway**. (Code signing for open-source projects is being looked into.)
 
-**6. Rebuild with Driver 1 Pro.** Apply the changes and rebuild, as described in
-[Building from source](#building-from-source) below.
+**Updating.** Download the new release and run its installer again on the same folder (portable: unzip the new
+version over the old folder). Your saves, settings and discs stay; the launcher builds the game again with the
+next **Prepare**.
 
-**7. Start the game.** The launcher's setup guide opens and asks for your discs (see *Playing*).
+**Uninstalling.** Windows *Settings > Apps > Driver 1 Pro > Uninstall*, or *Uninstall Driver 1 Pro* in the Start
+menu. It asks whether to keep your memory cards (copied to *Documents\Driver 1 Pro saves*). The portable version:
+delete its folder.
 
 ## Playing
 
 **First start.** The launcher opens a short guide:
 1. Welcome.
-2. **Driver disc:** press *Choose disc image...* and pick the `.cue` file, or drag it onto the window.
+2. **Tools:** *Install required tools* gets Python, Driver Recompiled and its build tools into the Driver 1 Pro
+   folder (the installer usually did this already). If a download fails you see what is missing, the official
+   download page and *Try again*.
+3. **Driver disc:** press *Choose disc image...* and pick the `.cue` file, or drag it onto the window.
    A green tick means it's the right disc. A red cross tells you what's wrong.
-3. **Driver 2 disc 1** and 4. **Driver 2 disc 2**, the same way.
-5. **BIOS:** keep the free BIOS, or pick your own SCPH-1001 file.
-6. **Prepare:** builds the Driver 2 cities from your discs. This runs once and again only after updates.
-7. **Play.**
+4. **Driver 2 disc 1** and 5. **Driver 2 disc 2**, the same way.
+6. **BIOS:** keep the free BIOS, or pick your own SCPH-1001 file.
+7. **Prepare:** builds the game from your Driver disc and the Driver 2 cities from your Driver 2 discs, with a
+   progress bar. This runs once and again only after updates or a disc / BIOS change.
+8. **Play.**
 
 Next time you get the main screen: one big **PLAY**, plus Mods, Settings and Disc setup.
 Each step has a *Where do I get this?* and a *Which version do I need?* button.
@@ -140,9 +145,6 @@ Settings. The new keys:
 **Saves** are memory card files in the game folder: `saves/card1.mcd` and `saves/card2.mcd`. Driver 2's story
 has its own save on the card. Back up this folder now and then.
 
-**Updating.** In the `driver_personal` folder run `git pull`, then repeat step 6. The launcher prepares the
-cities again by itself when they need it. Your saves stay where they are.
-
 ## Questions and problems
 
 **The launcher or game window is black.** This happens over remote desktop on a PC with no monitor connected:
@@ -157,13 +159,14 @@ are accepted. European, Japanese and other releases have different files and wou
 **Do I need a BIOS?** No. The free OpenBIOS is included. Your own BIOS must be from a SCPH-1001 console.
 It is made from your own PlayStation; if that sounds complicated, keep the free one.
 
-**"Install Python 3" at the Prepare step.** Install Python (step 2 of Install) and start the game again.
+**The tools could not be downloaded.** The first setup needs internet (about 290 MB). Check the connection and press *Try again* in the Tools step. Details are in `install_log.txt` in the Driver 1 Pro folder.
+
+**Prepare failed.** Nothing on your PC was changed; the details are in `install_log.txt`. Press *Prepare now* to try again.
 
 **The game is slow on my laptop.** Plug it in. Set Sharpness to 2x, and switch off Extra draw distance,
 Max Quality and Extra-smooth edges.
 
-**Vulkan is missing in Settings.** The game was built without the Vulkan SDK. Install it (step 3) and
-rebuild, or use OpenGL.
+**Vulkan is missing in Settings.** Your graphics driver may be too old for Vulkan: update it from your graphics card maker's website, or use OpenGL.
 
 **Known issues.** Work is ongoing. A few things are still open, for example Driver 2's idle demos on the
 title screen and some see-through ground at certain camera angles in Driver 2 cities. The full list is in
@@ -220,9 +223,7 @@ From the game folder (the parent of `driver_personal`), after driver-recomp v0.3
 5. Start `build-release/Driver_Recompiled.exe`. The launcher registers the discs and runs the Prepare step
    (`python driver_personal/chicago/setup_chicago.py --build ...` by hand also works).
 
-Not in this repository yet, so a fresh build from it alone is incomplete: the new launcher's recomp-ui source
-files (C653 / C661), the full `mod_function_entry_funcs` list and the recompiler seed list additions. An
-installer that bundles these is planned.
+The installer does all of this by itself: `install/` holds the pinned downloads (`pins.json`), the framework changes as whole files (`install/kit`, refreshed with `install/make_kit.py`), the backend (`install/backend.py`: tools, game build, Prepare, launcher shell) and the release builder (`install/make_release.py`). A build from a fresh clone gives the same generated code and objects as the development tree (see `chicago/NOTES.md` #232).
 
 ## Repository layout
 
@@ -233,7 +234,8 @@ installer that bundles these is planned.
 | `chicago/devtools/` | `dt.py` (snapshots, live inspection, test launches), `levcheck.py`, `run.py`, `runner/` (automated game tests + MCP server) |
 | `driver_chicago.c`, `driver_personal.c`, `driver_gameplay.c` | plugins: Driver 2 cities, Developer Mode, Unlock All |
 | `manifest_overlay/` | the Mods entries (Skip Intro as byte-checked exe patches) |
-| `runtime_patches/` | psxrecomp / launcher changes as diffs (licence below) |
+| `runtime_patches/` | psxrecomp / launcher changes as diffs, history (licence below) |
+| `install/` | installer + portable backend, pinned downloads, the framework kit (whole-file overlay of psxrecomp / recomp-ui, the source of truth for installs), release builder, setup wizard, SignPath / CI preparation |
 | `design/` | art and design notes (no game art) |
 | `probes.json`, `probes.py` | test build recipes |
 | `ROADMAP.md`, `WORKLOG.md`, `FINDINGS.md` | status and open issues, work log, curiosities |

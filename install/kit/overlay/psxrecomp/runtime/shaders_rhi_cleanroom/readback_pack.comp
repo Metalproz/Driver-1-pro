@@ -1,0 +1,38 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+//
+// readback_pack.comp: program `readback_pack` - packs a native VRAM tile into 16-bit pairs for VRAM -> CPU (spec 4).
+// Each row starts on a whole uint; tiles never wrap (split on the CPU). No specialization constants.
+#include "cr_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r32ui) uniform readonly uimage2D u_vram;
+layout(set = 0, binding = 1, std430) writeonly buffer Packed
+{
+    uint words[];
+} u_out;
+
+layout(push_constant, std430) uniform ReadbackPush
+{
+    uvec2 offset;
+    uvec2 extent;
+    uint  word_offset;
+    uint  row_words;
+} pc;
+
+void main()
+{
+    uint i = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (i >= pc.row_words || y >= pc.extent.y)
+        return;
+    uint x = 2u * i;
+    ivec2 base = ivec2(pc.offset + uvec2(x, y));
+    uint lo = imageLoad(u_vram, base).r & W_HALFWORD;
+    uint hi = 0u;
+    if (x + 1u < pc.extent.x)
+        hi = imageLoad(u_vram, base + ivec2(1, 0)).r & W_HALFWORD;
+    u_out.words[pc.word_offset + y * pc.row_words + i] = lo | (hi << 16);
+}

@@ -3,6 +3,9 @@
     python setup_chicago.py --build build-test        convert day + night from the discs, package, install
     python setup_chicago.py --pkg DIR                 package into DIR (a driver.chicago/0.1.0 folder)
     python setup_chicago.py --levels-only             only the two converted levels (printed paths)
+    python setup_chicago.py --recipe NAME --out ROOT  C671: an approved probe's package (recipe.py, chicago/recipes/<slug>.json)
+                                                      into ROOT/driver.chicago/0.1.0, '@@' progress lines; --auto uses a recipe
+                                                      when CHI_PLAYER_RECIPE names one (or the installed package was built from one)
 
 Reads ONLY the registered discs (inputs.py; CHI_INPUTS=disc unless --inputs work), converts Chicago day
 (Driver 2 LEVELS/CHICAGO.LEV) and night (NLEVELS/CHICAGO.LEV), then runs build_package.py (sky, music,
@@ -464,6 +467,13 @@ def auto(build_dir: str, check: bool) -> int:
     if bound:                                        # never build a package for another exe / code state
         auto_log("auto %s: skipped, package left as is: %s" % (build_dir, bound))
         return 0
+    # C671 (Infrastructure #233): the player's recipe = an approved probe (recipe.py). CHI_PLAYER_RECIPE (backend.py's Prepare)
+    # names it; a package built from a recipe keeps it (its recipe_stamp.txt), so the game's prelaunch never falls back to
+    # AUTO_RECIPE. Neither = the unchanged AUTO_RECIPE path below.
+    import recipe
+    rp = os.environ.get("CHI_PLAYER_RECIPE") or recipe.installed_recipe(pkg)
+    if rp:
+        return auto_recipe(build_dir, pkg, recipe.resolve(rp), check)
     chicago, problem, stamp = auto_state()
     stamp += ":" + md5(os.path.join(os.path.abspath(build_dir), "Driver_Recompiled.exe"))[:10]
     # C224 fix (#55): the package's on-foot claim depends on the build's driver.personal manifest -> part of the stamp
@@ -527,6 +537,43 @@ def auto(build_dir: str, check: bool) -> int:
     return 0
 
 
+def auto_recipe(build_dir: str, pkg: str, rp: str, check: bool) -> int:
+    """C671: --auto with a recipe: rebuild when the recipe stamp (recipe file + code + discs + this exe) changed."""
+    import recipe
+    chicago, problem, _stamp = auto_state()
+    exe = os.path.join(os.path.abspath(build_dir), "Driver_Recompiled.exe")
+    os.environ["CHI_INPUTS"] = "disc"
+    extra = ":" + md5(exe)[:10] if os.path.exists(exe) else ""
+    stamp = recipe.stamp_of(rp, recipe.load(rp)) + extra
+    sf = os.path.join(pkg, recipe.STAMP)
+    have = open(sf, encoding="utf-8").read().strip() if os.path.exists(sf) else ""
+    if have == stamp:
+        return 0
+    if check:
+        return 10
+    if not chicago:
+        print("=" * 78 + "\n  The Driver 2 cities are not available: %s\n  Driver 1's cities work as usual.\n" % problem + "=" * 78,
+              flush=True)
+        auto_log("auto %s: recipe %s, no Driver 2 discs (%s)" % (build_dir, os.path.basename(rp), problem))
+        return 0
+    os.system("title Building the Driver 2 cities from your Driver 2 discs")
+    print("=" * 78 + "\n  Building the Driver 2 cities from your Driver 2 discs...\n  (first time / after an update: up to an hour;"
+          " the game starts by itself afterwards)\n" + "=" * 78, flush=True)
+    auto_log("auto %s: recipe %s (stamp %s, was %s)" % (build_dir, os.path.basename(rp), stamp[-10:], have[-10:] or "none"))
+    t0 = time.time()
+    try:
+        r = recipe.build(rp, pkg, None, 0, False, mode="legacy", stamp_extra=extra)
+    except BaseException as e:
+        auto_log("auto %s: recipe FAILED after %.0f s: %s" % (build_dir, time.time() - t0, str(e)[-300:]))
+        print("\nThe Driver 2 cities could not be built; Driver 1's cities still work. Details: %s" % os.path.join(LOGS, "auto.log"))
+        time.sleep(8)
+        return 1
+    auto_log("auto %s: recipe %s done in %.0f s (%d / %d files = the probe's)" % (build_dir, os.path.basename(rp), time.time() - t0,
+                                                                              r["same"], r["expect"]))
+    time.sleep(2)
+    return 0
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--build", help="install into <app>/BUILD/mods/packages/driver.chicago/0.1.0")
@@ -545,7 +592,20 @@ def main():
                          "it with disc/SLUS_008.42, then exit")
     ap.add_argument("--inputs", default="disc", choices=("disc", "work", "auto"),
                     help="where the D1/D2 inputs come from (default: the registered discs only)")
+    # C671 (Infrastructure #233): the package of an approved probe from the player's discs (recipe.py; '@@' progress lines)
+    ap.add_argument("--recipe", help="recipe file or probe name (chicago/recipes/<slug>.json): build that probe's package; "
+                    "needs --out")
+    ap.add_argument("--out", help="with --recipe: ROOT, the package goes to ROOT/driver.chicago/0.1.0")
+    ap.add_argument("--personal", help="with --recipe: the game build's driver.personal manifest (on-foot claim)")
+    ap.add_argument("--jobs", type=int, default=0, help="with --recipe: parallel conversions (default: by free memory)")
     a = ap.parse_args()
+    if a.recipe:
+        import recipe
+        if not a.out:
+            raise SystemExit("--recipe needs --out ROOT")
+        recipe.build(recipe.resolve(a.recipe), os.path.join(os.path.abspath(a.out), "driver.chicago", "0.1.0"), a.personal,
+                     a.jobs, a.force)
+        return
     if a.mark:
         bd = a.mark if os.path.isabs(a.mark) else os.path.join(APP, a.mark)
         if os.path.basename(os.path.normpath(bd)) == "build-release":

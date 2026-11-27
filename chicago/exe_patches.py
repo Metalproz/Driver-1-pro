@@ -4289,8 +4289,8 @@ def c544_patches(exe_path):
 def all_patches(exe_path):
     if "all" in os.environ.get("CHI_EXCLUDE_PATCHES", "").split(","):
         return []                                  # bisection: no engine patches at all
-    return _c465_intr_clear_guard(c386_apply(c278_apply(c190_apply(c149_apply(_all_patches(exe_path)), exe_path), exe_path),
-                                             exe_path))
+    return _c465_intr_clear_guard(c679_apply(c386_apply(c278_apply(c190_apply(c149_apply(_all_patches(exe_path)), exe_path), exe_path),
+                                                        exe_path), exe_path))
 
 
 # --- C465 (Infrastructure #167, 17.11.; #164 audit) guards: no patch output changes -------------------------------------------
@@ -6302,6 +6302,136 @@ def c655_patches(exe_path):
     for k, w in enumerate(c655_table()):
         put(C655_TBL + 4 * k, w, word(C655_TBL + 4 * k), "C655: 2 x 2 piece table %d" % k)
     return out
+
+
+# --- C679 Extra draw: trees to the building edge + the lamp glow list nearest-first (Infrastructure #247, 27.11.; NOTES '#247') ---
+# With Extra draw (27 x 27 window, buildings to ~39-42k through C283 / C546's FAR path) trees stopped at C217's 16-bit axis cut and,
+# on diagonals, at camera depth 32767: draw_trees 0x8002C6DC loads the 32-bit offset into IR (16 bits) and puts the SATURATED IR into
+# TR (C610 culls those in Driver 2 cities = trees end ~32.7k); the lamp glow list 0x800A663C (20 slots) is filled in cell order and
+# a full list overwrites its last slot, so near lights could lose theirs once the window doubled. CHI_C679_EXE=1 (default OFF):
+#   TC    the cell loop's cull call 0x8002CDFC -> TC (then C283W): while G679 != 0 a pure sprite (shape | flags2 << 16 & C283_MASK ==
+#         0x4000 = a tree) enters cull_objects after its XWRAP load (no axis cut, as C283's buildings); lamps (flag 4) keep the cut.
+#   TF    draw_trees' first word 'mtc2 t3, IR1' -> j TF (delay 'mtc2 t4, IR2' kept): G679 = 0 or |x| + |z| < 0x7000 -> Driver 1's
+#         words; else TFAR = C283's FAR path: offset halved, MVMVA, TR = MAC x 2 (the true 32-bit depth, exact to one unit), Driver 1's
+#         near reject (depth <= 100), and the OT slot from min(depth, 0x7FE8) (slot 4093 of the 4224-entry OT; 'srl at, t4, 1' at
+#         0x8002C73C) while TRZ keeps the true depth (the cell loop stores it at sp + 0x2C).
+#   GL    the glow-list add 0x8002D038 'bne s4, v0' -> j GL (delay 'lui t7, 0xa' kept): G679 = 0 -> Driver 1's branch / wrap; else
+#         G679 = a 20-word depth array: a light deeper than 32700 is not listed (its glow would come from the saturated GTE IR), the
+#         list appends while < 20 (D[n] = depth), a full list replaces its farthest entry when the new light is nearer (GF / GT).
+# Caves (refscan + current-exe branch scan: no inbound reference): CV1 = C76D's 46-word nop slide 0x8004F638.. (the slide's first
+# word 0x8004F630 becomes 'b 0x8004F6F0'; needs C76D), CV2 = the area-switch rewrite's tail 0x800340EC..0x80034138 after its 'b'
+# and delay slot, CV3 = the dead libspu setter 0x800822A8..0x80082300, CV4 = the dead libmcrd function's tail after C255BIL's BUV
+# 0x80078618..0x8007865C, CV5 = the C42M group-builder rewrite's tail 0x8003BD8C..0x8003BDC8 after its jr ra (Ghidra 0 xrefs
+# for CV3; NOT 0x800849D8: its block 0x800849AC..0x80084A1C is copied at runtime (lui pair at 0x80084B4C / 54)). Gate G679 0x80093600
+# (zero block, zero in 19 probe-60 / 61 RAM dumps, refscan 0). Plugin: chicago/c679/c679_xd.c (CHI_C679=1, default OFF: G679 =
+# the array while Extra draw owns the window). G679 = 0 = Driver 1 bit for bit (CV1's branch only skips nops). PS1-native (exe +
+# RAM; M8: a fixed 80-byte guest buffer instead of the host-allocated array). Seeds: c679_seeds() (TF, TFAR, TC, GL, GF, GT).
+C679_ON = os.environ.get("CHI_C679_EXE", "0") == "1"
+C679_G = 0x80093600
+C679_GG = "%d(gp)" % (C679_G - 0x80096770)
+C679_LIM, C679_ZOT, C679_GZ = 0x7000, 0x7FE8, 32700
+C679_CV = ((0x8004F638, 0x8004F6F0), (0x800340EC, 0x80034138), (0x800822A8, 0x80082300), (0x80078618, 0x8007865C),
+           (0x8003BD8C, 0x8003BDC8))
+
+
+def _c679_gte(base, rt, rd):
+    return ".word 0x%08X" % (base | REG[rt] << 16 | rd << 11)
+
+
+def _c679_blocks():
+    m2 = lambda rt, rd: _c679_gte(0x48800000, rt, rd)          # mtc2
+    f2 = lambda rt, rd: _c679_gte(0x48000000, rt, rd)          # mfc2
+    c2 = lambda rt, rd: _c679_gte(0x48C00000, rt, rd)          # ctc2
+    cv1 = ["TFAR:", "sra t3, t3, 1", "sra t4, t4, 1", "sra t5, t5, 1", m2("t3", 9), m2("t4", 10), m2("t5", 11),
+           "lui t3, 0xff00", "lui v0, 0x1f80", ".word 0x4A4DE012",                     # Driver 1's 0x8002C6E8..F0 (MVMVA)
+           m2("ra", 23), "lw v1, 0x10(a0)", "lw t0, 0x1f0(v0)",                         # Driver 1's 0x8002C6F4..FC
+           f2("t4", 25), f2("t2", 26), f2("t7", 27), "sll t4, t4, 1", "sll t2, t2, 1", "sll t7, t7, 1",   # TR = MAC x 2
+           c2("t4", 5), c2("t2", 6),
+           "slti t9, t7, 101", "beq t9, zero, TGO", "move t4, t7", "j 0x8002c724", "nop",   # Driver 1's near reject
+           "TGO:", "jal 0x8002c694", c2("t7", 7),                                       # Driver 1's 0x8002C730 / 34, TRZ = depth
+           "sltiu t9, t7, %d" % (C679_ZOT + 1), "bne t9, zero, TOK", "nop", "addiu t4, zero, %d" % C679_ZOT,   # OT clamp
+           "TOK:", "j 0x8002c738", "nop",
+           "TC:", "lw t8, " + C679_GG, "lw t7, 0(s1)", "beq t8, zero, TCP", "lui t8, 0x%x" % (C283_MASK >> 16),
+           "ori t8, t8, 0x%x" % (C283_MASK & 0xFFFF), "and t7, t7, t8", "xori t7, t7, 0x4000", "beq t7, zero, TCX", "nop",
+           "TCP:", "j 0x%x" % C283_CAVE, "nop",                                          # C283W
+           "TCX:", "j 0x8002c5f4", "addu t9, zero, zero"]                                # cull_objects without the axis cut
+    cv2 = ["TF:", "lw t9, " + C679_GG, m2("t3", 9), "bne t9, zero, TFT", m2("t5", 11),   # Driver 1's 0x8002C6DC / E4
+           "TN:", "j 0x8002c6e8", "nop",
+           "TFT:", "sra t9, t3, 31", "xor t8, t3, t9", "subu t8, t8, t9", "sra t9, t5, 31", "xor t7, t5, t9", "subu t7, t7, t9",
+           "addu t8, t8, t7", "sltiu t8, t8, 0x%x" % C679_LIM, "bne t8, zero, TN", "nop", "j TFAR", "nop"]
+    cv3 = ["GL:", "lw t9, " + C679_GG, "lw t8, 0x2c(sp)", "bne t9, zero, GON", "addiu t7, t7, 0x663c",
+           "bne s4, v0, GROOM", "nop", "j 0x8002d044", "nop",                            # Driver 1 (v0 = 0x14): wrap
+           "GROOM:", "j 0x8002d04c", "nop",
+           "GON:", "slti at, t8, %d" % (C679_GZ + 1), "beq at, zero, GSKIP", "sltiu at, s4, 20", "bne at, zero, GAPP",
+           "sll v1, s4, 2", "j GF", "addiu t0, t9, 76",
+           "GAPP:", "addu v1, v1, t9", "j 0x8002d04c", "sw t8, 0(v1)",                    # D[n] = depth; Driver 1 appends
+           "GSKIP:", "j 0x8002d250", "nop"]
+    cv4 = ["GF:", "move t2, t9", "lw t1, 0(t9)",
+           "GL1:", "lw t4, 0(t0)", "nop", "slt t5, t1, t4", "beq t5, zero, GN", "nop", "move t1, t4", "move t2, t0",
+           "GN:", "bne t0, t9, GL1", "addiu t0, t0, -4", "j GT", "nop"]
+    cv5 = ["GT:", "slt t5, t8, t1", "beq t5, zero, GX", "subu t3, t2, t9", "sw t8, 0(t2)", "addu t3, t3, t7", "sw s0, 0(t3)",
+           "GX:", "j 0x8002d250", "nop"]
+    blocks = list(zip(C679_CV, (cv1, cv2, cv3, cv4, cv5)))
+    lab = {}
+    for (lo, _hi), code in blocks:
+        pc = lo
+        for ln in code:
+            if ln.endswith(":"):
+                lab[ln[:-1]] = pc
+            else:
+                pc += 4
+    res = lambda ln: " ".join(ln.split(" ")[:-1] + ["0x%x" % lab[ln.split(" ")[-1]]]) \
+        if ln.split(" ")[0] in ("j", "jal") and ln.split(" ")[-1] in lab else ln
+    return [((lo, hi), [res(x) for x in code]) for (lo, hi), code in blocks], lab
+
+
+def c679_seeds():
+    if not C679_ON:
+        return []
+    lab = _c679_blocks()[1]
+    return [lab[k] for k in ("TF", "TFAR", "TC", "GL", "GF", "GT")]
+
+
+def c679_apply(out, exe_path):
+    """C679 words merged into the composed patch list (CV1 / CV2 / 0x8002CDFC sit on C76D / area-switch / C283 words)."""
+    if not C679_ON:
+        return out
+    if not (C283_ON and C306_ON and os.environ.get("CHI_C76D", "1") != "0" and os.environ.get("CHI_C42M") != "0"):
+        raise RuntimeError("C679 needs C283 (C306 place), C76D (cave CV1), the area switch (CV2) and C42M (CV5)")
+    img, base = load_exe(exe_path)
+    cur = {pc: new for pc, _o, new, _n in out}
+    word = lambda a: cur[a] if a in cur else struct.unpack_from("<I", img, a - base)[0]
+    blocks, lab = _c679_blocks()
+    new = {}
+    if word(C679_G) != 0:
+        raise RuntimeError("C679: G679 0x80093600 is not free")
+    for k, ((lo, hi), code) in enumerate(blocks):
+        if k in (0, 1, 4) and any(word(a) != 0 for a in range(lo, hi, 4)):
+            raise RuntimeError("C679: cave %08X is not the expected zero tail" % lo)
+        for i, w in enumerate(asm(lo, code, hi)):
+            new[lo + 4 * i] = (w, "C679 cave %08X +%d" % (lo, i))
+    if word(0x8004F630) != 0 or word(0x8004F634) != 0 or word(0x8004F6F0) != 0x90620004 or word(0x800340E4) != 0x10000043:
+        raise RuntimeError("C679: C76D slide / area-switch tail moved")
+    for a, old, ln, note in ((0x8004F630, 0, "beq zero, zero, 0x8004f6f0", "C679: C76D nop slide skipped (cave CV1)"),
+                             (0x8002C6DC, 0x488B4800, "j 0x%x" % lab["TF"], "C679: draw_trees -> TF (delay: mtc2 t4, IR2)"),
+                             (C283_CALL, asm(C283_CALL, ["jal 0x%x" % C283_CAVE])[0], "jal 0x%x" % lab["TC"],
+                              "C679: cell-loop cull -> TC (then C283W)"),
+                             (0x8002D038, 0x16820004, "j 0x%x" % lab["GL"], "C679: glow list add -> GL (delay: lui t7, 0xa)")):
+        if word(a) != old:
+            raise RuntimeError("C679: %08X is %08X, not %08X" % (a, word(a), old))
+        new[a] = (asm(a, [ln])[0], note)
+    res = []
+    for pc, old, nw, note in out:
+        if pc in new:
+            nw, n2 = new.pop(pc)
+            note = note + " + " + n2
+        res.append((pc, old, nw, note))
+    for pc in sorted(new):
+        w, note = new[pc]
+        o = struct.unpack_from("<I", img, pc - base)[0]
+        if w != o:
+            res.append((pc, o, w, note))
+    return res
 
 
 if __name__ == "__main__":

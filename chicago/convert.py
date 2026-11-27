@@ -2355,6 +2355,11 @@ def _city_key() -> str:
     any other Driver 2 level adds its file name."""
     if CITY.name == "CHICAGO" and CITY.is_lev(D2_LEV):
         return ""
+    if os.environ.get("CHI_C673", "0") == "1" and CITY.is_lev(D2_LEV):
+        # C673 (Infrastructure #233, player build time; default OFF): day and night of a city share these caches like Chicago
+        # always did (their surface / sea / road data are the same: the day and night caches of all 4 cities were byte-identical,
+        # 26.11.); the disc inputs are md5-pinned (inputs.py), so the city name identifies them
+        return "C673:" + CITY.name
     return os.path.basename(D2_LEV).upper()
 
 
@@ -2946,6 +2951,15 @@ _c557w = os.environ.get("CHI_C557_WALL", "0")
 C557_WALL = "" if _c557w in ("", "0") else (os.path.join(os.path.dirname(os.path.abspath(__file__)), "work", "c557_walls_rio.json")
                                              if _c557w == "1" else _c557w)
 C557_WALL_IDX = []                 # build_world -> build_models: the C557WALL model index
+# C671 (Infrastructure #233, Strategy 26.11.: no recorded wall list ships): CHI_C557_PRE_R6=1 (default OFF) skips the r6 hole re-level below,
+# i.e. the road map #188 listed c557_walls_rio.json from (var_infra188_r3); the recipe's pre step converts Rio day with it
+# (and without walls) and runs c557_walls.py on that level, so the walls come from today's converter on the player's PC. Diagnostic
+# input only: never in a shipped level's env.
+C557_PRE_R6 = os.environ.get("CHI_C557_PRE_R6", "0") == "1"
+# C673 (#233, player build time; default OFF): CHI_C557_LIST=<out.json> = no level: only the road map's heights (road_values without
+# the ROADSURF planes, which add surface ids, never heights) are computed from the Driver 2 level, and c557_walls.walls() lists the
+# hole's wall edges from them -> the recipe's '@c557' job costs a road map instead of a whole Rio conversion
+C557_LIST = os.environ.get("CHI_C557_LIST", "")
 # C604 (Infrastructure #201, 22.11.; user probe 56 F16 'Havana secret area: lower levels visible through the grass, walls / textures
 # see-through almost everywhere'): Driver 2 keeps its secret base ('Drea and Steve's evil lair') in typed cell sub-lists, levels
 # 9..15, which DrawMapPSX never draws in play (cell.c GetFirstPackedCop level -1); main.c Havana3DOcclusion draws only the level
@@ -4410,7 +4424,7 @@ def roadsurf_lump(planes, ids, force=None):
     return bytes(out), cells
 
 
-def road_values(world):
+def road_values(world, heights_only=False):
     """Driver 1 road map (roadh) from Driver 2's surface (d2surface.py): per
     1500-unit cell a u32 (rotation << 30 | bits 26-29 | surface id << 16 |
     height). Surface id 0 / a model without a ROADSURF shape = flat ground at
@@ -4602,7 +4616,7 @@ def road_values(world):
     if "no_trench" not in EXPERIMENT:
         trench_rule(world, grid, choice, kinds)
     world["extra_slopes"] = trench_ends(world, grid, choice, kinds) if "no_trenchends" not in EXPERIMENT else {}
-    if C557_Y and world.get("c486") and "c486_level" in world:   # C557 (#188 r6, user 20.11. 'make sure the plane is even'):
+    if C557_Y and not C557_PRE_R6 and world.get("c486") and "c486_level" in world:   # C557 (#188 r6, user 20.11. 'make sure the plane is even'):
         _y, _n = world["c486_level"], 0                          # the trench passes above re-levelled 8 hole cells (a 328
         for k in world["c486"]:                                  # seam on the south edge) -> the whole hole back to its floor
             if choice.get(k) != (_y, 0):
@@ -4637,7 +4651,7 @@ def road_values(world):
     print("road map: %d raised cells, %d flattened (decks over streets), %d under decks"
           % (len(raised), flat, len(under)))
     surf_ids, world["roadsurf"] = {}, struct.pack("<i", 0)
-    if SURF:
+    if SURF and not C557_LIST and not heights_only:
         world["switches"] = level_switches(world)
         planes = surface_planes(world, grid, choice, kinds)
         world["roadsurf"], surf_ids = roadsurf_lump(planes, world["plain_ids"], world.get("lane_rot"))
@@ -4830,7 +4844,20 @@ def c274_chairs(chi, base):
     return bytes(out)
 
 
+def c557_list(out: str):
+    """CHI_C557_LIST mode (see C557_LIST): the wall list from the heights-only road map."""
+    import c557_walls
+    across, down = ws.CELLS_ACROSS, ws.CELLS_DOWN
+    world = {"across": across, "down": down, "rx_n": across // REGION_CELLS, "rz_n": down // REGION_CELLS}
+    vals = road_values(world)
+    rz_n = world["rz_n"]
+    val = {(rx * 60 + i % 60, (rz_n - 1 - rz) * 60 + i // 60): v for (rx, rz), vs in vals.items() for i, v in enumerate(vs)}
+    c557_walls.walls(val, sea_kinds(across, down), sys.modules[__name__], ws, 400, "road map of " + os.path.basename(D2_LEV), out)
+
+
 def convert(out_path: str):
+    if C557_LIST:
+        return c557_list(C557_LIST)
     chi = Lev.parse(open(D2_LEV, "rb").read())
     if CITY.water_relocate:
         relocate_water_slot(chi)
@@ -5062,7 +5089,9 @@ def convert(out_path: str):
         import d1roads
         # a first road map (no roads yet) says where the water is: roads there are left out
         water = set()
-        for (rx, rz), vals in road_values(world).items():
+        # C673 (#233): this first map only says where the water is (WATER_MODEL cells): without the ROADSURF planes (surface ids,
+        # never water or heights); the final map below is computed in full as before
+        for (rx, rz), vals in road_values(world, heights_only=os.environ.get("CHI_C673", "0") == "1").items():
             for idx, v in enumerate(vals):
                 if (v >> 16) & 0x3FF == WATER_MODEL:
                     water.add((rx * 60 + idx % 60, (world["rz_n"] - 1 - rz) * 60 + idx // 60))

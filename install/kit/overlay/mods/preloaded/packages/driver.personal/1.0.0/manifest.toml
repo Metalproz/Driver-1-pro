@@ -1,0 +1,153 @@
+format_version = 5
+id = "driver.personal"
+version = "1.0.0"
+name = "Driver - Personal Tools"
+author = "local"
+description = "Local-only tools for this install: developer info panel and recording, unlock everything, intro skip, rewind, Uncap CPU. Not part of driver-recomp."
+resolver = "declarative"
+save_compatibility = "shared"
+
+[[target]]
+game_id = "SLUS-00842"
+
+[[feature]]
+id = "dev-mode"
+name = "Developer Mode"
+description = "Shows the info panel in the top-right corner (F10 hides it) and adds the car reset: F5 or L3 + Triangle puts the car back on its wheels and repairs it. Nothing else. Takes effect on the next launch."
+group = "Developer"
+default_enabled = false
+
+[[plugin]]
+feature = "dev-mode"
+id = "driver.dev-mode"
+
+[[feature]]
+id = "dev-tools"
+name = "Developer recording tools"
+description = "All recording for bug reports: the session log (dev/logs), snapshots (F9 or L3 + R3 on a controller, or the file dev/dump.request) into dev/dumps, the freeze watchdog and its dumps, the status file, the recent-history recorders and the debug connection for test tools. Off = none of this runs. Takes effect on the next launch."
+group = "Developer"
+default_enabled = true
+
+[[plugin]]
+feature = "dev-tools"
+id = "driver.dev-tools"
+
+[[feature]]
+id = "unlock-all"
+name = "Unlock All"
+description = "Unlocks everything finishing the story unlocks: all eight cheats in the Cheats menu and all four cities (Miami, San Francisco, Los Angeles, New York) for Take a Ride and the Driving Games. Undercover mission progress is left alone. Saving afterwards keeps the cities on your memory card."
+group = "Gameplay"
+default_enabled = false
+
+[[plugin]]
+feature = "unlock-all"
+id = "driver.unlock-all"
+
+[[feature]]
+id = "uncap-gpu"
+name = "Uncap CPU"
+description = "Lets the emulated PlayStation CPU run faster than the real one, but only as much as the game needs for a steady 30 frames per second: when frames come late (busy scenes such as downtown Chicago or heavy traffic) the speed goes up step by step, up to 10 times; when there is time to spare it goes back down. The picture, sound and game logic stay the same; menus, loading screens and the pause menu always run at real PlayStation speed. Your PC sets the limit: if it cannot keep up, the speed is lowered at once to what it holds, and that limit is remembered for this PC (the next start begins there). Off = real PlayStation speed (some busy scenes drop below 30 frames per second, as on the console). Takes effect on the next launch."
+group = "Performance"
+default_enabled = false
+
+[[plugin]]
+feature = "uncap-gpu"
+id = "driver.uncap-gpu"
+
+# driver.uncap-gpu also hooks VSync 0x80079B00 (frame-wait skip, game.toml mod_function_entry_funcs)
+
+[[feature]]
+id = "extra-draw"
+name = "Extra draw distance"
+description = "Draws buildings, the ground and cars 1.5 times further away in every city (the game normally stops at about 27000 units). This needs about twice the work per frame, so while it is on the emulated CPU runs between 2 and 4 times faster, as far as the frames need it (with Uncap CPU on, up to 10 times). Needs a fast PC. Off = the original look. Takes effect on the next launch."
+group = "Performance"
+default_enabled = false
+
+[[plugin]]
+feature = "extra-draw"
+id = "driver.extra-draw"
+
+[[feature]]
+id = "rewind"
+name = "Rewind"
+description = "Keeps snapshots of the last moments so you can step back (Select + R3 on a controller, or the Rewind key, opens the filmstrip). Off = no snapshots, no rewind, no cost. This setting decides on its own: the launcher's rewind switch is ignored while this package is active. Takes effect on the next launch."
+group = "Quality of Life"
+default_enabled = true
+
+[[plugin]]
+feature = "rewind"
+id = "driver.rewind"
+
+[[feature]]
+id = "skip-intro"
+name = "Skip Intro"
+description = "Boots straight to the main menu: the copyright, GT and Reflections screens are cut to a single frame (plus their fades) and the intro movie is not played. Story cutscenes are not affected."
+group = "Quality of Life"
+default_enabled = false
+
+# Boot function: three 250-vsync still-screen loops, then PlayMovie(0).
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800245E4
+expected = "fa 00 02 2a"   # slti v0, s0, 250  (copyright screen)
+replace = "01 00 02 2a"    # slti v0, s0, 1
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x80024670
+expected = "fa 00 02 2a"   # slti v0, s0, 250  (GT logo)
+replace = "01 00 02 2a"    # slti v0, s0, 1
+
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x800246BC
+expected = "fa 00 02 2a"   # slti v0, s0, 250  (Reflections logo)
+replace = "01 00 02 2a"    # slti v0, s0, 1
+
+# The boot intro must still go through PlayMovie (the frontend later waits on
+# an event that the movie player's run leaves armed), so instead of removing
+# the call, boot passes movie -1 and NFMV.EXE returns at once for a negative
+# id. Every real movie id is >= 0 and plays as normal.
+[[patch]]
+feature = "skip-intro"
+target = "main_exe"
+address = 0x8002470C
+expected = "21 20 00 00"   # move a0, zero      (PlayMovie(0))
+replace = "ff ff 04 24"    # addiu a0, zero, -1 (PlayMovie(-1))
+
+# DRIVER/NFMV/NFMV.EXE at LBA 63213: crt0 "j main" at 0x80100B04 (file +0x1304).
+[[patch]]
+feature = "skip-intro"
+target = "disc_user"
+offset = 129465092         # (63213 + 2) * 2048 + 0x304
+expected = "c5 02 04 08"   # j 0x80100B14 (main)
+replace = "03 00 a1 04"    # bgez a1, main; falls through to "jr ra" for -1
+
+[[feature]]
+id = "quick-city-select"
+name = "Start at City Select"
+description = "On the first main menu after boot, opens Take A Ride's city list directly, so a city can be picked and tested right away. Backing out returns to the main menu as usual. Best together with Skip Intro."
+group = "Quality of Life"
+default_enabled = false
+
+# DRIVER/FRONTEND.BIN (LBA 88) loads at 0x801C0000. The main menu loop calls the
+# carousel input handler at 0x801C0BAC; it now calls a stub that, while the game
+# first time since boot (one-shot flag in main RAM 0x80097890, no exe xrefs; C61 16.10.: the old test of the game
+# mode 0x800967F4 stayed 0 after backing out, so Undercover kept opening the city list), jumps to Take A Ride's
+# activate handler (0x801C0E64); otherwise to the normal handler. The stub replaces the unused error string at 0x801C0238.
+[[patch]]
+feature = "quick-city-select"
+target = "disc_user"
+offset = 183212            # 88 * 2048 + 0x0BAC
+expected = "b9 09 07 0c"   # jal 0x801C26E4 (main menu input)
+replace = "8e 00 07 0c"    # jal 0x801C0238 (stub)
+
+[[patch]]
+feature = "quick-city-select"
+target = "disc_user"
+offset = 180792            # 88 * 2048 + 0x0238: "(details) couldn't find texture %s\n"
+expected = "28 64 65 74 61 69 6c 73 29 20 63 6f 75 6c 64 6e 27 74 20 66 69 6e 64 20 74 65 78 74 75 72 65 20 25 73 0a 00"
+replace = "09 80 08 3c 90 78 09 8d 04 00 20 15 01 00 09 24 90 78 09 ad 99 03 07 08 00 00 00 00 b9 09 07 08 00 00 00 00"   # C61 (16.10.): once per boot (flag 0x80097890), then the main menu is the original

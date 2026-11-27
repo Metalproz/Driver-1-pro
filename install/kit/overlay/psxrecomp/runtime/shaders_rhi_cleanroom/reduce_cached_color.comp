@@ -1,0 +1,22 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+//
+// reduce_cached_color.comp: program `reduce_cached_color` (spec 4, 6.1). Clears the cached-colour bits of every
+// word and keeps the PS1 halfword. Bound to native VRAM 1024x512 (dispatch 128x64) and then to the 256x1 palette
+// cache (dispatch 32x1, so 7 of 8 rows are out of range: bounds-checked via imageSize). No specialization constants.
+#include "cr_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(set = 0, binding = 0, r32ui) uniform uimage2D u_img;
+
+void main()
+{
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(u_img);
+    if (p.x >= size.x || p.y >= size.y)
+        return;
+    uint w = imageLoad(u_img, p).r;
+    imageStore(u_img, p, uvec4(w & W_HALFWORD, 0u, 0u, 0u));
+}

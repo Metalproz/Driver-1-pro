@@ -9,6 +9,7 @@
  * handbrake, wheel straight; brake at speed). PS1 (M8): integer rule (core) + guest word writes. */
 static int c613d2_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C613D2"); v = e && *e == '1'; } return v; }
 int c204_stuck_in_car(int speed_check, int32_t felony, int position_known, int rear_in_water, int32_t wheel_speed, int16_t m11, int doors_locked);
+int chi_u2_running(void) { return s_u2_run && s_u2_guest && s_u2.magic == U2_MAGIC; }   /* C683 (#237): a Driver 2 story mission runs (read only) */
 int chi_u2_c613d2(void) { return c613d2_on() && s_u2_run && s_u2_guest && s_u2.magic == U2_MAGIC && !s_u2.over; }   /* C204: exit allowed */
 static int c613_stuck(void) {
     int32_t x = (int32_t)psx_mod_read_word(U2_CAR0 + 0x18u), y = (int32_t)psx_mod_read_word(U2_CAR0 + 0x1Cu), z = (int32_t)psx_mod_read_word(U2_CAR0 + 0x20u);

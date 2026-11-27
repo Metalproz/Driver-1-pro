@@ -1570,6 +1570,77 @@ static void c217_vblank(int xd) {
     for (uint32_t i = 0; i < 38u; i++) psx_mod_write_code_word(0x8002C5F0u + 4u * i, w[i]);
     fprintf(stdout, "driver.personal: C217 test aid: cull_objects words written into RAM (interpreted)\n");
 }
+/* C679 DEPTH (Infrastructure #235, 26.11., user probe 61: 'with Extra draw some things appear too early / too late, stretch, or
+ * move with the camera'): every object that cull_objects 0x8002C5F0 lets through is drawn from the SATURATED GTE IR (world_renderer
+ * 16-bit path, glows / flares FUN_8002C564, specials, car / ped drawers; C217's 'left' note). Extra draw's 27 x 27 window puts
+ * objects at camera depth 32767..46000 on diagonals while each axis offset stays inside C217's 16-bit cut: such an object is drawn
+ * at depth 32767 = nearer / bigger than it is and sliding with the view (Chicago path k00: a grey block floating over the park).
+ * Only plain buildings with FARW (C283 / C546, entered at +4, not through this entry) and trees (C610) were handled. CHI_C679_DEPTH=1
+ * (runtime, default OFF; only while Extra draw owns the window = XWRAP set): an object whose centre lies deeper than CHI_C679_ZCUT
+ * (32000) gets radius a1 = -0x7FFFFFF0 at the cull_objects entry = its frustum test fails, Driver 1's own 'culled' (-1). It appears
+ * when its true depth fits, the C610 rule for every class. Driver 1 / Extra draw off: nothing. Host-only (M8: a depth term in the
+ * same cull_objects rewrite as C217, ~6 words). */
+static int c679_depth_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C679_DEPTH"); v = e && *e == '1'; } return v; }
+static uint32_t s_c679_cut;
+/* C678 r2 (Infrastructure #235, Strategy Q1 26.11.): another car the chase camera sits in / on (user 200010: the police car under
+ * the camera) is cut by the near plane into dark wedges that expose the glows / pools behind it. With CHI_C678=1 DrawCar's own
+ * cull call (0x8003A9D8, ra 0x8003A9E0; a0 = the car's x, -y, z) fails for a car other than car 0 when the camera lies inside
+ * its box in car space (|x| < CHI_C678_BX 450, |z| < _BZ 800, from _BYD 300 below to _BYU 1100 above its centre; draw matrix
+ * 0x800AF6A0 + 32 x car): DrawCar then returns before body, lights, pools (Driver 1's own culled path, as off screen).
+ * Host-only (M8: the same box test before DrawCar's cull call, ~25 words). */
+static int c678_hide_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C678"); v = e && *e == '1'; } return v; }
+static uint32_t s_c678_hidden;
+static int c678_envi(const char* n, int d) { const char* e = getenv(n); return e && *e ? atoi(e) : d; }
+static void c678_hide(struct CPUState* cpu) {
+    uint32_t o = cpu->gpr[4];
+    if (o < 0x80000000u || o >= 0x80200000u) return;
+    int32_t ox = (int32_t)psx_mod_read_word(o), oz = (int32_t)psx_mod_read_word(o + 8u);
+    for (uint32_t k = 1u; k < 25u; k++) {
+        uint32_t cb = 0x8009B0A4u + 0x18Cu * k;
+        if ((int32_t)psx_mod_read_word(cb + 0xC8u) != ox || (int32_t)psx_mod_read_word(cb + 0xD0u) != oz) continue;
+        static int bx = -1, bz, byd, byu;
+        if (bx < 0) { bx = c678_envi("CHI_C678_BX", 450); bz = c678_envi("CHI_C678_BZ", 800); byd = c678_envi("CHI_C678_BYD", 300); byu = c678_envi("CHI_C678_BYU", 1100); }
+        int64_t v[3], l[3];
+        for (uint32_t i = 0; i < 3u; i++) v[i] = (int64_t)(int32_t)psx_mod_read_word(0x8008A8F0u + 4u * i) - (int32_t)psx_mod_read_word(o + 4u * i);
+        uint32_t mb = 0x800AF6A0u + 32u * k;
+        for (uint32_t j = 0; j < 3u; j++) {
+            int64_t a = 0;
+            for (uint32_t i = 0; i < 3u; i++) a += (int64_t)(int16_t)psx_mod_read_half(mb + 6u * i + 2u * j) * v[i];
+            l[j] = a >> 12;
+        }
+        if (l[0] > -bx && l[0] < bx && l[2] > -bz && l[2] < bz && l[1] > -byu && l[1] < byd) {
+            cpu->gpr[5] = (uint32_t)-0x7FFFFFF0;
+            uint32_t c678_n = ++s_c678_hidden;          /* #247: was '++s & (s - 1)' in one expression (unsequenced) */
+            if ((c678_n & (c678_n - 1u)) == 0u)
+                fprintf(stdout, "driver.personal: C678 car %u hidden (camera inside: local %d %d %d): %u\n", (unsigned)k, (int)l[0], (int)l[1], (int)l[2], s_c678_hidden);
+        }
+        return;
+    }
+}
+static void c679_cull_entry(struct CPUState* cpu, uint32_t address) {
+    (void)address;
+    if (cpu->gpr[31] == 0x8003A9E0u && c678_hide_on()) c678_hide(cpu);
+    if (!c679_depth_on() || psx_mod_read_word(C217_XWRAP) != 0xFFFFFFFFu) return;
+
+    uint32_t o = cpu->gpr[4];
+    if (o < 0x80000000u || o >= 0x80200000u) return;
+    static int32_t zcut = -1;
+    if (zcut < 0) { const char* e = getenv("CHI_C679_ZCUT"); zcut = e && *e ? atoi(e) : 32000; }
+    int64_t z = 0;
+    for (uint32_t i = 0; i < 3u; i++)
+        z += (int64_t)(int16_t)psx_mod_read_half(0x800BBE84u + 12u + 2u * i) *
+             ((int32_t)psx_mod_read_word(o + 4u * i) - (int32_t)psx_mod_read_word(0x8008A8F0u + 4u * i));
+    if ((z >> 12) <= zcut) return;
+    cpu->gpr[5] = (uint32_t)-0x7FFFFFF0;
+    s_c679_cut++;
+}
+static void c679_log_vblank(void) {
+    static uint32_t last, vb;
+    if (++vb % 600u == 0u && s_c679_cut != last) {
+        fprintf(stdout, "driver.personal: C679 depth cut: %u objects past the 16-bit depth so far\n", s_c679_cut);
+        last = s_c679_cut;
+    }
+}
 /* C610 (Infrastructure #200, user probe 56 F23: 'with the far-distance draw on, trees / hills / objects appear already spawned but
  * stretch with the view until they reach their normal distance'): draw_trees 0x8002C6DC rotates a sprite object's camera offset
  * with MVMVA and loads the SATURATED IR1..3 into TR (0x8002C700..0x8002C734). Extra draw's 27 x 27 window lets objects reach a
@@ -1743,6 +1814,8 @@ PSX_MOD_CONSTRUCTOR(driver_gameplay_register) {
         cdrom_set_isr_hold(!(e && *e == '0'));            /* default ON since #58 (NY / Havana repros, c190 exact); =0 off */
     }
     psx_mod_register_vblank_plugin("driver.extra-draw", extra_draw_vblank);
+    psx_mod_register_function_entry_plugin("driver.c679", 0x8002C5F0u, c679_cull_entry);       /* C679 DEPTH (#235) */
+    psx_mod_register_vblank_plugin("driver.c679", c679_log_vblank);
     psx_mod_register_activation_plugin("driver.extra-draw", extra_draw_activate);
     psx_mod_register_function_entry_plugin("driver.extra-draw", 0x80079B00u, c212_wait_entry);   /* C212 */
     psx_mod_register_function_entry_plugin("driver.c211", 0x8001BAC0u, c211_step_entry);         /* C211 */
@@ -1755,3 +1828,4 @@ PSX_MOD_CONSTRUCTOR(driver_gameplay_register) {
     psx_mod_register_activation_plugin("driver.uncap-gpu", uncap_gpu_activate);
     psx_mod_register_vblank_plugin("driver.uncap-gpu", uncap_gpu_vblank);
 }
+#include "chicago/c679/c679_xd.c"   /* C679 (#247): Extra draw trees to the building edge + lamp glow list nearest-first (CHI_C679 + exe CHI_C679_EXE, default off) */

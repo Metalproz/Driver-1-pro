@@ -49,15 +49,20 @@ def main(city):
     ob = [struct.pack("<5i", o.x, o.y, o.z, o.yang, o.model) for o in objs.values()]
     open(os.path.join(work, "u2_world_%s.bin" % city), "wb").write(
         struct.pack("<4s2i", b"U2W1", len(mdat), len(ob)) + b"".join(mdat) + b"".join(ob))
-    disc = "D:/recomps/games/Driver 2 (USA) (Disc 1) (v1.1).cue"
+    # C671 (#233): the registered Driver 2 disc (was this PC's path only; same files on the dev PC); a CUT file is written only
+    # when the disc has it (was: an empty u2_cut<n>.R for a mission without one, e.g. 8, which build_package then packed)
+    disc = (inputs.disc_path("d2_disc1", required=False) or inputs.disc_path("d2_disc2", required=False)
+            or "D:/recomps/games/Driver 2 (USA) (Disc 1) (v1.1).cue")
     with psxiso.Disc(disc) as d:
         open(os.path.join(work, "u2_%s.lcf" % city), "wb").write(d.get("/DRIVER2/LEVELS/%s.LCF" % LCF[city]))
         for n in CUTS[city]:
             p = "/DRIVER2/REPLAYS/%sCUT%d.R" % ("A/" if n >= 21 else "", n)
             try:
-                open(os.path.join(work, "u2_cut%d.R" % n), "wb").write(d.get(p))
+                data = d.get(p)
             except Exception as e:                                # not every mission has a CUT file
                 print("no", p, e)
+                continue
+            open(os.path.join(work, "u2_cut%d.R" % n), "wb").write(data)
     print("%s: %d models with boxes, %d objects" % (city, len(mdat), len(ob)))
 
 

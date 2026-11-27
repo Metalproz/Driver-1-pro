@@ -1000,6 +1000,9 @@ extern int chi_c204_d2_city(void);
 #define PALETTE_W     0x80096990u      /* the palette offset the AI car loop sets around DrawCar */
 #define SFX_TAB0      0x800BCA74u      /* bank 0 sample table, 16 B per slot */
 static int onfoot_allowed(void);
+static void c683_mission_start(void);                    /* C683 (#237) */
+static int c683_may_leave(void);
+static void c683_timestep(void);
 static int take_on(void) {
     static int v = -1;
     if (v < 0) { const char* e = getenv("CHI_C204_TAKE"); v = !(e && *e == '0'); }   /* default on (C262, probe 45) */
@@ -1026,8 +1029,14 @@ static int rec_is_civ(uint32_t r);
  * COP_SLEEPING (patrol + pursuit + roadblock cops) and lets every other CIV_AI car in, specials (ambulance, fire truck,
  * bus) via FindPointOfCollision without a control check. Roadblocks: none in Driver 1's Take a Ride; Driver 2's (not
  * ported) / future mission pursuers must set a cop slot or state 4. Parked police-model cars are plain traffic. */
+/* C699 (Infrastructure #239 27.11.; CHI_C699, runtime, default OFF): a C682 parked police car (Driver 2 PingInCivCar slot 12:
+ * the police body on a plain parked civ car, controlFlags 0) is no patrol cop: Driver 2 TannerCanEnterCar lets Tanner in
+ * (players.c ChangePedPlayerToCar then notes felony 11 for the police model; ours: CARFELONY). chicago/c682/c682_parkcop.c */
+int chi_c682_parked_police(int c);
+static int c699_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C699"); v = e && *e == '1'; } return v; }
 static int rec_is_patrol(uint32_t r) {
     uint8_t st = rdb(r + 1u), m = rdb(r + 0x10u) & 7u;
+    if (c699_on() && st != 4u && rdb(r + 5u) == 0 && m == 1u && chi_c682_parked_police((int)((r - 0x80098950u) / 0x50u) + 1)) return 0;
     return st == 4 || rdb(r + 5u) != 0 || (m == 1u && st != 1u);
 }
 /* Q105 (user 08.11.: 'it shouldn't be possible to get into a car while a chase happens'; Driver 2 lets him): a pursuit is on
@@ -2182,6 +2191,12 @@ static int strip_on(void) {                                         /* CHI_C204_
     if (v < 0) { const char* e = getenv("CHI_C204_STRIP"); v = !(e && *e == '0'); }   /* default on (C262, probe 45) */
     return v;
 }
+/* C677 (#236): the guarded 12-row bands (see c677_emit) */
+#define C677_ROWS     12
+#define C677_BANDS    6
+static int c677_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C677"); v = e && *e == '1'; } return v; }
+static int c677_x(int k, int b) { return 16 + 96 * k + 16 * b; }
+static uint16_t s_c677_px[2][C677_BANDS][16 * (C677_ROWS + 2)];
 static uint32_t s_draws;
 static TexSpot s_spot;
 static int s_spot_key = -99, s_tex_state;      /* 0 not placed yet, 1 ours, -1 taken by the game (flat colours) */
@@ -2301,10 +2316,19 @@ static void tex_keep_once(void) {
     }
     int nb = s_spot.half ? 1 : 2;
     /* blocks to place: a 16 x 64 column per texture, or TEX_BANDS 16 x 14 bands in the strip (k) */
-    int bx[2 * TEX_BANDS], by[2 * TEX_BANDS], bh[2 * TEX_BANDS], n = 0;
-    const uint16_t* bp[2 * TEX_BANDS];
+    int bx[2 * 8], by[2 * 8], bh[2 * 8], n = 0;                     /* (C677: 6 bands per texture) */
+    const uint16_t* bp[2 * 8];
     for (int k = 0; k < nb; k++) {
-        if (s_spot.x[k] == TEX_STRIP) {
+        if (s_spot.x[k] == TEX_STRIP && c677_on()) {   /* C677: 12-row bands + a guard row above and below */
+            for (int b = 0; b < C677_BANDS; b++) {
+                for (int r = 0; r < C677_ROWS + 2; r++) {
+                    int src = C677_ROWS * b - 1 + r;
+                    src = src < 0 ? 0 : src > 63 ? 63 : src;
+                    memcpy(&s_c677_px[k][b][16 * r], &s_tex_px[k][16 * src], 32);
+                }
+                bx[n] = c677_x(k, b); by[n] = STRIP_Y; bh[n] = C677_ROWS + 2; bp[n++] = s_c677_px[k][b];
+            }
+        } else if (s_spot.x[k] == TEX_STRIP) {
             for (int b = 0; b < TEX_BANDS; b++) {
                 for (int r = 0; r <= BAND_ROWS; r++) {
                     int src = BAND_ROWS * b + r;
@@ -2523,6 +2547,124 @@ static int emit_banded(uint32_t* pptr, uint32_t limit, uint32_t ots, uint32_t co
             wr(ots, (link & 0xFF000000u) | (ptr & 0xFFFFFFu));
             *pptr = ptr + 32u;
             prims++;
+        }
+    }
+    return prims;
+}
+
+/* C677 (Infrastructure #236 26.11., user probe 61: 'Tanner shows gaps between his parts, lines and see-through bits'; CHI_C677=1
+ * on, runtime getenv, default OFF). In the Driver 2 cities both Tanner textures live in the strip (C348 (a)) and every polygon
+ * was cut at v = 13b (emit_banded). Three faults of that cut, none in Driver 2 (one POLY_FT4 per polygon, plot.c
+ * PlotModelSubdivNxN):
+ *  (1) a quad was clipped as one 4-gon and re-fanned from its first clip vertex: the GPU maps a POLY_FT4 as the triangles
+ *      (v0, v1, v3) + (v1, v3, v2) (prim order 0 1 2 / 1 2 3), the fan used other diagonals -> the texture jumps along the
+ *      band lines ('lines');
+ *  (2) a band held 13 rows + 1 row below, nothing above: any sample a hair above the cut (sub-pixel / PGXP / perspective
+ *      interpolation, supersampling) read the row above the band = frame-buffer row 239 or the band's neighbour -> 'see-through
+ *      bits' and dark specks on the cut lines;
+ *  (3) with PGXP + perspective texturing the cut point was placed linearly in screen space, while the GPU interpolates the
+ *      texture perspective-correctly: the pieces did not meet the texture at the same v ('gaps').
+ * Fix: each quad is split into the GPU's own two triangles first; bands are 12 texture rows with a guard row above and below
+ * (14 VRAM rows: texture rows 12b-1 .. 12b+12, clamped), 6 per texture at x 16 + 96k + 16b (y 240..253: zero in every
+ * city, below the C204 (t) shadow area x 256 and C378's Jericho x 256..291); a triangle whose v range fits one band's 14
+ * rows is drawn uncut; a cut point on a PGXP-precise edge is placed where the PERSPECTIVE-correct v reaches the cut (1 / z
+ * weights) and its u / depth follow the same weights. PS1 (M8): the same clipper in the guest drawer (integer form). */
+static int s_c677_tris, s_c677_cut;
+static int c677_clip(const BandV* in, int n, float lim, int keep_ge, BandV* out) {
+    int m = 0;
+    for (int i = 0; i < n; i++) {
+        const BandV* a = &in[i]; const BandV* c = &in[(i + 1) % n];
+        int ia = keep_ge ? a->v >= lim : a->v <= lim, ic = keep_ge ? c->v >= lim : c->v <= lim;
+        if (ia) out[m++] = *a;
+        if (ia != ic) {
+            float t = (lim - a->v) / (c->v - a->v);
+            BandV r;
+            if (a->precise && c->precise && a->z > 0.5f && c->z > 0.5f) {   /* perspective-correct cut: v(s) = lim with 1/z weights */
+                float wa = (a->v - lim) / a->z, wc = (c->v - lim) / c->z;
+                float s = wa / (wa - wc), ia2 = (1.0f - s) / a->z, ic2 = s / c->z;
+                r.x = a->x + s * (c->x - a->x); r.y = a->y + s * (c->y - a->y);
+                r.u = ((1.0f - s) * a->u / a->z + s * c->u / c->z) / (ia2 + ic2);
+                r.z = 1.0f / (ia2 + ic2);
+                r.precise = 1;
+            } else {
+                r.x = a->x + t * (c->x - a->x); r.y = a->y + t * (c->y - a->y); r.u = a->u + t * (c->u - a->u);
+                r.z = a->z + t * (c->z - a->z); r.precise = 0;
+            }
+            r.v = lim;
+            out[m++] = r;
+        }
+    }
+    return m;
+}
+static int c677_emit_piece(uint32_t* pptr, uint32_t limit, uint32_t ots, uint32_t colour, uint16_t clut, int k, int b,
+                           const BandV* pc, int m) {
+    int prims = 0, bx = c677_x(k, b);
+    uint16_t tpage = (uint16_t)(((STRIP_Y >> 8) & 1) << 4 | (bx >> 6));
+    int u0 = (bx & 63) * 4;
+    float vbase = (float)(C677_ROWS * b - 1);                       /* VRAM row 0 of the band = texture row 12b - 1 */
+    for (int j = 1; j + 1 < m; j++) {
+        if (*pptr + 32u > limit) return -1;
+        const BandV* tv[3] = { &pc[0], &pc[j], &pc[j + 1] };
+        uint32_t xy[3], uv[3];
+        for (int q = 0; q < 3; q++) {
+            int x = (int)floorf(tv[q]->x), y = (int)floorf(tv[q]->y);
+            int u = (int)lrintf(tv[q]->u), v = (int)lrintf(tv[q]->v - vbase);
+            if (u < 0) u = 0;
+            if (u > 63) u = 63;
+            if (v < 0) v = 0;
+            if (v > C677_ROWS + 1) v = C677_ROWS + 1;
+            xy[q] = (uint16_t)x | ((uint32_t)(uint16_t)y << 16);
+            uv[q] = (uint32_t)((u0 + u) | ((STRIP_Y + v) << 8));
+        }
+        uint32_t ptr = *pptr;
+        wr(ptr + 4u, colour | 0x24000000u);
+        wr(ptr + 8u, xy[0]); wr(ptr + 12u, uv[0] | ((uint32_t)clut << 16));
+        wr(ptr + 16u, xy[1]); wr(ptr + 20u, uv[1] | ((uint32_t)tpage << 16));
+        wr(ptr + 24u, xy[2]); wr(ptr + 28u, uv[2]);
+        if (s_pgxp_live)
+            for (int q = 0; q < 3; q++)
+                if (tv[q]->precise)
+                    pgxp_tag(ptr + 8u + 8u * (uint32_t)q, xy[q], (int32_t)lrintf(tv[q]->x * 65536.0f),
+                             (int32_t)lrintf(tv[q]->y * 65536.0f), (uint16_t)lrintf(tv[q]->z));
+        uint32_t link = rd(ots);
+        wr(ptr, (7u << 24) | (link & 0xFFFFFFu));
+        wr(ots, (link & 0xFF000000u) | (ptr & 0xFFFFFFu));
+        *pptr = ptr + 32u;
+        prims++;
+    }
+    return prims;
+}
+static int c677_emit(uint32_t* pptr, uint32_t limit, uint32_t ots, uint32_t colour, uint16_t clut, int k, const BandV* poly, int n) {
+    static const int tri_q[2][3] = { { 0, 1, 3 }, { 1, 2, 3 } };     /* the GPU's POLY_FT4 triangles in model order */
+    static const int tri_t[1][3] = { { 0, 1, 2 } };
+    int prims = 0;
+    for (int t = 0; t < (n == 4 ? 2 : 1); t++) {
+        BandV tri[3];
+        for (int q = 0; q < 3; q++) tri[q] = poly[n == 4 ? tri_q[t][q] : tri_t[0][q]];
+        float vmin = tri[0].v, vmax = tri[0].v;
+        for (int q = 1; q < 3; q++) { if (tri[q].v < vmin) vmin = tri[q].v; if (tri[q].v > vmax) vmax = tri[q].v; }
+        s_c677_tris++;
+        int b0 = (int)floorf(vmin / (float)C677_ROWS);              /* inside one band's core rows (guards kept for the slop)? */
+        if (b0 >= C677_BANDS) b0 = C677_BANDS - 1;
+        if (b0 >= 0 && vmax <= (float)(C677_ROWS * b0 + C677_ROWS)) {
+            int r = c677_emit_piece(pptr, limit, ots, colour, clut, k, b0, tri, 3);
+            if (r < 0) return -1;
+            prims += r;
+            continue;
+        }
+        s_c677_cut++;
+        for (int b = 0; b < C677_BANDS; b++) {
+            float lo = (float)(C677_ROWS * b), hi = lo + (float)C677_ROWS;
+            if (vmax <= lo || vmin >= hi) continue;
+            BandV t1[8], t2[10];
+            int m = b == 0 ? (memcpy(t1, tri, sizeof tri), 3) : c677_clip(tri, 3, lo, 1, t1);
+            if (m < 3) continue;
+            if (b < C677_BANDS - 1) m = c677_clip(t1, m, hi, 0, t2);
+            else { memcpy(t2, t1, sizeof(BandV) * (size_t)m); }
+            if (m < 3) continue;
+            int r = c677_emit_piece(pptr, limit, ots, colour, clut, k, b, t2, m);
+            if (r < 0) return -1;
+            prims += r;
         }
     }
     return prims;
@@ -2909,15 +3051,65 @@ int chi_c204_u2_puppets(const C204Tanner* p, int n) {
     s_npup = n; s_pup_fc = rd(FRAME_CTR);
     return n;
 }
+/* C680 (Infrastructure #236 26.11., user probe 61: 'at night, out of the car the pedestrians get bright, back in they are dark
+ * again'; CHI_C680=1 on, runtime getenv, default OFF): Driver 1 draws the peds (FUN_8005DB30) right after the player's car, and
+ * DrawCar (FUN_8003A698) starts with 'LOOK_CITY 0x8009789C == 3 -> model colour word 0x800971A0 = 0x282828' (LA's night car
+ * colour; C132 makes it Driver 2's 0x242323 in a D2 night). The D2 cities run their nights with Driver 1's night flag 0, so the
+ * frame sets 0x800971A0 to the DAY level 0x808080 and only that DrawCar(0) line darkens it before the peds read it (ped sprites
+ * + Tanner: 0x8005E4C4 / the drawer's colour). On foot the car-0 jal 0x800258A0 is the C204 nop -> the peds (and Tanner) kept
+ * 0x808080. Fix: on foot, here at the ped-list entry (= where DrawCar(0) has just run in the car), do DrawCar's colour line
+ * itself, with the immediates read from DrawCar's own code words (0x8003A6D0 lui / 0x8003A6D4 ori: C132's value follows).
+ * Same state for everything drawn between car 0 and the AI cars as in the car; the AI cars' DrawCar sets it again anyway.
+ * Rendering only (no game logic reads the word). PS1 (M8): the same 3 instructions in the guest on-foot draw path. */
+static int c680_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C680"); v = e && *e == '1'; } return v; }
+static void c680_colour(struct CPUState* cpu) {
+    if (logging() && (rd(FRAME_CTR) & 127u) == 64u)                          /* test aid: the lighting state the peds inherit */
+        fprintf(stdout, "driver.personal: C680 f%u ped entry: car0 %s, look %u, colour 0x%06X, GTE BK %X %X %X LCM %08X %08X %08X %08X %X\n",
+                (unsigned)rd(FRAME_CTR), rd(W_DRAW) ? "drawn" : "not drawn", (unsigned)rd(0x8009789Cu),
+                (unsigned)(rd(MODEL_COLOUR) & 0xFFFFFFu), (unsigned)cpu->gte_ctrl[13], (unsigned)cpu->gte_ctrl[14],
+                (unsigned)cpu->gte_ctrl[15], (unsigned)cpu->gte_ctrl[16], (unsigned)cpu->gte_ctrl[17], (unsigned)cpu->gte_ctrl[18],
+                (unsigned)cpu->gte_ctrl[19], (unsigned)cpu->gte_ctrl[20]);
+    if (!c680_on() || rd(W_DRAW) != 0u || rd(0x8009789Cu) != 3u) return;    /* car 0 drawn this frame / not a LOOK_CITY 3 frame */
+    uint32_t lui = rd(0x8003A6D0u), ori = rd(0x8003A6D4u);
+    if ((lui >> 16) != 0x3C02u || (ori >> 16) != 0x3442u) return;           /* lui v0 / ori v0, v0 as expected (else leave it) */
+    uint32_t want = ((lui & 0xFFFFu) << 16) | (ori & 0xFFFFu), was = rd(MODEL_COLOUR);
+    if (was != want) wr(MODEL_COLOUR, want);
+    if (logging() && (rd(FRAME_CTR) & 255u) == 0u)
+        fprintf(stdout, "driver.personal: C680 f%u on foot: ped colour 0x%06X -> 0x%06X (DrawCar(0)'s night line)\n",
+                (unsigned)rd(FRAME_CTR), (unsigned)(was & 0xFFFFFFu), (unsigned)want);
+}
+/* C680_TANNER (Infrastructure #239 27.11., user choice (a) on C680: 'at night peds and Tanner take the car's night colour, but
+ * Tanner on foot a little lifted so he stays easy to see'; CHI_C680_TANNER=1, runtime, default OFF, needs CHI_C680; beyond
+ * Driver 2, which draws Tanner and the peds with one combointensity): only while the player's own Tanner model is emitted
+ * (host drawer c204_draw_one; the peds and cutscene characters keep the word), each colour channel below 0x80 moves
+ * C680T_LIFT % of the way to 0x80 (0x242323 -> 0x52 0x51 0x51 at 50 %). Day (0x808080) and every other model unchanged; the
+ * guest word is not written (rendering only, replay-neutral). M8: the same blend in the guest drawer. */
+#define C680T_LIFT 50                                     /* percent of the way from the night colour to 0x808080 */
+static int s_c680t_player;                                /* 1 while the player's Tanner is drawn */
+static uint32_t c680t_lift(uint32_t colour) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C680_TANNER"); v = e && *e == '1'; }
+    if (!v || !s_c680t_player || !c680_on() || rd(0x8009789Cu) != 3u) return colour;   /* not a night frame / not Tanner */
+    uint32_t out = 0;
+    for (int sh = 0; sh < 24; sh += 8) {
+        uint32_t c = (colour >> sh) & 0xFFu;
+        if (c < 0x80u) c += (0x80u - c) * C680T_LIFT / 100u;
+        out |= c << sh;
+    }
+    return out;
+}
 static void c204_draw_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     pal_off();                                           /* 1b: the peds draw right after car 0 */
+    if (c204_enabled()) c680_colour(cpu);                /* C680: DrawCar(0)'s colour line when car 0 is not drawn */
     if (!c204_enabled() || s_bad || !tanner_3d() || !s_blk || !s_rcs_ok) return;
     Block b;
     blk_load(&b);
     int eyes = rdb(CAM_MODE) == 2;                       /* Driver 2: Tanner is not drawn in the eyes view (his shadow is, t) */
     if ((b.flags & F_FOOT) && b.t.on_foot && !(eyes && !shadow_on())) {
+        s_c680t_player = 1;
         c204_draw_one(cpu, &b.t, eyes);
+        s_c680t_player = 0;
         uint32_t fc = rd(FRAME_CTR);                     /* C405 test aid: the drawn pose while a cutscene stream drives him */
         if (logging() && s_cut_pose_fc && fc - s_cut_pose_fc <= 2u && (fc & 3u) == 0u)
             fprintf(stdout, "driver.personal: C405 f%u cutscene Tanner drawn: action %d frame %d state %d at %d %d\n", (unsigned)fc,
@@ -2995,6 +3187,7 @@ static void c204_draw_one(struct CPUState* cpu, const C204Tanner* t, int eyes) {
     uint32_t phys = start & 0x1FFFFFFFu, size = (phys == 0xD8600u || phys == 0xF6600u) ? 0x1E000u : 0x50000u;
     uint32_t limit = start + size - PRIM_RESERVE;
     uint32_t colour = rd(MODEL_COLOUR) & 0xFFFFFFu;
+    colour = c680t_lift(colour);                         /* C680_TANNER (#239): the player's Tanner a little lighter at night */
     uint16_t clutw[2] = { (uint16_t)((CLUT_VY << 6) | (CLUT_VX >> 4)), (uint16_t)(((CLUT_VY + 1) << 6) | (CLUT_VX >> 4)) };
     int textured = s_tex_state == 1;
     uint32_t r0 = colour & 0xFFu, g0 = (colour >> 8) & 0xFFu, b0 = (colour >> 16) & 0xFFu;
@@ -3050,7 +3243,8 @@ static void c204_draw_one(struct CPUState* cpu, const C204Tanner* t, int eyes) {
                     pv[j].z = pv[j].precise ? (float)s_pz[vtx] : (float)s_sz[vtx];
                     pv[j].u = (float)(q[8 + 2 * j] - 64 * slot); pv[j].v = (float)q[9 + 2 * j];
                 }
-                int r = emit_banded(&ptr, limit, ot + 4u * (uint32_t)oz, colour, clutw[slot], slot, pv, n);
+                int r = c677_on() ? c677_emit(&ptr, limit, ot + 4u * (uint32_t)oz, colour, clutw[slot], slot, pv, n)
+                                  : emit_banded(&ptr, limit, ot + 4u * (uint32_t)oz, colour, clutw[slot], slot, pv, n);
                 if (r < 0) goto out;
                 drawn += r;
                 continue;
@@ -3104,6 +3298,10 @@ out:
         fprintf(stdout, "driver.personal: C204 f%u Tanner drawn: %d polygons, motion %d frame %d, depth %d (action %d state %d dir %d) pgxp %d shadow %d (bands %d sprites %d slot %d night %d)\n",
                 (unsigned)rd(FRAME_CTR), drawn, tanner_motion(t), t->frame, (int)tr[2], t->action, t->state, t->dir, s_pgxp_tags,
                 shadow, s_sh_bands, s_sh_sprites, s_sh_slot, s_sh_night);
+    if (logging() && c677_on() && (rd(FRAME_CTR) & 63u) == 0u)
+        fprintf(stdout, "driver.personal: C677 f%u Tanner strip triangles %d, cut %d, colour 0x%06X\n", (unsigned)rd(FRAME_CTR),
+                s_c677_tris, s_c677_cut, (unsigned)colour);
+    s_c677_tris = s_c677_cut = 0;
     s_pgxp_tags = 0;
 }
 
@@ -3345,6 +3543,7 @@ void c204_mission_start(void) {
         if (c419 < 0) { const char* e = getenv("CHI_C419"); c419 = e && *e == '1'; }
         if (c419) { s_t_swapped = 0; s_t_m = -1; s_t_hdr = 0; memset(s_t_key, 0, sizeof s_t_key); }
     }
+    c683_mission_start();                               /* C683 (#237): phase word back to 0 (only written with CHI_C683=1) */
     if (!c204_enabled()) return;
     rcs_load();
     tpk_load();                                         /* 1c: Driver 2's Tanner (once) */
@@ -3718,6 +3917,7 @@ static void left_mark(Block* b, int k, int on) {
 
 /* GlobalTimeStep entry (after the AI dispatcher): the parked car joins the physics */
 void c204_timestep(void) {
+    c683_timestep();                                      /* C683 (#237): Driver 2's wrecked-car pad lock (CHI_C683=1) */
     if ((traffic_on() || (c226c_on() && leftcar_on())) && c204_enabled() && s_blk && s_rcs_ok && !s_bad) {   /* (g)/(i), C226c */
         Block b;
         blk_load(&b);
@@ -3863,6 +4063,170 @@ static void cops_sight(void) {
     if ((uint16_t)rdh(COP_SIGHT) == 4000u && (uint16_t)rdh(COP_SIGHT + 2u) == 12500u && (uint16_t)rdh(COP_SIGHT + 4u) == 0x200u) return;
     wrh(COP_SIGHT, 4000u); wrh(COP_SIGHT + 2u, 12500u); wrh(COP_SIGHT + 4u, 0x200u);
     if (logging()) fprintf(stdout, "driver.personal: C204 f%u cop sight back to normal (felony %d)\n", (unsigned)rd(FRAME_CTR), (int)rds(FELONY));
+}
+
+/* ---- C681 car theft seen by the cops (Infrastructure #237 26.11.; CHI_C681=1, runtime getenv, default OFF) -------------------
+ * User rule (probe 61): taking a car in front of a police car, in its view, raises the felony meter. Driver 2 itself
+ * (players.c ChangePedPlayerToCar) notes a felony on entering only for the POLICE model (NoteFelony(&felonyData, 11, 4096),
+ * value 4096, the one type that skips the sight test); a civilian car taken in front of a cop gives no felony in Driver 2 =
+ * the user's rule goes beyond Driver 2. It is built from Driver 2's own parts: the sight = cop_ai.c ControlCopDetection's
+ * CopsCanSeePlayer (Driver 1's FUN_800635C0 is that function: word 0x80097704; surround distance or front distance +
+ * front angle from the cop's heading, PVS cell visible; Driver 1's normal sight 4000 / 12500 / 0x200 = Driver 2's 2720 / 7820
+ * / 512 in Driver 1 units, since Tanner's felony is 0 on foot), the amount = felony.c NoteFelony's rule with the value pair of
+ * Driver 2's collision felonies (placid 659 while felony <= 658, else angry 659 x pursuitFelonyScale >> 12; Driver 1's
+ * NoteFelony FUN_800650E4 has the same rule, scale word 0x8009894C = felony data 0x800988C8 + 0x84), capped 4096, only
+ * while the game has cops (0x80096770, Driver 1's NoteFelony gate). 659 > 658 = a calm player gets a pursuit at once, as
+ * any felony a cop sees in Driver 2. Host-only binding (M8: a guest read of two words + one store at the entry). */
+static int c681_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C681"); v = e && *e == '1'; } return v; }
+#define COPS_ON_W     0x80096770u      /* Driver 1: cops in this game (NoteFelony gate) */
+#define COPS_SEE_W    0x80097704u      /* Driver 1 = Driver 2 CopsCanSeePlayer */
+#define FEL_SCALE_W   0x8009894Cu      /* felony data 0x800988C8 + 0x84 = pursuitFelonyScale */
+static void c681_theft(int k) {
+    if (!c681_on()) return;
+    int32_t f0 = rds(FELONY), see = rds(COPS_SEE_W), cops = rds(COPS_ON_W);
+    if (cops && see) {
+        int32_t add = f0 <= 658 ? 659 : (int32_t)(((int64_t)659 * rds(FEL_SCALE_W)) >> 12);
+        int32_t f = f0 + add;
+        if (f > 4096) f = 4096;
+        wr(FELONY, (uint32_t)f);
+    }
+    fprintf(stdout, "driver.personal: C681 f%u car %d taken: cops %d see %d felony %d -> %d\n", (unsigned)rd(FRAME_CTR), k,
+            (int)cops, (int)see, (int)f0, (int)rds(FELONY));
+}
+
+/* ---- C683 a wrecked car without a chase is no game over (Infrastructure #237 26.11.; CHI_C683=1, runtime, default OFF) -------
+ * Driver 2 (mission.c HandleGameOver): a car player dies from car damage >= MaxPlayerDamage (or 180 frames upside down)
+ * ONLY while ai.c TannerStuckInCar(0) (a pursuit felony > 658 with player_position_known > 0, rear wheels in water, upside
+ * down m11 <= 99, lockAllTheDoors) or a bomb countdown; otherwise nothing ends: handling.c ProcessCarPad locks the wrecked
+ * car (handbrake, brake above wheel speed 36864, steering 0) AFTER its LEAVECAR test, so Tanner gets out and takes another
+ * car (TannerCanEnterCar never asks the damage: a wrecked car can be entered again). That holds in Take a Drive too.
+ * Driver 1 ends every wreck: its mission engine FUN_8006A934 (block 0x800C6F04, flag +0x11C bit 4) sets +0x104 = 0xFF0,
+ * +0x10C = 2 when car 0's damage reaches 0x80096E7C, prints 'You`ve wrecked your car!' (HUD FUN_8006B4AC) while 0xFF0,
+ * locks the pad (0x80096878 = 1: pad 0x80 above speed 0x9000, else 0x10, steer 0 = Driver 2's lock) and counts +0x110 60 ->
+ * 0 -> 0x8009709C = 1 (game over).
+ * Here (only where Tanner may get out = the C204 gate onfoot_allowed(): Take a Ride in all cities; not in a Driver 2 story
+ * mission, those keep C613D2 / their own rules; Driver 1 missions, Driving Games, Training, Car Chase untouched):
+ *  - stuck at the wreck (Driver 2's TannerStuckInCar(0)): Driver 1 exactly as before (game over after its 60 frames);
+ *  - not stuck: Driver 1's message + lock stay, its countdown starts at C683_MSG instead of 60 (user rule beyond Driver 2:
+ *    'the wrecked message stays a few seconds'; Driver 2 shows no message and lets him out at once); at its last frame the
+ *    wreck state is undone (+0x104 / +0x10C / 0x800976F8 / 0x800975EC back, countdown 0, lock 0) and the car's damage word
+ *    held at max - 1 (Driver 1 never re-enters its end; the bar stays full), phase 2 = Driver 2's wrecked car: the pad lock
+ *    (thrust 0, wheel 0, handbrake at the GlobalTimeStep entry, after the pad was recorded, so UP + TRIANGLE still reach
+ *    C204's exit = Driver 2's order), Tanner may get out (C204's own exit rules), the car stays enterable (entering a car at
+ *    max - 1 = phase 2 at once, no new message);
+ *  - a chase (or another stuck rule) starting while he sits in a wrecked car: damage back to max -> Driver 1's own end.
+ * Phase word in guest memory (rewind / replay consistent); allocated only with the switch on. Host-only binding (M8: the
+ * same word writes from guest code in the mission engine's wreck branch). */
+static int c683_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C683"); v = e && *e == '1'; } return v; }
+int chi_u2_running(void);                                  /* u2_c613.c: a Driver 2 story mission runs */
+#define MB_STATE      0x800C7008u      /* mission block 0x800C6F04 + 0x104 (0xFF0 = the player's car wrecked) */
+#define MB_RESULT     0x800C7010u      /* + 0x10C (2 on a wreck) */
+#define MB_COUNT      0x800C7014u      /* + 0x110 (60 -> 0 = the game's end) */
+#define C683_MSG      90u              /* game frames of the wrecked message (Driver 1's own end: 60) */
+/* guest block (32 B, allocated with the switch on only; rewind / replay consistent): +0 phase (0 none, 1 message,
+ * 2 wrecked car with Driver 2's rules, 3 dying = Driver 1's end, never undone like Driver 2's lp->dying), then the words of
+ * the last in-car frame before the wreck: +4 block +0x104, +8 +0x10C, +12 0x800976F8, +16 0x800975EC, +20
+ * player_position_known 0x8009770C, +24 felony. Driver 1's wreck branch zeroes the cop-control flag 0x800976F8 in the
+ * wreck frame, and FUN_80064A64 then clears player_position_known / CopsCanSeePlayer: the stuck test of the wreck frame and
+ * of the message phase uses the pre-wreck words (Driver 2 tests TannerStuckInCar in the same frame as the damage). */
+static uint32_t s_c683_w;
+#define C683_PH       (s_c683_w)
+#define C683_PRE(i)   (s_c683_w + 4u + 4u * (uint32_t)(i))
+#define MB_FLAGS      0x800C7020u      /* block + 0x11C: bit 4 = a wreck ends the mission (script opcode 0x37 sets, 0x38 clears) */
+/* r3 (Strategy 27.11.: the wreck burns on as in Driver 2): phase 2 leaves the damage word at max (Driver 1's FUN_8003A698 =
+ * Driver 2 cars.c: flames FUN_80046C58 = AddFlamingEngine only while damage >= player_max_damage, smoke by the zone damage)
+ * and clears bit 4 of the mission flags instead (Driver 1's own opcode 0x38 does the same), so FUN_8006A934 never enters its
+ * wreck end; PRE(6) keeps the script's bit, put back for a healthy car, a stuck wrecked car (-> Driver 1's end) and at the
+ * mission parse (the level's script sets it again anyway). */
+static int c683_active(void) { return c683_on() && onfoot_allowed() && !chi_u2_running(); }
+static uint32_t c683_word(void) {
+    if (!s_c683_w) {
+        s_c683_w = psx_mod_alloc_guest_memory(32u, 16u);
+        if (s_c683_w) { for (uint32_t k = 0; k < 32u; k += 4u) wr(s_c683_w + k, 0u); wr(C683_PRE(0), 2u); }
+    }
+    return s_c683_w;
+}
+static int c683_may_leave(void) { return s_c683_w && c683_active() && rd(C683_PH) == 2u; }
+static int c683_stuck_with(int32_t felony, int32_t known) {   /* Driver 2 ai.c TannerStuckInCar(0, player) for car 0 */
+    return c204_stuck_in_car(0, felony, known >= 1, sea_at(rds(CAR0 + 0x18u), rds(CAR0 + 0x20u)), 0, rdh(CAR0 + 0xCu), s_u2_doors);
+}
+static int c683_stuck(void) { return c683_stuck_with(rds(FELONY), rds(PURSUIT)); }
+static int c683_stuck_pre(void) { return c683_stuck_with(rds(C683_PRE(5)), rds(C683_PRE(4))); }
+static void c683_flag_off(void) {      /* the wreck no longer ends this mission (keeps the script's bit in PRE(6)) */
+    uint32_t f = rd(MB_FLAGS);
+    if (f & 4u) { wr(C683_PRE(6), 1u); wr(MB_FLAGS, f & ~4u); }
+}
+static void c683_flag_back(void) {
+    if (rd(C683_PRE(6))) { wr(MB_FLAGS, rd(MB_FLAGS) | 4u); wr(C683_PRE(6), 0u); }
+}
+static void c683_undo(void) {
+    wr(MB_STATE, rd(C683_PRE(0))); wr(MB_RESULT, rd(C683_PRE(1))); wr(0x800976F8u, rd(C683_PRE(2))); wr(0x800975ECu, rd(C683_PRE(3)));
+    wr(MB_COUNT, 0u); wr(MISSION_OVER, 0u);
+}
+static void c683_mission_start(void) {
+    if (s_c683_w) { for (uint32_t k = 0; k < 32u; k += 4u) wr(s_c683_w + k, 0u); wr(C683_PRE(0), 2u); }
+}
+static void c683_entered(void) {       /* C204 got into a car: a wrecked one (word >= max - 1) = phase 2 at once */
+    if (!c683_active() || !c683_word()) return;
+    uint32_t mx = (uint16_t)psx_mod_read_half(MAX_DAMAGE), d = (uint16_t)psx_mod_read_half(CAR0 + 0x17Cu);
+    uint32_t ph = mx > 1u && d >= mx - 1u ? 2u : 0u;
+    if (ph == 2u) c683_flag_off(); else c683_flag_back();
+    wr(C683_PH, ph);
+    if (ph) fprintf(stdout, "driver.personal: C683 f%u got into a wrecked car (damage %u / %u)\n", (unsigned)rd(FRAME_CTR), (unsigned)d, (unsigned)mx);
+}
+static void c683_frame(void) {         /* every in-car frame, before C204's exit test */
+    if (!c683_active() || !c683_word()) return;
+    uint32_t ph = rd(C683_PH), st = rd(MB_STATE), fc = rd(FRAME_CTR);
+    if (st != 0xFF0u && st != 0x7FFFu) {
+        wr(C683_PRE(0), st); wr(C683_PRE(1), rd(MB_RESULT)); wr(C683_PRE(2), rd(0x800976F8u)); wr(C683_PRE(3), rd(0x800975ECu));
+        wr(C683_PRE(4), rd(PURSUIT)); wr(C683_PRE(5), rd(FELONY));
+    }
+    uint32_t mx = (uint16_t)psx_mod_read_half(MAX_DAMAGE), d = (uint16_t)psx_mod_read_half(CAR0 + 0x17Cu);
+    if (mx < 2u) return;
+    if (ph == 3u) return;                                 /* Driver 2 'dying': never undone (mission.c lp->dying++) */
+    if (d < mx - 1u || (d == mx - 1u && ph == 0u)) {      /* a car that is not wrecked */
+        if (ph) { wr(C683_PH, 0u); c683_flag_back(); }
+        return;
+    }
+    if (ph == 0u) {
+        if (st == 0xFF0u && rd(MB_COUNT) == 60u) {        /* the wreck's first frame (Driver 1 just set its countdown) */
+            int stuck = c683_stuck_pre();
+            fprintf(stdout, "driver.personal: C683 f%u wrecked: stuck %d (felony %d known %d before the wreck, m11 %d) -> %s\n", (unsigned)fc, stuck,
+                    (int)rds(C683_PRE(5)), (int)rds(C683_PRE(4)), (int)rdh(CAR0 + 0xCu), stuck ? "Driver 1's game over" : "message, then Tanner may get out");
+            if (stuck) { wr(C683_PH, 3u); return; }
+            wr(MB_COUNT, C683_MSG);
+            wr(C683_PH, 1u);
+        }
+        return;
+    }
+    if (ph == 1u) {                                       /* Driver 1's cops are off while 0xFF0: the pre-wreck words */
+        if (st == 0xFF0u && rds(MB_COUNT) > 1) return;     /* the message runs */
+        if (st == 0xFF0u && c683_stuck_pre()) { wr(C683_PH, 3u); return; }
+        c683_flag_off();
+        if (st == 0xFF0u) c683_undo();
+        wr(C683_PH, 2u);
+        fprintf(stdout, "driver.personal: C683 f%u message over: wreck end undone (state %x), the wreck burns on, Tanner may get out\n", (unsigned)fc, (unsigned)rd(C683_PRE(0)));
+        return;
+    }
+    if (st != 0xFF0u && c683_stuck()) {                   /* phase 2 + a chase / water / upside down: Driver 1's own end */
+        psx_mod_write_half(CAR0 + 0x17Cu, (uint16_t)mx);
+        c683_flag_back();
+        wr(C683_PH, 3u);
+        fprintf(stdout, "driver.personal: C683 f%u wrecked car and stuck (felony %d known %d m11 %d): Driver 1's game over\n",
+                (unsigned)fc, (int)rds(FELONY), (int)rds(PURSUIT), (int)rdh(CAR0 + 0xCu));
+        return;
+    }
+    if (st == 0xFF0u && c683_stuck_pre()) { wr(C683_PH, 3u); return; }   /* (the flag was put back elsewhere) */
+    c683_flag_off();
+    if (st == 0xFF0u) c683_undo();
+}
+static void c683_timestep(void) {      /* GlobalTimeStep entry: Driver 2's wrecked-car pad lock (phase 2, in the car) */
+    if (!s_c683_w || !c683_active() || rd(C683_PH) != 2u) return;
+    Block b;
+    blk_load(&b);
+    if (b.magic == C204_MAGIC && (b.flags & F_FOOT)) return;
+    if (c683_stuck()) return;
+    wr(CAR0 + 0xF0u, 0u); wr(CAR0 + 0xF4u, 0u); wr(CAR0 + 0xFCu, 1u);
 }
 
 /* ---- C246 chase music (Infrastructure #63 08.11.; CHI_C246, runtime getenv) ------------------------------------------
@@ -4102,9 +4466,10 @@ void c204_post_physics(void) {
         }
         if ((s_blk || carfel_on()) && dirty) blk_store(&b);
         code_sound(b.snd);
+        c683_frame();                                     /* C683 (#237): wreck without a chase (CHI_C683=1) */
         if ((pad & C204_PAD_LEAVECAR) != C204_PAD_LEAVECAR) return;
         int done = rd(EXIT_CODE) != 0 || rd(MISSION_OVER) != 0
-                   || (psx_mod_read_half(CAR0 + 0x17Cu) >= psx_mod_read_half(MAX_DAMAGE) && !chi_u2_c613d2());   /* C613D2 (#198): D2 lets him out */
+                   || (psx_mod_read_half(CAR0 + 0x17Cu) >= psx_mod_read_half(MAX_DAMAGE) && !chi_u2_c613d2() && !c683_may_leave());   /* C613D2 (#198) / C683 (#237): D2 lets him out */
         if (done || rdb(CAR0 + 3u) != 1) return;
         int32_t x = rds(CAR0 + 0x18u), z = rds(CAR0 + 0x20u);
         int stuck = c204_stuck_in_car(1, rds(FELONY), rds(PURSUIT) >= 1, sea_at(x, z), rds(CAR0 + 0x104u) * 100 / SCALE,
@@ -4283,6 +4648,7 @@ void c204_post_physics(void) {
             door_cam_end(&b, b.cam_mode, car_dir, 1);          /* Driver 2: lastCarCameraView, angle = car dir + 1536 */
             wr(FELONY, (uint32_t)b.felony);              /* back in the own car: its felony again */
             exit_fx_back(&b);                            /* (n) the own police car's flag back, siren off */
+            c683_entered();                              /* C683 (#237): a wrecked own car = Driver 2's wrecked car */
             if (s_c292) c292_end(&b);                    /* C292: the own car's horn entry (still pending) */
             Block keep = b;
             memset(&b, 0, sizeof b);
@@ -4312,6 +4678,8 @@ void c204_post_physics(void) {
                 wr(CAM_HEIGHT, (uint32_t)b.cam_h); wr(CAM_MAXD, (uint32_t)b.cam_d); wr(CAM_CURD, (uint32_t)b.cam_cur);
                 door_cam_end(&b, b.cam_mode, car_dir, 1);      /* Driver 2: lastCarCameraView, angle = car dir + 1536 */
                 wr(FELONY, carfel_on() ? (uint32_t)b.take_fel : 0u);   /* Driver 2: the car's own felony rating (a civilian's: 0) */
+                c681_theft(k);                                 /* C681 (#237): a theft the cops see (CHI_C681=1) */
+                c683_entered();                                /* C683 (#237) */
                 b.snd = parked ? 2 : 0;                        /* parked / empty: slight pause; a car with a driver: at once */
                 b.snd_timer = parked ? 10 : 0;
                 code_on_foot(0);

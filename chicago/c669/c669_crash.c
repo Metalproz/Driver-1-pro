@@ -52,7 +52,8 @@ static void c669_vblank(void) {
 /* also from the car-car SAT entry hook (boxsat_entry, FUN_80067838: every box pair inside GlobalTimeStep, before that pair's
  * response keys the crash): a key-on of an earlier pair in this frame masks channel 2 at once (Driver 2: one per frame), and two
  * game frames that ran between two vblanks are still told apart */
-void chi_c669_sat(void) { c669_stats(); if (c669_on()) c669_step(); }
+static void c688_crash_step(void);                     /* C688 (#241, chicago/c688/c688_crash.c; inert without CHI_C688_CRASH) */
+void chi_c669_sat(void) { c669_stats(); if (c669_on()) c669_step(); c688_crash_step(); }
 static void c669_step(void) {
     if (!c669_on()) return;
     uint32_t fc = psx_mod_read_word(0x800970D8u);

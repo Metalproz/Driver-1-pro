@@ -33,6 +33,21 @@ RX = re.compile(r"C649D f(\d+) fc \d+ h ([0-9A-F]+) H ([0-9A-F]+) car (-?\d+) at
 def run(s):
     if not menu_loop(s, 120):
         raise RuntimeError("main menu not reached")
+    # #245 C695 (SHARED GATE TEST EDIT, additive): CHEATS="GIANT,MIRROR,ALL BUSES" = these cheats chosen in the Cheats screen first,
+    # like a player (u2/finish.select_cheats); every play must still be identical, no cheat word on during a play, the selection
+    # back on the menu after each play. Without CHEATS nothing changes.
+    w695 = [0x8009681C, 0x80096820, 0x8009D8DC, 0x8009D8E0, 0x8009D8E4, 0x8009D8E8, 0x8009D8EC, 0x800933C4, 0x800933C8, 0x800933CC,
+            0x8009342C, 0x800937D4, 0x800937D8, 0x800937F8, 0x80093990, 0x8009D8F0]
+    sel695 = None
+    if os.environ.get("CHEATS"):
+        import importlib.util as _iu
+        _fs = _iu.spec_from_file_location("fin649", str(HERE.parents[2] / "u2" / "finish.py"))
+        _F = _iu.module_from_spec(_fs); _fs.loader.exec_module(_F)
+        _F.select_cheats(s, [c.strip() for c in os.environ["CHEATS"].split(",") if c.strip()])
+        menu_loop(s, 90)
+        time.sleep(1.0)
+        sel695 = [s.word(a) for a in w695]
+        s.record("C695 selection", detail=" ".join("%X" % w for w in sel695))
     shots = [int(x) for x in os.environ.get("SHOTS", "").split(",") if x.strip()]
     audio = os.environ.get("AUDIO", "")
     plays = []
@@ -40,6 +55,11 @@ def run(s):
         n0 = len(clog(s, "driver.chicago: C"))
         s.d.cmd("write_ram", addr="0x801CDE68", val=0xD0); s.d.cmd("write_ram", addr="0x801CDE69", val=0x05)
         s.wait_for(lambda: s.word(DEMOW) == 1, 40, "demo %d play %d started" % (DEMO, p + 1))
+        if sel695 is not None and not shots:               # #245 C695 (additive): the cheat words during the play
+            s.wait_for(lambda: s.word(FC) < 40, 60, "play %d frame counter reset" % (p + 1), poll=0.05, fail=False)
+            s.wait_for(lambda: 60 < s.word(FC) < 400, 60, "play %d at frame 60" % (p + 1), fail=False)
+            on695 = [(hex(a), hex(s.word(a))) for a in w695 if s.word(a)]
+            s.check("C695 play %d: no cheat word on during the demo" % (p + 1), not on695, str(on695))
         if p == int(os.environ.get("SHOTPLAY", "1")) - 1 and (shots or audio):
             todo = sorted(shots)
             af = int(audio.split(":")[0]) if audio else -1
@@ -67,6 +87,11 @@ def run(s):
             s.record("SPU skid voice f%d..f%d" % (f0, f1), detail="%d samples, %d with the sample %05X active: %s" % (len(got), len(act), want, " ".join("f%d%s" % (g[0], g[1]) for g in got[::max(1, len(got) // 12)])[:1500]))
         s.wait_for(lambda: s.word(DEMOW) == 0, 900, "demo %d play %d ended" % (DEMO, p + 1), poll=0.5)
         back = menu_loop(s, 90)
+        if sel695 is not None:                             # #245 C695 (additive): the selection back on the menu
+            time.sleep(0.5)
+            now695 = [s.word(a) for a in w695]
+            s.check("C695 play %d: the selection back on the menu" % (p + 1), now695 == sel695,
+                    "now %s chosen %s" % (" ".join("%X" % w for w in now695), " ".join("%X" % w for w in sel695)))
         if back and os.environ.get("MENUSHOT") == "1":       # #226 C665 (additive): the main menu after each play
             time.sleep(1.5); s.screenshot("menu_after_play%d" % (p + 1))
         ls = [l.split("driver.chicago: ")[-1] for l in clog(s, "driver.chicago: C")[n0:]]

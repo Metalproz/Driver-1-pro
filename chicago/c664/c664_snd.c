@@ -120,6 +120,7 @@ static void c664_bank(uint8_t* spu) {
             s_c664 == 1 ? "the bus's own Driver 2 bank" : "fallback = first civilian bank", s_c637_rc, s_c637_rm, bank,
             (unsigned)ne, (unsigned)ni, (unsigned)nh, (unsigned)lo, (unsigned)lo, (unsigned)hi);
 }
+static int32_t c688_arg(uint32_t ch);                   /* C688 (#241, chicago/c688/c688_snd.c): HELL's arg (revs / HELL's drive factor), 0 = none */
 /* after R36 step 5: Driver 2's pitch range on the AI engine channels 7 / 8 while the shared bus sound is in */
 static void c664_pitch(void) {
     int d1 = !chicago_active();                          /* Driver 1 maps: one engine already; only (b), and only with the bus in */
@@ -145,7 +146,8 @@ static void c664_pitch(void) {
         int32_t arg = (int16_t)psx_mod_read_half(b + 0x50u);
         uint32_t rate = base;
         if (arg > 0x80 && arg != 0x830) {
-            int32_t a2 = (arg - 1000) * 71 / 100 + 1414;
+            int32_t ha = c688_arg(ch);                   /* C688 (#241): under HELL the car's revs / HELL's drive factor (inert without CHI_C688) */
+            int32_t a2 = ((ha ? ha : arg) - 1000) * 71 / 100 + 1414;
             if (a2 < 1300) a2 = 1300;
             if (a2 > 6540) a2 = 6540;
             rate = (uint32_t)((uint64_t)base * (uint32_t)a2 / (uint32_t)arg);

@@ -54,6 +54,8 @@ static int c237_switch(void) {
     return on;
 }
 static int c237_active(void) { return c237_switch() && s_d2sf && chicago_active() && s_d2sf_scale > 0; }
+/* C634 (#230): replay-exact host state at every restart (CHI_C634=1, runtime, default OFF; see c237_init) */
+static int c634_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C634"); v = e && *e == '1'; } return v; }
 
 /* C239 (Infrastructure #91 10.11.) SIGHT part, CHI_C239_SIGHT: Driver 2's own sight rules for this map. Driver 1's cop
  * detection FUN_800635C0 is Driver 2's ControlCopDetection (CopsCanSeePlayer 0x80097704, player_position_known 0x8009770C,
@@ -156,11 +158,16 @@ static void c237_wuncell(int32_t bx, int32_t by, int32_t bz) {   /* WunCell (ENA
     int32_t h1 = by, vy = c237_mapheight(bx + 512, by, bz + 512);
     if (labs(h1 - vy) > 100) vy = h1;
     vy += 32;
+    uint32_t bits = 0;
     for (int i = 0; i < 4; i++)
         for (int j = 0; j < 4; j++) {
             int32_t x = bx + i * 256 + 128, z = bz + j * 256 + 128;
-            c237_omap_set(x >> 8, z >> 8, c237_cell_empty(x, vy, z, 128) == 0);
+            int blk = c237_cell_empty(x, vy, z, 128) == 0;
+            bits |= (uint32_t)blk << (i * 4 + j);
+            c237_omap_set(x >> 8, z >> 8, blk);
         }
+    {   static int hl = -1; if (hl < 0) { const char* e = getenv("CHI_C634_HLOG"); hl = e && *e == '2'; }   /* C634 test aid (#230) */
+        if (hl) fprintf(stdout, "driver.chicago: C634W f%u cell %d %d y %d blocked %04x\n", (unsigned)psx_mod_read_word(0x800970D8u), (int)bx, (int)bz, (int)vy, (unsigned)bits); }
 }
 static void c237_spiral(int count, int mode) {   /* InvalidateMap (mode 0) / BloodyHell's walk (mode 1) */
     int32_t bx = s237_pl[0] & ~1023, bz = s237_pl[2] & ~1023, p = 0, q = 0, dir = 0;
@@ -235,6 +242,16 @@ static void c237_init(void) {   /* InitPathFinding */
     c237_spiral(1024, 0);
     s237_lastDist = 18000;
     for (int i = 0; i < 8; i += 2) s237_dlog[i] = 18000;   /* Driver 2's loop steps i twice */
+    if (c634_on()) {
+        /* C634 (#230, CHI_C634=1, default OFF): Driver 2's loop leaves the odd distanceReturnedLog entries as the previous run
+         * left them; read by the search-restart test (maxret) they carried the end of a live run into its Quick Replay (the
+         * live run started with the process's zeros) -> the replay restarted its cop map on other frames, a pursuing cop got
+         * another steering target and the replay split (c190 Chicago ALL BUSES). Every restart now starts from the same host
+         * state: odd entries 0 (= a fresh process), the heap cleared (its slot 1 is read before the first push) */
+        for (int i = 1; i < 8; i += 2) s237_dlog[i] = 0;
+        memset(s237_heap, 0, sizeof s237_heap);
+        s237_cells = 0;
+    }
     s237_pathFrames = 80; s237_extra = 6; s237_dlogi = 0;
     s237_tgt[0] = 0; s237_tgt[1] = -12367; s237_tgt[2] = 0;
     s237_tdsq = 0; s237_iters = 129; s237_nheap = 0;
@@ -454,6 +471,20 @@ static void c237_frame(void) {
         if (s239_ppk > 0) { s239_lkp[0] = s237_pl[0]; s239_lkp[1] = s237_pl[1]; s239_lkp[2] = s237_pl[2]; }
     }
     c237_update_map(vx, vy, vz);
+    {   /* C634 test aid (#230, CHI_C634_HLOG=1): per game frame a hash of the host cop map (omap, distance cache, dunyet, heap, target) to diff a live run against its replay */
+        static int hl = -1; if (hl < 0) { const char* e = getenv("CHI_C634_HLOG"); hl = e && (*e == '1' || *e == '2'); }
+        if (hl) {
+            uint32_t ho = 2166136261u, hd = 2166136261u, hu = 2166136261u;
+            for (size_t i = 0; i < sizeof s237_omap; i++) ho = (ho ^ ((const uint8_t*)s237_omap)[i]) * 16777619u;
+            for (size_t i = 0; i < 16384; i++) hd = (hd ^ s237_dc[i]) * 16777619u;
+            for (size_t i = 0; i < sizeof s237_dun; i++) hu = (hu ^ ((const uint8_t*)s237_dun)[i]) * 16777619u;
+            fprintf(stdout, "driver.chicago: C634H f%u omap %08x dc %08x dun %08x heap %u pf %d cells %u tgt %d %d %d pl %d %d dlog %d %d %d %d %d %d %d %d i %d h1 %u\n", (unsigned)fc,
+                    (unsigned)ho, (unsigned)hd, (unsigned)hu, (unsigned)s237_nheap, (int)s237_pathFrames, (unsigned)s237_cells,
+                    (int)s237_tgt[0], (int)s237_tgt[1], (int)s237_tgt[2], (int)s237_pl[0], (int)s237_pl[2],
+                    (int)s237_dlog[0], (int)s237_dlog[1], (int)s237_dlog[2], (int)s237_dlog[3], (int)s237_dlog[4], (int)s237_dlog[5],
+                    (int)s237_dlog[6], (int)s237_dlog[7], (int)s237_dlogi, (unsigned)s237_heap[1].dist);
+        }
+    }
     psx_mod_write_word(C237_ENA_ADDR, 1u);
     uint32_t valid[C237_NSLOT] = { 0 };
     static int lg = -1; if (lg < 0) { const char* e = getenv("CHI_C237_LOG"); lg = e && *e == '1'; }

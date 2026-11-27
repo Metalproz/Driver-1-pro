@@ -6,6 +6,7 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
+
 - **C660 side mirrors (asked 26.11.)**: we checked every car: the Driver 2 cars' mirrors are drawn exactly like in Driver 2 (some use a roof-coloured texture, e.g. Chicago's vinyl-roof car, so they look like a light flat block); Driver 1's own cars have no mirrors at all. What did you mean: (a) a specific car whose mirror looks wrong (name / snapshot), (b) Driver 1 cars should get mirrors, or (c) mirrors should look like real glass / chrome (beyond Driver 2)? Recommendation: (a) with a snapshot, otherwise keep Driver 2's look.
 
 - **C656 small highway walls (asked 25.11.)**: which probe-60 snapshot shows the Chicago highway wall you meant (18:47:56 = the sunken highway with the concrete wall, or 18:48:53 = Wrigleyville)? Even better: next time you see it, take 2-3 snapshots while driving towards the wall (far, mid, near).
@@ -77,6 +78,8 @@ Which cars and city, and what you were doing (speed, straight road / corner / bu
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 26.11.: Interview police car damage: YES, as authentic as possible (C694); beta cars: nothing.
+- 26.11.: WIDE VIEW strength = x1.4.
 - 25.11.: probe 60 reviewed: launcher wizard + main screen great (keep; rework Settings / Mods = C661), MIRROR perfect (look left / right = C663), ALL BUSES perfect (bus noises = C664), undersides good (far LOD = C659), map / police audio / SUPER HORN JUMP / GIANT good, demos still broken (rebuild = C665). New: C655-C667, MEGA HORN JUMP, cheat page layout. Laptop S0b: go, will run it unattended.
 - 25.11.: laptop S0 measurement done (8/8 rows). Rows 1-5 full speed (30 fps, a few 130 ms hitches); from row 6 on, regular 0.3-0.4 s stalls every ~0.7 s where the game waits on the laptop graphics card -> C647 follow-up (Strategy).
 - 24.11.: ALL BUSES = 8 different vehicles, one per map (Miami VW minibus, LA Chicago armoured truck, NY Vegas ambulance added) (C650).

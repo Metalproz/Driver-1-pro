@@ -1,0 +1,8 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+//
+// blit_vram.cached.masked.scaled.comp: overlapping scaled VRAM blit with mask test. Spec 4.
+#define CR_SCALED 1
+#define CR_MASKED 1
+#include "cr_blit_cached.glsl"

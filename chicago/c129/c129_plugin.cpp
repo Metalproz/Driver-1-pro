@@ -514,6 +514,7 @@ extern "C" int c129_limo_pullover(void) { return makeLimoPullOver; }
 // C284 (Infrastructure #82): Driver 2's maxParkedCars (mission.c: 7 in free roam). compat.cpp left it 0 = no parked
 // ping-ins, no parking traffic, so no unparking either; the plugin sets 7 with CHI_C284=1
 extern "C" void c129_set_max_parked(int n) { maxParkedCars = n; }
+extern "C" void c129_park_stats(int* n, int* mx) { *n = numParkedCars; *mx = maxParkedCars; }   // [C698 #239] test aid (reads only)
 extern "C" void c129_set_frame(int camcnt) { CameraCnt = camcnt; frameStart = 0; }
 // C211 #40: Driver 2's Random2(0) of frame camcnt (convert.c: RAND((CameraCnt - frameStart)^2) >> 8 & 0xFFFF; one value per
 // frame, the one PingInCivCar draws its lane, model and palette from)

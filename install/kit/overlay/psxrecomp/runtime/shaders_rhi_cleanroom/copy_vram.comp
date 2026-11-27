@@ -1,0 +1,7 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+//
+// copy_vram.comp: program `copy_to_vram`: CPU -> native VRAM upload. Spec 4.
+#define CR_MASKED 0
+#include "cr_copy_vram.glsl"

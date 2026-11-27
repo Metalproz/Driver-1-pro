@@ -1,0 +1,9 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+//
+// stub.comp: stub for gated-off P2/P3 compute modules (spec 2.1 "Stub rule"): local size 8x8x1, empty body.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+void main()
+{
+}

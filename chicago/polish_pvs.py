@@ -84,6 +84,12 @@ def _decode(celldata: bytes, table: bytes) -> np.ndarray:
 class D2Pvs:
     def __init__(self, path: str):
         key = hashlib.md5(open(path, "rb").read(1 << 20) + open(__file__, "rb").read()).hexdigest()[:8]
+        if os.environ.get("CHI_C673", "0") == "1":   # C673 (#233, default OFF): day and night share it (byte-identical results)
+            import inputs as _inp
+            from cityprofile import P as _P
+            if os.path.basename(path) in (_P.lev_day, _P.lev_night):
+                key = "c673_" + hashlib.md5(("%s|%s" % (_P.name, _inp.INPUTS[_P.lev_day][3])).encode()
+                                            + open(__file__, "rb").read()).hexdigest()[:8]
         import inputs                     # Option A: caches in the setup cache (chicago/work in work mode)
         cache = os.path.join(inputs.cache_dir(), "polish_pvs_%s.pkl" % key)
         lev = Lev.parse(open(path, "rb").read())

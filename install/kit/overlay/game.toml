@@ -1,0 +1,57 @@
+# Autofilled by tools/new_project_layout/probe_disc.py from your legal dump.
+# Review before shipping. Runtime quirks / overlay seeds still need hand work.
+
+[game]
+name = "Driver"
+id = "SLUS-00842"
+players = 1
+exe = "disc/SLUS_008.42"
+# driver_personal (Option A): only disc 1 boots; the Driver 2 discs are setup inputs (city data)
+boot_discs = 1
+prelaunch = "{python} driver_personal/install/backend.py prepare --root ."   # C670: installed copy
+load_address = "0x00010000"
+entry_pc = "0x000738F8"
+text_size = "0x00087000"
+stack_base = "0x801FFFF0"
+
+# Digests are for data Track 01 (first BINARY FILE / TRACK 01).
+[prepare_disc]
+out_dir = "disc"
+bin_name = "disc1.bin"
+cue_name = "disc1.cue"
+boot_exe = "SLUS_008.42"
+known_sizes = [747030480]
+known_md5 = [
+  "b0e1270a6c916e1c6be860fc46b76863",
+]
+known_sha1 = [
+  "3df45bb77b9189258dc513d8b161b73bc0b06d6e",
+]
+known_crc32 = [
+  "6208af86",
+]
+
+[recompiler]
+seeds = "seeds/ghidra_funcs.txt"
+out_dir = "generated"
+strict = true
+# C33 (driver_chicago.c area_switch_entry): hook the area texture queue function
+mod_function_entry_funcs = ["0x80033B10", "0x80068928", "0x8001F5B0", "0x8001EEB4", "0x8003B208", "0x8002E230", "0x80079B00", "0x8001B720", "0x8004C15C", "0x8003A698", "0x80040BAC", "0x8004EAC0", "0x8004E214", "0x80067838", "0x800516E4", "0x8003BBF8", "0x80016B24", "0x8001BAC0", "0x8005DB30", "0x800307FC", "0x80026794", "0x8002680C", "0x8002C5F0", "0x800397F4", "0x80043FDC", "0x80047A90", "0x80047FA4", "0x80048660", "0x80056A18", "0x80056754", "0x8002A084"]   # + C37 phase 1: MapHeight, FindSurfaceD2 (d2sf_entry); C42 r3: DrawCarWheels (wheels_entry); C92: VSync (frame-wait skip); C88 r3: FUN_8001B720 (Nightmare spawn); C129: FUN_8004C15C (post-physics); C148: DrawCar FUN_8003A698, light pool FUN_80040BAC + its point rotation FUN_8004EAC0; C155: FUN_8004E214 (LoadSoundBank: bank sizes); C159: FUN_80067838 (car-car SAT, CHI_BOXLOG diagnostic); C157: FUN_800516E4 (pair page block from a car pack), FUN_8003BBF8 (pack models); C129 phase 3: FUN_80016B24 (spawn picker: Driver 2 PingIn points), GlobalTimeStep 0x8001BAC0 (controls after the AI dispatcher); C204 1c: FUN_8005DB30 (ped draw list: Tanner drawer); C235: world_renderer 0x800307FC + tile helpers 0x80026794 / 0x8002680C + cull_objects 0x8002C5F0 (bridge leaves)
+
+[runtime]
+window_title = "driver- Recompiled"
+memcard_dir = "saves"
+
+[video]
+renderer = "opengl"
+aspect_ratio = "4:3"
+
+[controller]
+default_mode = "digital"
+
+# Online mount gate: digests + track count + optional TOC fingerprint
+# (see docs/NETPLAY.md).
+[netplay]
+require_cue = true
+required_tracks = 1
+required_disc_fp = "a22d15706fa466e340819bc0686b8feba8b3d87033f07031c150c9398c87c468"

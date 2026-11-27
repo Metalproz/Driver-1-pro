@@ -66,6 +66,21 @@ PAGES662 = {1: ["CREDITS", "INVINCIBILITY", "IMMUNITY", "TANK", "ONE HIT", "NIGH
             3: ["LOW GRAVITY", "HIGH GRAVITY", "HORN JUMP", "SUPER HORN JUMP", "MEGA HORN JUMP", "SUPER SPEED", "ULTRA SPEED", "PAGE 4"],
             4: ["HANDLING", "NOCLIP", "GHOST", "ANTIPODEAN", "MIRROR", "PING PONG", "PING PONG ULTRA", "PAGE 5"],
             5: ["CHAOS", "ALL BUSES", "FREEZE TIMER", "PAGE 1"]}
+# #238 C685 (SHARED GATE TEST EDIT, additive): C685=1 (with C662=1) = the WIDE VIEW row (SPD2 0x1000) at the top of page 5 (page 4
+# is full; no other row moves)
+if C662 and _E.get("C685") == "1":
+    ENV["CHI_C685"] = "1"
+    SESSION["env"].update(ENV)
+    B.WORDS["WIDE VIEW"] = (0x800933CC, 0x1000)
+    PAGES662[5].insert(0, "WIDE VIEW")
+# #238 C691 (SHARED GATE TEST EDIT, additive): C691=1 (with C662=1 C685=1) = the GTA VIEW row (SPD2 0x2000) next to WIDE VIEW
+# (one either-or unit); ONLY=pairs adds the WIDE VIEW / GTA VIEW pair both ways
+C691 = C662 and _E.get("C685") == "1" and _E.get("C691") == "1"
+if C691:
+    ENV["CHI_C691"] = "1"
+    SESSION["env"].update(ENV)
+    B.WORDS["GTA VIEW"] = (0x800933CC, 0x2000)
+    PAGES662[5].insert(1, "GTA VIEW")
 
 
 def page662(s):
@@ -186,6 +201,9 @@ def run662(s):
         group662(s, ["HORN JUMP", "SUPER HORN JUMP", "MEGA HORN JUMP"])
         group662(s, ["MEGA HORN JUMP", "SUPER HORN JUMP", "HORN JUMP"])
         group662(s, ["NIGHTMARE", "HELL"])
+        if C691:                                          # #238 C691
+            group662(s, ["WIDE VIEW", "GTA VIEW"])
+            group662(s, ["GTA VIEW", "WIDE VIEW"])
     if only in ("", "pairs", "multi"):
         multi = ["MEGA HORN JUMP", "GHOST", "ALL BUSES", "FREEZE TIMER", "INVINCIBILITY"]
         for on in (1, 0):

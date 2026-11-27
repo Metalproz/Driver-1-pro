@@ -1,0 +1,7 @@
+{
+ "_comment": "Installer repository (SignPath option b): the main project's portable release this setup installs. Update per release from Driver-1-pro's release_manifest.json (make_release.py). Template values below.",
+ "version": "0.0.0",
+ "file_version": "0.0.0.0",
+ "portable_url": "https://github.com/Metalproz/Driver-1-pro/releases/download/v0.0.0/Driver.1.Pro.Portable.zip",
+ "portable_sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+}

@@ -1,0 +1,63 @@
+// Clean-room implementation from C198_BEETLE_SHADER_SPEC.md; not derived from Beetle PSX shader sources.
+#version 450
+#extension GL_GOOGLE_include_directive : require
+//
+// resolve.unscaled.comp: program `resolve_to_unscaled` - scaled colour -> native word (downsample), one 8x8 native
+// block per rect, one invocation per native pixel (spec 2.3, 4, 6.1). Dispatch (1, 1, n), local 8x8.
+// Also used for the SSAA downsample into framebuffer_ssaa (FilterMode = 1, P2).
+// No push block: the scale comes from textureSize() of the bound source.
+// Spec ids: 1 FilterMode (0 = centre sub-sample, 1 = s x s box), 8 ExpandedColor (store the cached low bits).
+// Id 0 (Samples) only matters for the MSAA twin; id 3 (Scaling) is replaced by textureSize().
+#include "cr_common.glsl"
+
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+
+layout(constant_id = 1) const int FILTER_MODE = 0;
+layout(constant_id = 8) const bool EXPANDED_COLOR = true;
+
+layout(set = 0, binding = 0, r32ui) uniform writeonly uimage2D u_vram;
+layout(set = 0, binding = 1) uniform sampler2D u_scaled;   // scaled_views[0], level 0
+
+struct Rect
+{
+    ivec2 offset;
+    uvec2 extent;
+};
+
+layout(set = 1, binding = 0, std140) uniform Rects
+{
+    Rect rects[1024];
+};
+
+void main()
+{
+    Rect r = rects[gl_WorkGroupID.z];
+    uvec2 local = gl_LocalInvocationID.xy;
+    if (local.x >= r.extent.x || local.y >= r.extent.y)
+        return;
+    ivec2 n = r.offset + ivec2(local);
+    if (n.x >= FB_WIDTH || n.y >= FB_HEIGHT)
+        return;
+    ivec2 src_size = textureSize(u_scaled, 0);
+    int s = max(src_size.x / FB_WIDTH, 1);
+
+    vec4 c;
+    if (FILTER_MODE == 1 && s > 1)
+    {
+        // Box average of the s x s block (SSAA). Plain average in the stored (gamma) domain; the light-domain
+        // average via ResolveEotf (id 7) is left for the P2 pass.
+        c = vec4(0.0);
+        for (int y = 0; y < s; y++)
+            for (int x = 0; x < s; x++)
+                c += texelFetch(u_scaled, n * s + ivec2(x, y), 0);
+        c /= float(s * s);
+    }
+    else
+    {
+        // Always nearest: the centre sub-sample (open question 7: centre, as recommended).
+        ivec2 p = clamp(n * s + ivec2(s / 2), ivec2(0), src_size - 1);
+        c = texelFetch(u_scaled, p, 0);
+    }
+    uint w = cr_rgb8_to_word(cr_unorm_to_u8(c.rgb), c.a >= 0.5, EXPANDED_COLOR);
+    imageStore(u_vram, n, uvec4(w, 0u, 0u, 0u));
+}

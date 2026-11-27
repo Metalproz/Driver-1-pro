@@ -4,14 +4,16 @@
    "aids": [
     "IMMUNITY",
     "INVINCIBILITY",
+    "GIANT",
     "MIRROR",
+    "ALL BUSES",
     "door pose",
     "pose"
    ],
-   "done": true,
-   "last": "20261126-034952-u2_mission",
-   "runs": 28,
-   "when": "2026-11-26 03:51"
+   "done": false,
+   "last": "20261127-050244-u2_mission",
+   "runs": 32,
+   "when": "2026-11-27 05:05"
   },
   "matrix": {
    "load": "OK",
@@ -682,6 +684,100 @@
     "run": "20261126-034952-u2_mission",
     "tier": "functional",
     "when": "2026-11-26 03:51"
+   },
+   {
+    "aids": [
+     "IMMUNITY",
+     "INVINCIBILITY",
+     "door pose",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261126-224706-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-26 22:49"
+   },
+   {
+    "aids": [
+     "IMMUNITY",
+     "INVINCIBILITY",
+     "GIANT",
+     "MIRROR",
+     "ALL BUSES",
+     "door pose",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra245/build 3fb67791",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261127-043723-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 04:40"
+   },
+   {
+    "aids": [
+     "IMMUNITY",
+     "INVINCIBILITY",
+     "door pose",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra245/build 3fb67791",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-045040-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 04:52"
+   },
+   {
+    "aids": [
+     "IMMUNITY",
+     "INVINCIBILITY",
+     "GIANT",
+     "MIRROR",
+     "ALL BUSES",
+     "door pose",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra245/build 3fb67791",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261127-050244-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 05:05"
    }
   ],
   "state": "verified",
@@ -705,11 +801,10 @@
     "aids": [
      "IMMUNITY",
      "INVINCIBILITY",
-     "MIRROR",
      "door pose",
      "pose"
     ],
-    "build": "build-test b72209b2",
+    "build": "devtest/infra245/build 3fb67791",
     "env": {
      "CHI_U2_BRIDGES": "1",
      "CHI_U2_CUTPED": "1",
@@ -718,8 +813,8 @@
      "CHI_U2_XA": "1"
     },
     "pass": true,
-    "run": "20261126-034952-u2_mission",
-    "when": "2026-11-26 03:51"
+    "run": "20261127-045040-u2_mission",
+    "when": "2026-11-27 04:52"
    },
    "golden/fail-timer": {
     "pass": true,
@@ -772,12 +867,13 @@
   "functional": {
    "aids": [
     "INVINCIBILITY",
+    "HELL",
     "follow"
    ],
    "done": true,
-   "last": "20261126-135309-u2_mission",
+   "last": "20261127-073546-u2_mission",
    "runs": 60,
-   "when": "2026-11-26 13:55"
+   "when": "2026-11-27 07:38"
   },
   "matrix": {
    "load": "OK",
@@ -795,27 +891,6 @@
    "verdict": "not finishable: needs chase stream"
   },
   "runs": [
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "devtest/infra208/build 21e168e3",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "2",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261123-230121-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-23 23:03"
-   },
    {
     "aids": [
      "INVINCIBILITY",
@@ -2058,6 +2133,28 @@
     "run": "20261126-135309-u2_mission",
     "tier": "functional",
     "when": "2026-11-26 13:55"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "HELL",
+     "follow"
+    ],
+    "bot": null,
+    "build": "devtest/infra241/build 80f25330",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-073546-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 07:38"
    }
   ],
   "state": "in progress",
@@ -2065,20 +2162,21 @@
    "functional": {
     "aids": [
      "INVINCIBILITY",
+     "HELL",
      "follow"
     ],
-    "build": "build-test b72209b2",
+    "build": "devtest/infra241/build 80f25330",
     "env": {
      "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "5",
+     "CHI_U2_CHASE": "2",
      "CHI_U2_CUTPED": "1",
      "CHI_U2_CUTPLAY": "1",
      "CHI_U2_FMV": "1",
      "CHI_U2_XA": "1"
     },
     "pass": true,
-    "run": "20261126-135309-u2_mission",
-    "when": "2026-11-26 13:55"
+    "run": "20261127-073546-u2_mission",
+    "when": "2026-11-27 07:38"
    },
    "logic/fail-wreck/bridges": {
     "pass": true,
@@ -2092,14 +2190,14 @@
    "aids": [
     "INVINCIBILITY",
     "IMMUNITY",
+    "HELL",
     "chase ram",
-    "pose",
-    "Tanner pose"
+    "pose"
    ],
-   "done": true,
-   "last": "20261126-140831-u2_mission",
+   "done": false,
+   "last": "20261127-075652-u2_mission",
    "runs": 60,
-   "when": "2026-11-26 14:10"
+   "when": "2026-11-27 07:59"
   },
   "matrix": {
    "load": "FAIL  error",
@@ -2121,78 +2219,6 @@
    "verdict": "not finishable: needs chase stream"
   },
   "runs": [
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "IMMUNITY",
-     "chase ram",
-     "pose",
-     "Tanner pose"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "3",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-100047-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 10:02"
-   },
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "IMMUNITY",
-     "chase ram",
-     "pose",
-     "Tanner pose"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "4",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-100300-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 10:05"
-   },
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "IMMUNITY",
-     "chase ram",
-     "pose",
-     "Tanner pose"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "5",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-100513-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 10:07"
-   },
    {
     "aids": [
      "INVINCIBILITY",
@@ -3560,6 +3586,78 @@
     "run": "20261126-140831-u2_mission",
     "tier": "functional",
     "when": "2026-11-26 14:10"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "IMMUNITY",
+     "HELL",
+     "chase ram",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra241/build 80f25330",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261127-074324-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 07:45"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "IMMUNITY",
+     "HELL",
+     "chase ram",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra241/build 80f25330",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261127-075014-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 07:52"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "IMMUNITY",
+     "HELL",
+     "chase ram",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra241/build 80f25330",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261127-075652-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 07:59"
    }
   ],
   "state": "in progress",
@@ -16370,9 +16468,9 @@
     "pose"
    ],
    "done": true,
-   "last": "20261126-105234-u2_mission",
-   "runs": 21,
-   "when": "2026-11-26 10:54"
+   "last": "20261126-225139-u2_mission",
+   "runs": 22,
+   "when": "2026-11-26 22:54"
   },
   "matrix": {
    "load": "OK",
@@ -16873,6 +16971,30 @@
     "run": "20261126-105234-u2_mission",
     "tier": "functional",
     "when": "2026-11-26 10:54"
+   },
+   {
+    "aids": [
+     "timescale x2",
+     "IMMUNITY",
+     "INVINCIBILITY",
+     "door pose",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra236/build 0ef8706a",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_TIMESCALE": "2",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261126-225139-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-26 22:54"
    }
   ],
   "state": "in progress",
@@ -16885,7 +17007,7 @@
      "door pose",
      "pose"
     ],
-    "build": "build-test b72209b2",
+    "build": "devtest/infra236/build 0ef8706a",
     "env": {
      "CHI_U2_BRIDGES": "1",
      "CHI_U2_CUTPED": "1",
@@ -16895,8 +17017,8 @@
      "CHI_U2_XA": "1"
     },
     "pass": true,
-    "run": "20261126-105234-u2_mission",
-    "when": "2026-11-26 10:54"
+    "run": "20261126-225139-u2_mission",
+    "when": "2026-11-26 22:54"
    },
    "logic/fail-wreck/x2/bridges": {
     "pass": true,
@@ -20957,9 +21079,9 @@
     "chase ram"
    ],
    "done": true,
-   "last": "20261126-145440-u2_mission",
+   "last": "20261127-001752-u2_mission",
    "runs": 60,
-   "when": "2026-11-26 14:56"
+   "when": "2026-11-27 00:19"
   },
   "matrix": {
    "load": "FAIL  error",
@@ -20973,72 +21095,6 @@
    "verdict": "not finishable: needs chase stream"
   },
   "runs": [
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "door pose",
-     "chase ram"
-    ],
-    "bot": null,
-    "build": "build-test 9ea171c4",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "3",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261122-163725-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-22 16:39"
-   },
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "door pose",
-     "chase ram"
-    ],
-    "bot": null,
-    "build": "build-test 9ea171c4",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "4",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261122-163944-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-22 16:42"
-   },
-   {
-    "aids": [
-     "INVINCIBILITY",
-     "door pose",
-     "chase ram"
-    ],
-    "bot": null,
-    "build": "build-test 9ea171c4",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "5",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261122-164204-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-22 16:44"
-   },
    {
     "aids": [
      "INVINCIBILITY",
@@ -22292,6 +22348,72 @@
     "run": "20261126-145440-u2_mission",
     "tier": "functional",
     "when": "2026-11-26 14:56"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "door pose",
+     "chase ram"
+    ],
+    "bot": null,
+    "build": "devtest/infra239/build 9d2fbd34",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261126-234941-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-26 23:55"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "door pose",
+     "chase ram"
+    ],
+    "bot": null,
+    "build": "devtest/infra239/build 9d2fbd34",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "3",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-000452-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 00:07"
+   },
+   {
+    "aids": [
+     "INVINCIBILITY",
+     "door pose",
+     "chase ram"
+    ],
+    "bot": null,
+    "build": "devtest/infra239/build 9d2fbd34",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "4",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-001752-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 00:19"
    }
   ],
   "state": "in progress",
@@ -22302,18 +22424,18 @@
      "door pose",
      "chase ram"
     ],
-    "build": "build-test b72209b2",
+    "build": "devtest/infra239/build 9d2fbd34",
     "env": {
      "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "6",
+     "CHI_U2_CHASE": "4",
      "CHI_U2_CUTPED": "1",
      "CHI_U2_CUTPLAY": "1",
      "CHI_U2_FMV": "1",
      "CHI_U2_XA": "1"
     },
     "pass": true,
-    "run": "20261126-145440-u2_mission",
-    "when": "2026-11-26 14:56"
+    "run": "20261127-001752-u2_mission",
+    "when": "2026-11-27 00:19"
    },
    "golden/fail-timer/x4/bridges": {
     "pass": false,
@@ -22659,12 +22781,13 @@
    "aids": [
     "INFINITE MASS",
     "INVINCIBILITY",
+    "HELL",
     "follow"
    ],
    "done": true,
-   "last": "20261126-134412-u2_mission",
+   "last": "20261127-080336-u2_mission",
    "runs": 60,
-   "when": "2026-11-26 13:46"
+   "when": "2026-11-27 08:06"
   },
   "matrix": {
    "load": "FAIL  error",
@@ -22681,182 +22804,6 @@
   },
   "note": "#87: M4 drift fixed (u2_carsim u2sim_effects = CheckCarEffects' nose_down): 5/5 sampled chases bit-exact over the whole trace; bot not run in game (needs the M2 bot first).",
   "runs": [
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "devtest/infra208/build 21e168e3",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "2",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-005451-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 00:57"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "2",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-070015-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 07:02"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "3",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-070236-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 07:04"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "4",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-070451-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 07:07"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "5",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-070712-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 07:09"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "2",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-082012-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 08:22"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "3",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-082232-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 08:24"
-   },
-   {
-    "aids": [
-     "INFINITE MASS",
-     "INVINCIBILITY",
-     "follow"
-    ],
-    "bot": null,
-    "build": "build-test a2df6def",
-    "env": {
-     "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "4",
-     "CHI_U2_CUTPED": "1",
-     "CHI_U2_CUTPLAY": "1",
-     "CHI_U2_FMV": "1",
-     "CHI_U2_XA": "1"
-    },
-    "menu": "1",
-    "pass": true,
-    "run": "20261124-082447-u2_mission",
-    "tier": "functional",
-    "when": "2026-11-24 08:27"
-   },
    {
     "aids": [
      "INFINITE MASS",
@@ -24002,6 +23949,174 @@
     "run": "20261126-134412-u2_mission",
     "tier": "functional",
     "when": "2026-11-26 13:46"
+   },
+   {
+    "aids": [],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261126-225159-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-26 22:54"
+   },
+   {
+    "aids": [],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261126-225812-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-26 23:00"
+   },
+   {
+    "aids": [
+     "INFINITE MASS"
+    ],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": false,
+    "run": "20261126-230519-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-26 23:08"
+   },
+   {
+    "aids": [
+     "INFINITE MASS",
+     "INVINCIBILITY",
+     "follow"
+    ],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-000709-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 00:09"
+   },
+   {
+    "aids": [
+     "INFINITE MASS",
+     "INVINCIBILITY",
+     "follow"
+    ],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-002002-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 00:22"
+   },
+   {
+    "aids": [
+     "INFINITE MASS",
+     "INVINCIBILITY",
+     "follow"
+    ],
+    "bot": null,
+    "build": "devtest/infra237/build 630fd862",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-003413-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 00:36"
+   },
+   {
+    "aids": [
+     "INFINITE MASS",
+     "INVINCIBILITY",
+     "HELL",
+     "follow"
+    ],
+    "bot": null,
+    "build": "devtest/infra241/build 80f25330",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-072614-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 07:29"
+   },
+   {
+    "aids": [
+     "INFINITE MASS",
+     "INVINCIBILITY",
+     "HELL",
+     "follow"
+    ],
+    "bot": null,
+    "build": "devtest/infra241/build 80f25330",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CHASE": "2",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261127-080336-u2_mission",
+    "tier": "functional",
+    "when": "2026-11-27 08:06"
    }
   ],
   "state": "in progress",
@@ -24015,20 +24130,21 @@
     "aids": [
      "INFINITE MASS",
      "INVINCIBILITY",
+     "HELL",
      "follow"
     ],
-    "build": "build-test b72209b2",
+    "build": "devtest/infra241/build 80f25330",
     "env": {
      "CHI_U2_BRIDGES": "1",
-     "CHI_U2_CHASE": "5",
+     "CHI_U2_CHASE": "2",
      "CHI_U2_CUTPED": "1",
      "CHI_U2_CUTPLAY": "1",
      "CHI_U2_FMV": "1",
      "CHI_U2_XA": "1"
     },
     "pass": true,
-    "run": "20261126-134412-u2_mission",
-    "when": "2026-11-26 13:46"
+    "run": "20261127-080336-u2_mission",
+    "when": "2026-11-27 08:06"
    },
    "logic/fail-wreck/bridges": {
     "pass": true,

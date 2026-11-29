@@ -417,7 +417,7 @@
    "upstream_sha256": "f8827b47f49a2f66a634bdceb94e2a0fdcb68fc27dc7be3e1d90422d54a612bc"
   },
   "psxrecomp/runtime/src/main.cpp": {
-   "sha256": "5b2b10814f5c4f4400519a96a86d669410922fd56b4871ca54c611e985178927",
+   "sha256": "bc21922b0f98f5115b6c8411ccab6ed2b24b9eb0793f098b3d17a3e32dba76c8",
    "upstream_sha256": "6fbc646292fc8d0c1e98f7eb5969fbf3af412e418ae540acbf17b9a10fbd4d5a"
   },
   "psxrecomp/runtime/src/memory.c": {
@@ -549,11 +549,11 @@
    "upstream_sha256": "cf0522b74a15cf7443ace4b66c629f75a182500c4998e5f514c4d99d7e2abdb5"
   },
   "recomp-ui/src/common/backends/imgui/launcher_c653.inl": {
-   "sha256": "1fc369d7a85be982ca01f670953efebb3bbcbe9ea3e268c17470782462c9f848",
+   "sha256": "8929fe301918df1c1b498203310063fcf58d178085c7b51858533d94a8e96355",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/backends/imgui/launcher_c653_discs.h": {
-   "sha256": "df8f0e4f48d25e945ce77c3dd97c05a9071e9858679709fa021c436811521fa2",
+   "sha256": "fc842d486d182170e62f859324ad3e458d9a15096439e4c52250d2dc7c5a3d7c",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/backends/imgui/launcher_c661.inl": {
@@ -577,11 +577,11 @@
    "upstream_sha256": "bf450b399e6f0c89cc1ecf33ddc9b9b2b3af9abf2797258ea8138b00861a796b"
   },
   "recomp-ui/src/common/launcher_c653_core.cpp": {
-   "sha256": "fe5eab03a09a2c81c41248d7f76953bf25d71da035ca7f1ea0f428b2a86377e7",
+   "sha256": "daf1ec1ab6425ab4d69c038d496aee5753ea1cf52a900c28f07d43d8c5238766",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/launcher_c653_core.h": {
-   "sha256": "0d5be25dc18ba905ba1b65e618e1b6b1b0478e706433dd74a825ffb443603359",
+   "sha256": "42a727f357b8711859aa79de19473334f843dd59bcfc8c48211028391db9b744",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/launcher_debug.c": {
@@ -637,7 +637,7 @@
    "upstream_sha256": null
   },
   "seeds/ghidra_funcs.txt": {
-   "sha256": "3f51f0c269207f83c46efd4382b7b929d6044bf4aca614225d6627419441c1c9",
+   "sha256": "be9e15d1aae52e05b4d19b54d17b384a1ce273b8f4cbfa5e3dd7aaab23ced50b",
    "upstream_sha256": "acfea13964d28165899537ebcda6f60867d251ecd229612a35ae64f58aba806e"
   }
  },

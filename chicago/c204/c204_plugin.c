@@ -239,12 +239,51 @@ static void set_code(uint32_t a, uint32_t want, uint32_t alt) {
     }
     psx_mod_write_code_word(a, want);
 }
+/* C714 (Infrastructure #263, CHI_C714=1, runtime getenv, default OFF): first-person view on foot. Driver 2 (camera.c
+ * PlaceCameraInCar, cameraCarId < 0 = the pedestrian player): eye = Tanner's position + head_pos - 25 (head_pos = the NECK
+ * joint height, motion_c.c), viewer_position.vz = 0 (no forward offset), BuildWorldMatrix from camera_angle (level: vx = the
+ * analog look pitch, 0 on a pad, vy = TurnHead look - baseDir, vz 0). Driver 1's in-car camera FUN_8003D810 (modes 2 / 4)
+ * on foot took the eye from car 0 = Tanner's pelvis + 50, 500 ahead (0x80096A84, the car model's eye) + 250 along the
+ * look, and the orientation from car 0's DRAW matrix 0x800AF6A0, which DrawCar no longer refreshes on foot (W_DRAW nop):
+ * stale heading / tilt of the moment he got out, eye at waist height in front of him (user probe 62 snapshot, C714).
+ * On foot (live play only): car 0's draw matrix 0x800AF6A0 is rebuilt from car 0 +4 (the level heading matrix write_body
+ * keeps every frame) with DrawCar's own formula (c714_drawmat), and 4 immediates of FUN_8003D810 are swapped: forward
+ * 0x80096A84 -> 0, the y base 10 -> -98 (eye = pelvis + 158 = Tanner's neck
+ * 125 + Driver 2's 25 (x 1.32); ground + 329), the look-turn z offsets -250 / +250 -> 0 (the eye stays on Tanner when
+ * looking left / right / back, = Driver 2 vz 0). FOV / look-turn smoothing = Driver 1's in-car code (SetGeomScreen 256,
+ * the 0x80096A74 / 78 head turn = Driver 2 TurnHead). Tanner is not drawn in mode 2 (c204_draw_entry 'eyes', Driver 2).
+ * M8: plain code words (a guest patcher sets / restores them with the on-foot flag). */
+static int c714_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C714"); v = e && *e == '1'; } return v; }
+static int s_c714_bad;
+static void c714_words(int want) {
+    static const uint32_t a[4]  = { 0x8003D85Cu, 0x8003D874u, 0x8003DA80u, 0x8003DA84u };
+    static const uint32_t o[4]  = { 0x8F820314u, 0x2402000Au, 0x2402FF06u, 0x240200FAu };
+    static const uint32_t nw[4] = { 0x24020000u, 0x2402FF9Eu, 0x24020000u, 0x24020000u };
+    if (s_c714_bad) return;
+    for (int i = 0; i < 4; i++) {
+        uint32_t w = rd(a[i]);
+        if (w != o[i] && w != nw[i]) {
+            fprintf(stdout, "driver.personal: C714 code word %08x is %08x (expected %08x / %08x), C714 off\n",
+                    (unsigned)a[i], (unsigned)w, (unsigned)o[i], (unsigned)nw[i]);
+            s_c714_bad = 1;
+            for (int k = 0; k < i; k++) if (rd(a[k]) == nw[k]) psx_mod_write_code_word(a[k], o[k]);
+            return;
+        }
+    }
+    for (int i = 0; i < 4; i++) {
+        uint32_t t = want ? nw[i] : o[i];
+        if (rd(a[i]) != t) psx_mod_write_code_word(a[i], t);
+    }
+}
 static void code_on_foot(int foot) {
+    if (c714_on()) c714_words(foot && rdb(0x80096899u) == 0u);   /* C714: live play only (replay cameras: Driver 1's) */
     set_code(W_JOIN, foot ? W_JOIN_FOOT : W_JOIN_ORIG, foot ? W_JOIN_ORIG : W_JOIN_FOOT);
     set_code(W_DRAW, foot ? 0u : W_DRAW_ORIG, foot ? W_DRAW_ORIG : 0u);
     set_code(W_RULES, foot ? 0u : W_RULES_ORIG, foot ? W_RULES_ORIG : 0u);
 }
+int chi_c726_garage_mute(void);    /* C726 (#271, c701_garage.c): 1 = the Undercover garage runs (CHI_C726): engine silent */
 static void code_sound(int snd) {
+    if (chi_c726_garage_mute()) snd = 2;                 /* C726: the held garage car makes no engine sound (V4.11's garage) */
     set_code(W_IDLE_VOL, snd >= 1 ? W_VOL_OFF : W_IDLE_ORIG, snd >= 1 ? W_IDLE_ORIG : W_VOL_OFF);
     set_code(W_REVS_VOL, snd >= 2 ? W_VOL_OFF : W_REVS_ORIG, snd >= 2 ? W_REVS_ORIG : W_VOL_OFF);
 }
@@ -2714,6 +2753,17 @@ static int shadow_on(void) {
     if (v < 0) { const char* e = getenv("CHI_C204_SHADOW"); v = !(e && *e == '0'); }   /* default on (C262, probe 45) */
     return v;
 }
+/* C716 (Infrastructure #263, user probe 62 'standing Tanner wobbles'; CHI_C716=1, runtime getenv, default OFF): Tanner's
+ * primitives are identical frame to frame (pose / screen hashes, runner i263_fp + CHI_C716_LOG) and the native frame is
+ * steady; only the upscaled Vulkan picture alternated between a bold / spiky and a thin Tanner. Cause: the band packets
+ * set the band's draw area as E3 (top-left 256,240) THEN E4. The renderer sees each command on its own: in frames drawn
+ * into the lower buffer (y 256..495) E3 (256,240) + the frame's old E4 (511,495) = a 255 x 255 'frame-sized' area at a new
+ * origin = its C648 frame-flip test (vkb_set_draw_area): coverage cleared + edge table renewed mid-frame, then again at the
+ * restore -> Tanner's C547 seam-grown copies (PSX_C547_SEAM / PSX_C648_COVER, probe run_env) pass over the already drawn
+ * ground = a bolder Tanner with spikes at sharp corners every other frame (upper-buffer frames: E3 + old E4 is empty ->
+ * no flip -> thin). Fix: E4 before E3 when entering the band (the restore already sends E3 first): no intermediate area
+ * is frame-sized at a new origin in either buffer. Same GPU state on a PS1 (E3 / E4 order is free). */
+static int c716_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C716"); v = e && *e == '1'; } return v; }
 static int s_sh_state;                 /* 0 not checked this level, 1 band area ok, -1 not usable (in use by the game) */
 static int s_sh_used;                  /* the band area holds our pixels (since the last clear) */
 static int s_sh_tex_ok;                /* CARSHAD: 0 not looked up this level, 1 found, -1 none */
@@ -2982,8 +3032,13 @@ static int sh_draw(struct CPUState* cpu, const C204Tanner* t, const int16_t* m, 
         /* window environment: texture window off, draw area = the band, offset so that window row lo = VRAM row SH_Y */
         pk_at[npk] = ptr; pk_len[npk++] = 4;
         wr(ptr + 4u, 0xE2000000u);
+        if (c716_on()) {   /* C716: E4 before E3 (see c716_on): no frame-sized intermediate area at a new origin */
+            wr(ptr + 8u, 0xE4000000u | ((uint32_t)(SH_Y + SH_ROWS - 1) << 10) | (SH_X + SH_W - 1));
+            wr(ptr + 12u, 0xE3000000u | ((uint32_t)SH_Y << 10) | SH_X);
+        } else {
         wr(ptr + 8u, 0xE3000000u | ((uint32_t)SH_Y << 10) | SH_X);
         wr(ptr + 12u, 0xE4000000u | ((uint32_t)(SH_Y + SH_ROWS - 1) << 10) | (SH_X + SH_W - 1));
+        }
         wr(ptr + 16u, 0xE5000000u | ((uint32_t)((SH_Y - lo) & 0x7FF) << 11) | SH_X);
         ptr += 20u;
         /* tileTannerClear: TILE 64 x 128 at 0, 0, black (clipped to the band) */
@@ -3098,8 +3153,10 @@ static uint32_t c680t_lift(uint32_t colour) {
     }
     return out;
 }
+void chi_c701_garage_draw(void);   /* #255 C701 part B (driver_chicago.c, c701_garage.c): the garage arrows */
 static void c204_draw_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
+    chi_c701_garage_draw();                              /* #255: the beta garage's arrows (only while it runs) */
     pal_off();                                           /* 1b: the peds draw right after car 0 */
     if (c204_enabled()) c680_colour(cpu);                /* C680: DrawCar(0)'s colour line when car 0 is not drawn */
     if (!c204_enabled() || s_bad || !tanner_3d() || !s_blk || !s_rcs_ok) return;
@@ -3294,6 +3351,21 @@ static void c204_draw_one(struct CPUState* cpu, const C204Tanner* t, int eyes) {
 out:
     wr(db, ptr);
     if (s_pgxp_live || (shadow >= 0 && c204_pgxp_on())) pgxp_test_seed_gte_sxy(0, 0, 0, 0, 0, 0);   /* (s) no seeded shadow left for the guest */
+    {   /* C716 test aid (#263, CHI_C716_LOG=1): one line per draw = pose / projection / texture state (wobble hunt) */
+        static int lv = -1;
+        if (lv < 0) { const char* e = getenv("CHI_C716_LOG"); lv = e && *e == '1'; }
+        if (lv) {
+            uint32_t hv = 2166136261u, hs = 2166136261u;
+            for (int i = 0; i < s_pose.nverts; i++) {
+                hv = (hv ^ (uint32_t)s_pose.v[i][0]) * 16777619u; hv = (hv ^ (uint32_t)s_pose.v[i][1]) * 16777619u; hv = (hv ^ (uint32_t)s_pose.v[i][2]) * 16777619u;
+                hs = (hs ^ (uint16_t)s_sx[i]) * 16777619u; hs = (hs ^ (uint16_t)s_sy[i]) * 16777619u;
+            }
+            fprintf(stdout, "driver.personal: C716 f%u draw motion %d frame %d dir %d nv %d pose %08x scr %08x drawn %d tex %d spot %d,%d half %d m %d %d %d tr %d %d %d ofs %08x %08x h %08x\n",
+                    (unsigned)rd(FRAME_CTR), tanner_motion(t), t->frame, t->dir, s_pose.nverts, (unsigned)hv, (unsigned)hs, drawn,
+                    s_tex_state, s_spot.x[0], s_spot.y[0], s_spot.half, m[0], m[4], m[8], (int)tr[0], (int)tr[1], (int)tr[2],
+                    (unsigned)gc[24], (unsigned)gc[25], (unsigned)gc[26]);
+        }
+    }
     if (logging() && (rd(FRAME_CTR) & 63u) == 0u)
         fprintf(stdout, "driver.personal: C204 f%u Tanner drawn: %d polygons, motion %d frame %d, depth %d (action %d state %d dir %d) pgxp %d shadow %d (bands %d sprites %d slot %d night %d)\n",
                 (unsigned)rd(FRAME_CTR), drawn, tanner_motion(t), t->frame, (int)tr[2], t->action, t->state, t->dir, s_pgxp_tags,
@@ -4002,8 +4074,15 @@ static int exit_on(void) {
 }
 #define SIREN_W       0x80097080u      /* R1 siren toggle (player cop mode) / horn held */
 #define COP_FLAG      0x80096840u      /* Driver 1's player-cop flag (C157b: from COPF at the level start) */
+static void c714_drawmat(void) {      /* C714: DrawCar 0x8003A698's draw matrix of car 0 (rows 0 / 2 negated; the unscaled one it leaves behind) */
+    static const uint32_t x[5] = { 0xFFFFFFFFu, 0x0000FFFFu, 0u, 0xFFFFFFFFu, 0x0000FFFFu };
+    for (uint32_t k = 0; k < 5u; k++) wr(0x800AF6A0u + 4u * k, rd(CAR0 + 4u + 4u * k) ^ x[k]);
+}
 static void body_write(const Block* b) {
     write_body(&b->t);
+    if (c714_on() && !s_c714_bad && (b->flags & F_FOOT) && b->t.state != C204_ST_GETOUT && b->t.state != C204_ST_GETIN &&
+        rdb(0x80096899u) == 0u)
+        c714_drawmat();                                    /* C714: first-person on foot looks along Tanner's heading */
     if (!exit_on() || b->t.state != C204_ST_GETOUT || b->left_car < 1 || b->left_car > PARK_CAR) return;
     uint32_t l = CAR_OF(b->left_car);                      /* the get-out animation: car 0 = the car (Driver 2's timing) */
     copy_guest(CAR0 + 4u, l + 4u, 0x3Cu);                    /* matrix, position, orientation */

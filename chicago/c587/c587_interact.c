@@ -42,6 +42,13 @@
  * M8: integer state + steppers = guest-portable; the camera / draw transform / SPU writes are host hooks like C528 / C235 / C383. */
 static int c587_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C587"); v = e && *e == '1'; } return v; }
 static int c587_snd_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C587_SND"); v = !(e && *e == '0'); } return v; }
+/* C723 (#272, user probe 64 29.11.: 'the crash sound isn't playing properly', Havana; CHI_C723=1, runtime, default OFF): the sample
+ * upload test below read `at && head differs || tail differs`, so a sample with no slot in this city (at = 0: Havana's special door +
+ * motor, Las Vegas / Rio's lift motor) was copied to SPU address 0 whenever SPU 0 + len - 16 did not hold its tail = once per level:
+ * SPU 0x0000..0x3090 (Havana: special door 9296 B, then motor 12432 B) / 0x2A80 (lift motor 10880 B) = libspu's 0x1000 silent block
+ * + the first 8320 / 6768 B of Driver 1's crash sample (bank 0 s0 at 0x1010, 14096 B): every crash then played the garage door
+ * sound and stopped after 0.8 s (end flag of the door sample at block 323). ON: a slot-less sample is never written. */
+static int c723_587_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C723"); v = e && *e == '1'; } return v; }
 
 /* ---- per-city data (event.c tables; points from MISSIONS.BLK) ---- */
 typedef struct { int32_t x, y, z; int flags, init, fin, vmin, vmax; uint32_t model; } C587Door;
@@ -488,7 +495,9 @@ static void c587_snd_vblank(void) {
     }
     uint32_t at[3] = { at0, at1, at2 };
     for (int k = 0; k < 3; k++)
-        if (at[k] && memcmp(spu + at[k], s587_smp[k], 16) != 0 || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0) {
+        if (c723_587_on() ? at[k] && s587_smp[k] && (memcmp(spu + at[k], s587_smp[k], 16) != 0
+                                                    || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)
+            : (at[k] && memcmp(spu + at[k], s587_smp[k], 16) != 0 || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)) {
             memcpy(spu + at[k], s587_smp[k], s587_len[k]);
             static uint32_t told[2]; if (told[k] != at[k]) { told[k] = at[k];
                 fprintf(stdout, "driver.chicago: C587 %s sample (%u B) at SPU 0x%05X (block 0x%05X..0x%05X)\n", s587_vname[k],

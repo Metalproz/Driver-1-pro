@@ -84,6 +84,54 @@ def sha256_bytes(b: bytes) -> str:
     return hashlib.sha256(b).hexdigest()
 
 
+# ---------------------------------------------------------------------------------------------------------- C711 Quiver
+# C711 (Infrastructure #261, 28.11.): the Quiver Launcher asset. Quiver installs AND updates an app by extracting the
+# release zip into the same folder (one wrapper folder is hoisted; files of the zip overwrite, nothing is deleted;
+# Quiver adds version.txt / installed-build.txt / .quiver-version). So the zip must never carry a file the player's copy
+# changes: no game.toml (disc roster), no bios.cfg (BIOS pick), no settings / saves / Mods state, and no VERSION.txt
+# (= Quiver's version.txt on Windows). The shell seeds game.toml / bios.cfg when missing (main.cpp C711) and the
+# backend removes files an earlier release shipped but this one does not (driver1pro_files.txt, prune_shipped).
+QUIVER_TOP = APP_NAME                                  # one wrapper folder: Quiver hoists it; a manual unzip gets a folder
+QUIVER_NEVER = {"game.toml", "bios.cfg", "settings.toml", "game_options.toml", "input.ini", "keybinds.ini",
+                "version.txt", "installed-build.txt", "selected_executable.txt", "lastplayed.txt", ".quiver-version"}
+
+QUIVER_README = """Driver 1 Pro
+============
+
+Start 'Driver 1 Pro.exe'. On the first start the setup guide gets the free tools (internet, about 290 MB), asks for your
+disc images (Driver; both Driver 2 discs for the four Driver 2 cities) and builds the game once. Then press PLAY.
+
+Updates (Quiver Launcher or a new download unzipped over this folder) keep your saves, settings, Mods choices, disc
+setup and the game built from your discs; the launcher rebuilds only what the update changed.
+Help and source: https://github.com/Metalproz/Driver-1-pro
+"""
+
+
+def quiver_asset_name(version: str) -> str:
+    return "Driver-1-Pro-%s-windows-x64.zip" % version.lstrip("v")
+
+
+def quiver_entries(app, version: str):
+    """[(zip path, bytes)]: the portable app files minus every player-owned name, plus driver1pro_release.txt (the
+    version the backend / shell compare) and driver1pro_files.txt (sha256 + path of every shipped file)."""
+    out = []
+    for rel, data in app:
+        base = rel.rsplit("/", 1)[-1].lower()
+        if "/" not in rel and base in QUIVER_NEVER:
+            continue
+        if rel == "README.txt":
+            data = QUIVER_README.replace("\n", "\r\n").encode()
+        out.append((rel, data))
+    out.append(("driver1pro_release.txt", version.encode() + b"\r\n"))
+    names = {r.lower() for r, _ in out}
+    clash = sorted(n for n in names if "/" not in n and n in QUIVER_NEVER)
+    if clash:
+        raise SystemExit("refused: the Quiver asset would overwrite player files %s" % clash)
+    lst = "".join("%s  %s\r\n" % (sha256_bytes(d), r) for r, d in sorted(out))
+    out.append(("driver1pro_files.txt", lst.encode()))
+    return [(QUIVER_TOP + "/" + r, d) for r, d in out]
+
+
 def repo_files(repo: str, worktree: bool):
     """[(relpath, bytes)] of the repository snapshot."""
     if worktree:
@@ -123,7 +171,11 @@ def main() -> int:
     ap.add_argument("--version", default="")
     ap.add_argument("--worktree", action="store_true")
     ap.add_argument("--private-re", help="file holding the personal-string regex (one line), see PRIVATE above")
+    ap.add_argument("--quiver", action="store_true", help="C711: write only the Quiver Launcher asset "
+                    "Driver-1-Pro-<version>-windows-x64.zip (update-safe layout, see quiver_entries)")
     a = ap.parse_args()
+    if a.quiver and not re.fullmatch(r"v?\d+\.\d+\.\d+([.-][0-9A-Za-z.]+)?", a.version or ""):
+        raise SystemExit("--quiver needs --version like 0.2.0 (the GitHub release tag without spaces)")
     pat = os.environ.get("D1P_PRIVATE_RE", "")
     if a.private_re:
         pat = open(a.private_re, encoding="utf-8").read().strip()
@@ -182,6 +234,10 @@ def main() -> int:
         st["assets"][name] = {"sha256": sha256_bytes(b), "size": len(b), "files": len(entries)}
         print("%s: %d files, %.1f MB, sha256 %s" % (name, len(entries), len(b) / 1e6, sha256_bytes(b)[:16]))
 
+    if a.quiver:
+        write_zip(quiver_asset_name(version), quiver_entries(app, version))
+        open(os.path.join(a.out, "release_manifest.json"), "w", encoding="utf-8").write(json.dumps(st, indent=1) + "\n")
+        return 0
     inst = [("Install Driver 1 Pro.bat", blob["install/setup/Install Driver 1 Pro.bat"]),
             ("README.txt", README.replace("\n", "\r\n").encode())]
     for f in ("install.ps1", "uninstall.ps1", "Uninstall Driver 1 Pro.bat"):

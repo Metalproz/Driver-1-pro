@@ -12,5 +12,7 @@ static const C653DiscProfile kC653Discs[] = {
     {"d2_disc1", "Driver 2 (USA) (Disc 1) (v1.1)", "SLUS-01161", "SLUS_01161", "SLUS_011.61", "22ad964346ecddf6be1089a42e84730c", "390b80b6c39be0d15fec8a8fb389c907", 0},
     {"d2_disc2", "Driver 2 (USA) (Disc 2) (v1.1)", "SLUS-01318", "SLUS_01318", "SLUS_013.18", "22ad964346ecddf6be1089a42e84730c", "d86b5e6235d30eddd653509b3182d5b6", 0},
     {"d1demo", "Euro Demo 43 (Europe)", "SCED-01153", "FUTURE_43", "SCED_011.53", "91e70218d24347fc4dd7b1309ca99889", "", 1},
+    {"d1beta411", "Driver beta V4.11", "SLES-01816", "SLES_018.16", "SLES_018.16", "a8364dd61f066a13b7d6408959481446", "", 1},
+    {"d1demo44", "Euro Demo 44 (Europe)", "SCED-01818", "FUTURE44", "SCED_018.18", "91e70218d24347fc4dd7b1309ca99889", "", 1},
 };
 static const int kC653DiscCount = (int)(sizeof(kC653Discs) / sizeof(kC653Discs[0]));

@@ -1200,6 +1200,52 @@ static void c601_sky_halve(uint32_t p, uint32_t start) {
         fflush(stdout);
     }
 }
+/* C725 (Infrastructure #270 29.11., user probe 64 'Havana: the distant bottom half of the sky is darker in one direction and
+ * not in another; it depends on where you look'): C380 / C601 halve Driver 2's reflection band (sky.c PlotHorizonMDL: colour
+ * / 2 for the last 8 polygons of each dome quadrant) by walking BACK from the primitive pointer at FUN_8002A084's entry, and
+ * that walk stops at the first packet that is not an FT4. Depending on the view direction other packets sit between the dome
+ * and that point (Havana's page-8 shore / sea quads incl. FT3s; in missions also the ped drawer FUN_8005DB30, which
+ * FUN_00025748 runs between DrawSkyDome and FUN_8002A084) -> the walk never reaches the dome -> the band under the skyline is
+ * drawn at full brightness in some directions and at half in others (GPU frames at the malecon, Take a Ride: reflection quads
+ * at 128 at headings 0 / 30 / 210 / 240 / 330 in different runs, at 64 elsewhere).
+ * CHI_C725=1 (runtime, default OFF): the frame's packets are parsed FORWARD from the buffer start to the pointer (every
+ * packet = tag word with its length; nothing is skipped by type) and every reflection quad of the sky page (FT4, panorama
+ * rows v <= 126, texture running upward on screen; the rest of page 8 holds other textures) is halved, as C380 / C601 do
+ * for the dome run they find. Whatever the dome shares the buffer with (peds, sea / shore quads, world) no longer matters.
+ * CHI_C725_DEBUG=1: one log line per 120 frames. Host-only like C380 (M8: a colour byte per dome polygon in the C76D branch). */
+static int c725_on(void) { static int v = -1; if (v < 0) v = c364_sw("CHI_C725"); return v; }
+static uint32_t c725_skypage(void) {                    /* the sky's texture page (LoadSky: tpage word 0x800974F8, VRAM 512,0) */
+    uint32_t t = psx_mod_read_half(0x800974F8u) & 0x1Fu;
+    return t ? t : 8u;
+}
+static int c725_refl(uint32_t q, uint32_t page) {        /* a sky-row FT4 of the sky page whose texture runs upward = reflection */
+    if ((psx_mod_read_half(q + 22u) & 0x1Fu) != page) return 0;
+    int32_t v0 = psx_mod_read_byte(q + 13u), v2 = psx_mod_read_byte(q + 29u);
+    int32_t y0 = (int16_t)psx_mod_read_half(q + 10u), y2 = (int16_t)psx_mod_read_half(q + 26u);
+    return (v2 - v0) * (y2 - y0) < 0 && v0 <= 126 && v2 <= 126;
+}
+static void c725_sky_halve(uint32_t start, uint32_t end) {
+    /* one forward pass over the frame's packets so far: every reflection quad of the sky page (rows v <= 126 = the dome's
+     * panorama; the rest of page 8 holds other textures) is halved, wherever it sits in the buffer */
+    uint32_t page = c725_skypage();
+    int packets = 0, halved = 0;
+    for (uint32_t a = start; a + 4u <= end && packets < 40000; packets++) {
+        uint32_t n = psx_mod_read_word(a) >> 24;
+        if (n == 9u && (psx_mod_read_byte(a + 7u) & 0xFCu) == 0x2Cu && a + 40u <= end && c725_refl(a, page)) {
+            uint32_t c = psx_mod_read_word(a + 4u);
+            psx_mod_write_word(a + 4u, (c & 0xFF000000u) | ((c >> 1) & 0x007F7F7Fu));
+            halved++;
+        }
+        a += 4u * (n + 1u);
+    }
+    static int dbg = -1; if (dbg < 0) dbg = c364_sw("CHI_C725_DEBUG");
+    static uint32_t k;
+    if (dbg && (k++ % 120u) == 0u) {
+        fprintf(stdout, "driver.chicago: C725 sky: %d packets parsed, %d reflection quads halved (sky page %u), ped flag %u\n",
+                packets, halved, (unsigned)page, (unsigned)psx_mod_read_word(0x800970D0u));
+        fflush(stdout);
+    }
+}
 static void c380_sky_halve(void) {
     if (!c380_on() || !s_c380_skyb_live || d2_city() < 0 || c380_t("nohalve")) return;
     static uint32_t lastfc = 0xFFFFFFFFu;
@@ -1208,6 +1254,7 @@ static void c380_sky_halve(void) {
     lastfc = fc;
     uint32_t db = psx_mod_read_word(0x80097530u), p = psx_mod_read_word(db), start = psx_mod_read_word(db + 8u);
     if (p < start + 16u) return;
+    if (c725_on()) { c725_sky_halve(start, p); return; }   /* C725 (#270): forward parse, independent of what follows */
     if ((psx_mod_read_word(p - 16u) >> 24) == 3u && (psx_mod_read_byte(p - 9u) & 0xFCu) == 0x60u) p -= 16u;   /* the fill TILE */
     if (c601_on()) { c601_sky_halve(p, start); return; }   /* C601 (#200) */
     uint32_t tp = 0xFFFFFFFFu; int n = 0, halved = 0;

@@ -18,7 +18,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBES = os.path.join(HERE, "..", "probes.json")
 OUT = os.path.join(HERE, "defaults.env")
-DEFAULT_PROBE = "d2 cities 60"   # Strategy 26.11.: the probe the user approved last
+DEFAULT_PROBE = "d2 cities 67"   # #279 29.11.: the probe the user released as Driver 1 Pro 0.2.0
 # test / review aids that never ship (they also stay out of probes' run_env; listed as a guard)
 NEVER = ("CHI_C653_FRESH", "CHI_C653_TEST_PRELAUNCH", "CHI_C653_DIAG", "CHI_C653_SAFE", "CHI_C642_FORCE", "CHI_C642_LOG",
          "CHI_C650_PICK", "CHI_C650_LOG", "CHI_START", "CHI_TEST_BUILD", "PSX_NO_LAUNCHER")

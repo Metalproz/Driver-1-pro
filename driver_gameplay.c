@@ -1580,7 +1580,11 @@ static void c217_vblank(int xd) {
  * (32000) gets radius a1 = -0x7FFFFFF0 at the cull_objects entry = its frustum test fails, Driver 1's own 'culled' (-1). It appears
  * when its true depth fits, the C610 rule for every class. Driver 1 / Extra draw off: nothing. Host-only (M8: a depth term in the
  * same cull_objects rewrite as C217, ~6 words). */
-static int c679_depth_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C679_DEPTH"); v = e && *e == '1'; } return v; }
+/* #264 (28.11., user probe 62: far trees / structures slide with the camera): CHI_C679_DEPTH=2 = the same cut by the HORIZONTAL
+ * distance from the camera (dx^2 + dz^2 > CHI_C679_ZCUT^2) instead of the view depth: a non-building object appears / disappears
+ * whole at one stable distance whatever the view direction (inside 32000 its depth <= 32000 and any on-screen part stays inside
+ * the GTE's 16-bit IR: no saturation). '1' = #235's depth rule. Host-only (M8: ~10 words in C217's cull_objects rewrite). */
+static int c679_depth_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C679_DEPTH"); v = e && (*e == '1' || *e == '2') ? *e - '0' : 0; } return v; }
 static uint32_t s_c679_cut;
 /* C678 r2 (Infrastructure #235, Strategy Q1 26.11.): another car the chase camera sits in / on (user 200010: the police car under
  * the camera) is cut by the near plane into dark wedges that expose the glows / pools behind it. With CHI_C678=1 DrawCar's own
@@ -1588,6 +1592,51 @@ static uint32_t s_c679_cut;
  * its box in car space (|x| < CHI_C678_BX 450, |z| < _BZ 800, from _BYD 300 below to _BYU 1100 above its centre; draw matrix
  * 0x800AF6A0 + 32 x car): DrawCar then returns before body, lights, pools (Driver 1's own culled path, as off screen).
  * Host-only (M8: the same box test before DrawCar's cull call, ~25 words). */
+/* C712 (Infrastructure #262 28.11., user probe 62: no cars at all, traffic + the parked own car): r2 above read the draw matrix
+ * 0x800AF6A0 + 32 x car, but DrawCar FUN_8003A698 writes it only AFTER this cull call passes. On a fresh level it is zero ->
+ * local 0 0 0 = 'camera inside' -> culled -> never written -> every car but car 0 hidden for good (#235's gates had cars
+ * drawn before the hide was on). CHI_C712=1 (runtime, default OFF): the box test uses the matrix DrawCar is about to write,
+ * built from the car record (+4..+0x14: ~w0, w1 ^ 0xFFFF, w2, ~w3, w4 ^ 0xFFFF; MINIS >> 2); an all-zero orientation never
+ * hides. Runner check: c712_cars (fresh zeroed table, in the car + on foot). */
+/* C720 (Infrastructure #270 28.11., user probe 64 snapshot 223138: 'cars really close to the camera that I pass are not
+ * drawn, there's supposed to be a car next to me'): C678's box (450 x 800 half, 1100 above the origin) is ~2.4 x a car's
+ * width, 1.5 x its length and reaches 1100 up, so a car BESIDE / just in front of the chase camera counted as 'camera
+ * inside' (user RAM: cop car 6, 915 from the camera, camera at car-space x -171 / 302 above / z 642 = 120 past its
+ * bumper, outside the body -> hidden). CHI_C720=1 (runtime, default OFF; within CHI_C678=1) = Driver 2's own rule
+ * (REDRIVER2 cars.c DrawCar: return when the camera lies inside the car's oBox; handling.c initOBox: oBox = the model's
+ * colBox half sizes centred on the body): the camera is inside only when |x| < half width, |z - cz| < half length and
+ * it is between the road and the roof in the car's own frame (record matrix, as C712; never the stale draw matrix). Sizes =
+ * the box words the engine already uses for the car (car-car box: CBXT[model] {hx, hz, cz} models 1-4, the special SPBX /
+ * SPBZ / SPBO, a car Tanner left CBXT[0] / PBX / PBZ; zero = Driver 1's 186 x 520); road = the model's rest height (COS
+ * row + 66, the C232 rule), roof = max(rest height, CHI_C720_TOP 200) above the origin (car meshes: Driver 1 roofs 89-190,
+ * Driver 2 cars 112-195, buses 230-270 with rest heights >= 330); MINIS: the words are already / 4 (C252), the rest / 4.
+ * CHI_C720_M = margin added to every half size (default 0 = Driver 2 exact). The light fade of C678 (driver_chicago.c)
+ * is unchanged. Host-only (M8: the same ~35-word box test before DrawCar's cull call, words already in the zero block). */
+static int c720_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C720"); v = e && *e == '1'; } return v; }
+static void c720_box(uint32_t cb, int minis, int32_t* hx, int32_t* hy, int32_t* hz, int32_t* cz) {
+    uint32_t m = psx_mod_read_byte(cb + 2u) & 7u;
+    int32_t w = 0, l = 0, c = 0;
+    if (m >= 1u && m <= 4u) {
+        w = (int16_t)psx_mod_read_half(0x80093770u + 8u * m); l = (int16_t)psx_mod_read_half(0x80093772u + 8u * m);
+        c = (int16_t)psx_mod_read_half(0x80093774u + 8u * m);
+    } else if (m == 5u) {
+        w = (int32_t)psx_mod_read_word(0x800933ACu); l = (int32_t)(psx_mod_read_word(0x800933B0u) & 0xFFFFu);
+        c = -(int32_t)psx_mod_read_word(0x800933B4u); if (minis) c /= 4;
+    } else if (m == 0u) {
+        w = (int16_t)psx_mod_read_half(0x80093770u); l = (int16_t)psx_mod_read_half(0x80093772u);
+        c = (int16_t)psx_mod_read_half(0x80093774u);
+        if (w <= 0) { w = (int32_t)psx_mod_read_word(0x80093384u); l = (int32_t)psx_mod_read_word(0x80093388u); }
+    }
+    int32_t lo = minis ? 4 : 40, hi = minis ? 400 : 1600;
+    *hx = w > lo && w < hi ? w : (minis ? 186 / 4 : 186);
+    *hz = l > lo && l < 2 * hi ? l : (minis ? 520 / 4 : 520);
+    *cz = c > -hi / 2 && c < hi / 2 ? c : 0;
+    int32_t r = (int16_t)psx_mod_read_half(0x800A0E20u + 100u * m + 66u);
+    if (r < 0) r = -r;
+    if (r < 90 || r > 800) r = r > 800 ? 800 : 90;
+    *hy = minis ? r / 4 : r;
+}
+static int c712_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C712"); v = e && *e == '1'; } return v; }
 static int c678_hide_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C678"); v = e && *e == '1'; } return v; }
 static uint32_t s_c678_hidden;
 static int c678_envi(const char* n, int d) { const char* e = getenv(n); return e && *e ? atoi(e) : d; }
@@ -1602,10 +1651,51 @@ static void c678_hide(struct CPUState* cpu) {
         if (bx < 0) { bx = c678_envi("CHI_C678_BX", 450); bz = c678_envi("CHI_C678_BZ", 800); byd = c678_envi("CHI_C678_BYD", 300); byu = c678_envi("CHI_C678_BYU", 1100); }
         int64_t v[3], l[3];
         for (uint32_t i = 0; i < 3u; i++) v[i] = (int64_t)(int32_t)psx_mod_read_word(0x8008A8F0u + 4u * i) - (int32_t)psx_mod_read_word(o + 4u * i);
-        uint32_t mb = 0x800AF6A0u + 32u * k;
+        int16_t mm[9];
+        if (c720_on()) {                 /* C720: Driver 2's oBox rule with the car's real box, record matrix unscaled */
+            uint32_t w[5];
+            for (uint32_t i = 0; i < 5u; i++) w[i] = psx_mod_read_word(cb + 4u + 4u * i);
+            w[0] = ~w[0]; w[1] ^= 0xFFFFu; w[3] = ~w[3]; w[4] ^= 0xFFFFu;
+            int nz = 0;
+            for (uint32_t i = 0; i < 9u; i++) { mm[i] = (int16_t)(w[i >> 1] >> (16u * (i & 1u))); nz |= mm[i]; }
+            if (!nz) return;             /* no orientation (unused slot): never hide */
+            int minis = psx_mod_read_word(0x8009D8E0u) != 0u;
+            int32_t hx, hy, hz, cz;
+            c720_box(cb, minis, &hx, &hy, &hz, &cz);
+            static int mg = -1000000, top;
+            if (mg == -1000000) { mg = c678_envi("CHI_C720_M", 0); top = c678_envi("CHI_C720_TOP", 200); }
+            int32_t hyt = hy > (minis ? top / 4 : top) ? hy : (minis ? top / 4 : top);   /* roof (y up = negative) */
+            hx += mg; hy += mg; hz += mg; hyt += mg;
+            for (uint32_t j = 0; j < 3u; j++) {
+                int64_t a = 0;
+                for (uint32_t i = 0; i < 3u; i++) a += (int64_t)mm[3u * i + j] * v[i];
+                l[j] = a >> 12;      /* real world units in the car's frame (the matrix is a pure rotation here) */
+            }
+            if (l[0] > -hx && l[0] < hx && l[2] - cz > -hz && l[2] - cz < hz && l[1] > -hyt && l[1] < hy) {
+                cpu->gpr[5] = (uint32_t)-0x7FFFFFF0;
+                uint32_t c720_n = ++s_c678_hidden;
+                if ((c720_n & (c720_n - 1u)) == 0u)
+                    fprintf(stdout, "driver.personal: C720 car %u hidden (camera inside its body: local %d %d %d, box x %d y -%d..%d z %d cz %d): %u\n",
+                            (unsigned)k, (int)l[0], (int)l[1], (int)l[2], (int)hx, (int)hyt, (int)hy, (int)hz, (int)cz, s_c678_hidden);
+            }
+            return;
+        }
+        if (c712_on()) {                 /* C712: DrawCar's own matrix, built from the car record as DrawCar does */
+            uint32_t w[5];
+            for (uint32_t i = 0; i < 5u; i++) w[i] = psx_mod_read_word(cb + 4u + 4u * i);
+            w[0] = ~w[0]; w[1] ^= 0xFFFFu; w[3] = ~w[3]; w[4] ^= 0xFFFFu;
+            int nz = 0;
+            for (uint32_t i = 0; i < 9u; i++) { mm[i] = (int16_t)(w[i >> 1] >> (16u * (i & 1u))); nz |= mm[i]; }
+            if (!nz) return;             /* no orientation (unused slot): never hide */
+            if (psx_mod_read_word(0x8009D8E0u) != 0u)
+                for (uint32_t i = 0; i < 9u; i++) mm[i] = (int16_t)(mm[i] >> 2);   /* MINIS, as DrawCar shifts it */
+        } else {
+            uint32_t mb = 0x800AF6A0u + 32u * k;
+            for (uint32_t i = 0; i < 9u; i++) mm[i] = (int16_t)psx_mod_read_half(mb + 2u * i);
+        }
         for (uint32_t j = 0; j < 3u; j++) {
             int64_t a = 0;
-            for (uint32_t i = 0; i < 3u; i++) a += (int64_t)(int16_t)psx_mod_read_half(mb + 6u * i + 2u * j) * v[i];
+            for (uint32_t i = 0; i < 3u; i++) a += (int64_t)mm[3u * i + j] * v[i];
             l[j] = a >> 12;
         }
         if (l[0] > -bx && l[0] < bx && l[2] > -bz && l[2] < bz && l[1] > -byu && l[1] < byd) {
@@ -1626,11 +1716,17 @@ static void c679_cull_entry(struct CPUState* cpu, uint32_t address) {
     if (o < 0x80000000u || o >= 0x80200000u) return;
     static int32_t zcut = -1;
     if (zcut < 0) { const char* e = getenv("CHI_C679_ZCUT"); zcut = e && *e ? atoi(e) : 32000; }
-    int64_t z = 0;
-    for (uint32_t i = 0; i < 3u; i++)
-        z += (int64_t)(int16_t)psx_mod_read_half(0x800BBE84u + 12u + 2u * i) *
-             ((int32_t)psx_mod_read_word(o + 4u * i) - (int32_t)psx_mod_read_word(0x8008A8F0u + 4u * i));
-    if ((z >> 12) <= zcut) return;
+    if (c679_depth_on() == 2) {          /* #264: horizontal distance (stable whatever the view direction) */
+        int64_t dx = (int64_t)(int32_t)psx_mod_read_word(o) - (int32_t)psx_mod_read_word(0x8008A8F0u);
+        int64_t dz = (int64_t)(int32_t)psx_mod_read_word(o + 8u) - (int32_t)psx_mod_read_word(0x8008A8F8u);
+        if (dx * dx + dz * dz <= (int64_t)zcut * zcut) return;
+    } else {
+        int64_t z = 0;
+        for (uint32_t i = 0; i < 3u; i++)
+            z += (int64_t)(int16_t)psx_mod_read_half(0x800BBE84u + 12u + 2u * i) *
+                 ((int32_t)psx_mod_read_word(o + 4u * i) - (int32_t)psx_mod_read_word(0x8008A8F0u + 4u * i));
+        if ((z >> 12) <= zcut) return;
+    }
     cpu->gpr[5] = (uint32_t)-0x7FFFFFF0;
     s_c679_cut++;
 }

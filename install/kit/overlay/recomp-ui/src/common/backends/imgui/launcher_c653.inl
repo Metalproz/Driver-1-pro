@@ -534,7 +534,8 @@ static const C653DiscProfile* prof_of_slot(int slot) {
     return i >= 0 ? &kC653Discs[i] : nullptr;
 }
 static const char* slot_name(int slot) {
-    static const char* n[c653::kSlots] = {"Driver disc", "Driver 2 - disc 1", "Driver 2 - disc 2", "Bonus disc"};
+    static const char* n[c653::kSlots] = {"Driver disc", "Driver 2 - disc 1", "Driver 2 - disc 2", "Bonus disc",
+                                         "Bonus disc (beta V4.11)", "Bonus disc (Euro Demo 44)"};   // C702 (#252)
     return (slot >= 0 && slot < c653::kSlots) ? n[slot] : "disc";
 }
 static int needed_discs() { return std::max(1, std::min(3, c653::cfg().require_discs)); }
@@ -782,6 +783,37 @@ static std::string bios_value(LauncherModel* m) {
     for (const char* q = b; *q; ++q) if (*q == '/' || *q == '\\') b = q + 1;
     return std::string("your BIOS file ") + b + (m->setup_bios_ok ? "" : " - not usable");
 }
+// C702 (Infrastructure #256, user 27.11.): the main screen's disc card also lists the optional bonus discs (Driver beta
+// V4.11, Euro Demo 43, Euro Demo 44): each marked optional; a missing one is drawn greyed with a short note of what it
+// adds; never part of status_of() (a missing or wrong bonus disc never blocks 'Ready to play'). CHI_C702=1 (run_env);
+// default OFF = the card as before.
+static bool c702_on() { static const bool v = c674_env_on("CHI_C702"); return v; }
+static float c702_bonus_rows(ImDrawList* dl, ImVec2 a, float rw, float y) {
+    struct Row { int slot; const char* name; const char* adds; };
+    static const Row rows[3] = {
+        {4, "Driver beta V4.11", "the cut cutscene, beta music, skies and cars"},
+        {3, "Euro Demo 43", "the beta Buick and the night-rain sky"},
+        {5, "Euro Demo 44", "three beta cars and the rain sky"},
+    };
+    const ImU32 grey_name = IM_COL32(125, 125, 125, 255), grey_note = IM_COL32(105, 105, 105, 255);
+    dl->AddLine(add(a, ImVec2(20, y - 6)), add(a, ImVec2(rw - 20, y - 6)), LINE);
+    text_at(dl, f_bold, 17.0f, add(a, ImVec2(24, y + 4)), TXT, "Bonus discs");
+    const ImVec2 hs = text_size(f_bold, 17.0f, "Bonus discs");
+    text_at(dl, f_small, 14.5f, add(a, ImVec2(24 + hs.x + 8, y + 6)), MUTED, "optional");
+    y += 34;
+    for (const Row& r : rows) {
+        const ImVec2 p = add(a, ImVec2(20, y));
+        const bool ok = disc_ok(r.slot), bad = g.chk[r.slot].state == c653::DISC_BAD;
+        mark(dl, add(p, ImVec2(14, 13)), 10, ok ? M_OK : bad ? M_WARN : M_EMPTY);
+        text_at(dl, f_bold, 15.5f, add(p, ImVec2(38, 1)), ok || bad ? TXT : grey_name, r.name);
+        const std::string note = ok ? std::string("Unlocks ") + r.adds
+                                    : bad ? "wrong disc: " + g.chk[r.slot].headline
+                                          : std::string("Add it for ") + r.adds;
+        text_at(dl, f_small, 13.5f, add(p, ImVec2(38, 21)), ok ? MUTED : bad ? WARN : grey_note, note.c_str(), rw - 78);
+        y += 40;
+    }
+    return y + 6;
+}
 static void draw_main(LauncherModel* m, ImVec2 o, float W, float H) {
     ImDrawList* dl = ImGui::GetWindowDrawList();
     const float left = 46, top = 130;
@@ -833,7 +865,12 @@ static void draw_main(LauncherModel* m, ImVec2 o, float W, float H) {
     // right: your discs card
     const float rx = left + colw + 40, rw = W - rx - 46;
     if (rw > 260) {
-        const ImVec2 a = add(o, ImVec2(rx, top)), b = add(a, ImVec2(rw, c674_on() ? 300.0f : 392.0f + 46.0f));   // C674: no city list
+        // C702: the optional bonus disc rows (c702_bonus_rows: line + heading 34 + 3 rows x 40 + 6 = 160). C727 (#270, user
+        // probe 65): the C674 card (no city list) had only 120 of them -> Euro Demo 44's row sat below the panel's border;
+        // the city-list card keeps 120 (its city block's spare room takes the rest).
+        const float bonus_h = c702_on() ? (c674_on() ? 166.0f : 120.0f) : 0.0f;
+        const ImVec2 a = add(o, ImVec2(rx, top)),
+                     b = add(a, ImVec2(rw, (c674_on() ? 300.0f : 392.0f + 46.0f) + bonus_h));   // C674: no city list
         panel_box(dl, a, b, YEL);
         text_at(dl, f_h2, 23.0f, add(a, ImVec2(24, 16)), YEL, "YOUR DISCS");
         float y = 60;
@@ -843,6 +880,7 @@ static void draw_main(LauncherModel* m, ImVec2 o, float W, float H) {
         }
         disc_row(dl, add(a, ImVec2(20, y)), rw - 40, bios_ok(m) ? M_OK : M_BAD, "BIOS", bios_value(m).c_str());
         y += 66;
+        if (c702_on()) y = c702_bonus_rows(dl, a, rw, y);
         if (c674_on()) return;   // C674: no city list (no "8 cities" idea)
         dl->AddLine(add(a, ImVec2(20, y)), add(a, ImVec2(rw - 20, y)), LINE);
         text_at(dl, f_bold, 17.0f, add(a, ImVec2(24, y + 12)), TXT, "Cities");
@@ -1476,8 +1514,11 @@ static void draw(LauncherModel* m, const LauncherTheme& th) {
     } else {
         draw_page(m, o, S.x, S.y);
     }
-    footer(o, S.x, S.y, g.view == V_WIZARD && !c653::install_mode() ? "Disc setup can be opened again from the main screen"
-                                                                      : "");
+    {   // driver_personal C711: the launcher's one plain line when this PC has no usable Vulkan (main.cpp D1P_C711_NOTE)
+        const char* c711_note = std::getenv("D1P_C711_NOTE");
+        footer(o, S.x, S.y, g.view == V_WIZARD && !c653::install_mode() ? "Disc setup can be opened again from the main screen"
+                                                                          : (c711_note ? c711_note : ""));
+    }
     // the framework's own dialogs (BIOS mismatch, skip-launcher confirm, restore defaults, file browser fallback)
     draw_bios_confirm_modal(m, g_dt);
     draw_bios_play_modal(m, g_dt);

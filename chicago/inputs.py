@@ -51,6 +51,14 @@ PROFILES = {
     # the Miami night-rain sky are built from it at install time (build_package d1demo_outputs -> polish_d1demo.py), never shipped.
     "d1demo": dict(title="Euro Demo 43 (Europe)", volume="FUTURE_43", exe=("SCED_011.53", "91e70218d24347fc4dd7b1309ca99889"),
                    image_md5=None, cache="euro_demo_43", optional=True),
+    # C702 (Infrastructure #252 27.11., user: the three Driver 1 beta builds are OPTIONAL inputs; nothing beta-derived ships):
+    # V4.11 beta (late PAL build, volume SLES_018.16 like the retail PAL disc: the boot exe md5 tells them apart) and Euro
+    # Demo 44 (its demo-menu exe is byte-identical to Demo 43's; the volume tells them apart). Read at Prepare only
+    # (beta_discs.py -> setup cache), never shipped. Without them everything behaves as before.
+    "d1beta411": dict(title="Driver beta V4.11", volume="SLES_018.16", exe=("SLES_018.16", "a8364dd61f066a13b7d6408959481446"),
+                      image_md5=None, cache="driver_beta_v411", optional=True),
+    "d1demo44": dict(title="Euro Demo 44 (Europe)", volume="FUTURE44", exe=("SCED_018.18", "91e70218d24347fc4dd7b1309ca99889"),
+                     image_md5=None, cache="euro_demo_44", optional=True),
 }
 
 # input name (= the old chicago/work file name) -> (discs to read it from, in order; disc path; size; md5)
@@ -112,7 +120,8 @@ def _norm(p: str) -> str:
 
 
 # --- registry ---------------------------------------------------------------------------------
-SERIAL_KEYS = {"SLUS-00842": "d1", "SLUS-01161": "d2_disc1", "SLUS-01318": "d2_disc2", "SCED-01153": "d1demo"}
+SERIAL_KEYS = {"SLUS-00842": "d1", "SLUS-01161": "d2_disc1", "SLUS-01318": "d2_disc2", "SCED-01153": "d1demo",
+               "SLES-01816": "d1beta411", "SCED-01818": "d1demo44"}   # C702: the two new optional beta discs
 KEY_SERIALS = {v: k for k, v in SERIAL_KEYS.items()}
 
 

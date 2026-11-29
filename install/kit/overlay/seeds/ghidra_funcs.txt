@@ -1104,3 +1104,6 @@
 0x80074F6C
 # driver_personal C545E (#186, window #194): event drawer depth-array base cave (exe_patches c545e_seeds, CHI_C545E_EXE)
 0x80093B34
+# driver_personal C679 r3 (#264 / #267 window, probe 64): FAR-path half-scale transform caves (exe_patches c679_seeds, CHI_C679_EXE=3 default)
+0x8004F638
+0x800822A8

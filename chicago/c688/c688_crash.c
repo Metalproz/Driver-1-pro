@@ -59,12 +59,23 @@ static void c688c_key(uint32_t v, uint32_t d, uint32_t fc) {
     spu_write(v < 16u ? 0x1F801D88u : 0x1F801D8Au, 1u << (v & 15u));
 }
 /* every vblank (after c669_vblank) and at every car-car SAT pair (after c669_step) */
+/* C723 (#272, CHI_C723=1, runtime, default OFF): the stall test (frame counter stopped = pause / level end) counted EVERY call, also the
+ * car-car SAT pairs inside one GlobalTimeStep (chi_c669_sat): > 8 pairs in a frame (traffic near the player) = 'stall' -> the hold was
+ * released in the frame of the key-on and the next Driver 1 request restarted the crash (user probe 64, Havana wall scrape: 10 of 13
+ * crashes cut after 0.3 .. 1.3 s). ON: counted per vblank only, as C669's own stall. */
+static int c723_688_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C723"); v = e && *e == '1'; } return v; }
 static void c688_crash_step(void) {
     if (!c688c_on()) return;
     uint32_t fc = psx_mod_read_word(0x800970D8u);
-    s688c_stall = fc == s688c_lastfc ? s688c_stall + 1u : 0u;
-    s688c_lastfc = fc;
-    if (!psx_mod_game_started() || s581_hold || s688c_stall > 8u) { c688c_release(); s688c_d = 0xFFFFFFFFu; return; }
+    if (!(c723_688_on() && s669_in_sat)) {
+        s688c_stall = fc == s688c_lastfc ? s688c_stall + 1u : 0u;
+        s688c_lastfc = fc;
+    }
+    if (!psx_mod_game_started() || s581_hold || s688c_stall > 8u) {
+        if (s688c_hold && c688c_log()) fprintf(stdout, "driver.chicago: C688C f%u released (%s)\n", (unsigned)fc,
+                                               s581_hold ? "C581 hold" : s688c_stall > 8u ? "stall" : "not started");
+        c688c_release(); s688c_d = 0xFFFFFFFFu; return;
+    }
     uint32_t cm = psx_mod_read_word(C581_CH2) & 0xFFFFFFu;
     if (cm) { uint32_t v = 0; while (v < 24u && !(cm & (1u << v))) v++; if (v < 24u) s688c_v = v; }
     /* a key-on of the crash sample on channel 2's voice (Driver 1 / C581 / ours) = the crash now playing, at channel 2's position */
@@ -76,9 +87,15 @@ static void c688_crash_step(void) {
     for (uint32_t i = 0; i < n; i++)
         if (ev[i].seq >= s688c_seq && ev[i].kind == SPU_EV_KEYON && ev[i].voice == s688c_v && s0 && ev[i].addr == s0) keyed = 1;
     s688c_seq = tot;
-    if (keyed) { c688c_read(s688c_pos); s688c_d = c688c_dist(s688c_pos); s688c_keyfc = fc; }
+    if (keyed) {
+        c688c_read(s688c_pos); s688c_d = c688c_dist(s688c_pos); s688c_keyfc = fc;
+        if (c688c_log()) fprintf(stdout, "driver.chicago: C688C f%u crash key-on seen at %u units (hold %d, mask %06X)\n", (unsigned)fc,
+                                 (unsigned)s688c_d, s688c_hold, (unsigned)(psx_mod_read_word(C581_CH2) & 0xFFFFFFu));
+    }
     int playing = !c581_ended(s688c_v);
     if (!playing || s688c_d >= C688C_AUD) {               /* nothing audible to protect: Driver 1's / C669's rule */
+        if (s688c_hold && c688c_log()) fprintf(stdout, "driver.chicago: C688C f%u released (%s, d %u)\n", (unsigned)fc,
+                                               playing ? "out of range" : "voice ended", (unsigned)s688c_d);
         c688c_release();
         return;
     }

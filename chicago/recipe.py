@@ -71,6 +71,25 @@ PRODUCT_RULES = [
                    "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_C651_PICKUP": "1"}},
                   {"cwd": "design/lowpoly", "cmd": ["make_lowpoly.py", "--slim", "--inplace"],
                    "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_LOWPOLY_PACKS": "{out}"}}]}),
+    (r"^var_infra244_carpacks$", "carpacks_c694", {   # #244 C694 (probe 62): the var_infra217 packs + the Interview cop's damage rows
+        "dir": True,
+        "steps": [{"cwd": "chicago", "cmd": ["polish_carpack.py", "{out}", "--d1", "all"],
+                   "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_C651_PICKUP": "1", "CHI_C694": "1"}},
+                  {"cwd": "design/lowpoly", "cmd": ["make_lowpoly.py", "--slim", "--inplace"],
+                   "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_C694": "1", "CHI_LOWPOLY_PACKS": "{out}"}}]}),
+    (r"^var_infra251_carpacks$", "carpacks_c701", {   # #251 C701 (probe 64+): the var_infra244 packs (+ their lows) and the
+        "dir": True,      # beta Interview cars m06 / m08 (CHI_POLISH_IV68) + m09 = the old Miami Buick (CHI_C701_BUICK), which
+        "steps": [        # #251 added WITHOUT a low (no make_lowpoly pass over them): #279 proved 77 / 77 files identical
+                  {"cwd": "chicago", "cmd": ["polish_carpack.py", "{out}", "--d1", "all"],
+                   "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_C651_PICKUP": "1", "CHI_C694": "1"}},
+                  {"cwd": "design/lowpoly", "cmd": ["make_lowpoly.py", "--slim", "--inplace"],
+                   "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_C694": "1", "CHI_LOWPOLY_PACKS": "{out}"}},
+                  {"cwd": "chicago", "cmd": ["polish_carpack.py", "{tmp}", "--d1", "all"],
+                   "env": {"CHI_POLISH_IV7": "grey", "CHI_POLISH_D1AIRULE": "1", "CHI_C651_PICKUP": "1", "CHI_C694": "1",
+                           "CHI_POLISH_IV68": "1", "CHI_C701_BUICK": "1"}},
+                  {"cwd": "chicago", "cmd": ["-c", "import shutil, sys; [shutil.copyfile(sys.argv[1] + '/' + f, sys.argv[2] + '/' + f) "
+                                                   "for f in ('d1_interview_m06.cpk', 'd1_interview_m08.cpk', 'd1_interview_m09.cpk')]",
+                                             "{tmp}", "{out}"]}]}),
     (r"^var_infra110_miami_decks_v6\.lev$", "miami_decks", {"steps": DECKS_CHAIN}),
     (r"^c377_decks_v3\.bin$", "miami_decks", {"steps": DECKS_CHAIN}),
     (r"^c309_p49$", "c309_tracks", {               # C309 / C328 / C665 Driver 2 attract demos
@@ -521,7 +540,7 @@ def _schedule(levels: dict):
 # C673 (#233): the time a player is shown. COST = seconds per conversion measured on the reference PC (filled from the timed
 # clean build, recipe.py cost); REF_BENCH = bench() there. Estimate = this PC's bench / REF_BENCH x the list-scheduled
 # conversions (their real dependencies, `jobs` at a time) + products / package. Host-only.
-REF_BENCH = 0.218   # 27.11. reference PC (20 threads), measured with the recipe-61 cost table (shared PC, IDLE); QUIET re-measure pending
+REF_BENCH = 0.207   # 27.11. reference PC (20 threads), QUIET (13:05), with the recipe-61 cost table of that 2-job run
 
 
 def bench() -> float:

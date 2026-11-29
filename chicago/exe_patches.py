@@ -6233,7 +6233,7 @@ def c494_seeds():
 #         reference) -> the 2 x 2 piece table = corners of the 5 x 5 grid (0x80089030 layout, as 0x8008905C).
 # MM 0 (every Driver 1 city; plugin CHI_C655 off) = Driver 1 / C255N exactly. Pieces sort through C344's PP (WP): the plugin
 # writes MM only with WP set. Needs C255N (default on). PS1-native (exe + 2 RAM words; M8: the level-load code writes MM).
-C655_ON = os.environ.get("CHI_C655_EXE", "0") == "1"
+C655_ON = os.environ.get("CHI_C655_EXE", "1") == "1"   # #233 window 27.11.: default ON (=0 off)
 C655_CNT, C655_MM, C655_TBL = 0x80093EF4, 0x80093EF8, 0x800103FC
 
 
@@ -6385,7 +6385,102 @@ def _c679_blocks():
     return [((lo, hi), [res(x) for x in code]) for (lo, hi), code in blocks], lab
 
 
+# --- C679 r3 (Infrastructure #264, 28.11.; user probe 62: with Extra draw the far end of the Star Island bridge, trees and other
+# structures 'move with the camera', stretched / sliding; NOTES '#264') -------------------------------------------------------------
+# Cause (buildings): C283 / C546's FAR path makes an object's TRANSLATION exact (TR = MAC x 2), but every vertex still goes through
+# RTPT, whose IR1 / IR2 saturate at +-32767 before the perspective divide. The camera matrix row 0 carries the 512-wide x 1.6, so a
+# vertex more than 20480 to the side is clamped; it can be on screen only deeper than 32767 (H = 256: |x| x 1.6 / z < 1), i.e. only
+# with Extra draw. There its screen x sticks at 256 +- 32767 x 256 / SZ: a column near the screen edge that moves with the camera,
+# the far bridge end 'following the car', stretched towards it. CHI_C679_EXE=3 (default OFF; r3 replaces #247's r2 words, never
+# both): the FAR path's tail 0x80093DEC (C283 cave, 'sll at, at, 1') -> j F3 (delay 'sll v1, v1, 1' kept). F3: gate G679 0x80093600
+# (runtime CHI_C679=1, Extra draw only) 0 -> C283's words (TR = MAC x 2, j 0x80030868); else the object is transformed at HALF scale:
+# TR = MAC1..3 (the halved offset rotated, 32-bit), Driver 1's L matrix / model-space camera vector (0x80030874..A0), and the
+# per-yaw rotation 0xA5E3C + t9 with every element halved (arithmetic, per halfword) before ctc2. RTPT then yields IR and SZ at half
+# scale: SX = OFX + IR1 x H / SZ is unchanged (to one unit), IR1 saturates only beyond 2 x 20480 to the side (= off screen up to
+# depth 65535), SZ = depth / 2 is read by no plain handler (screen points only; the subdivision handlers run for objects < 9000 deep,
+# never FAR), and v0 keeps the true depth for Driver 1's LOD / OT code (0x80030920..). Back at 0x800308D8 (Driver 1's VXY0 packing).
+# Caves (as #247 proved them: refscan + branch scan, no inbound reference): CV1 = C76D's nop slide 0x8004F638.. (0x8004F630 ->
+# 'b 0x8004F6F0'), CV3 = the dead libspu setter 0x800822A8..0x80082300. Gate 0 / FARW 0 = Driver 1 / C283 bit for bit.
+# PS1-native (guest code). Seeds: c679_seeds() (F3, F3B).
+C679R3_ON = os.environ.get("CHI_C679_EXE", "3") == "3"   # #267 window 28.11. (probe 64): default r3 ON (=0 off, =1 r2)
+C679R3_MINZ = 0x2000                   # half depth: objects nearer than 16384 keep C283's path (subdivision / near handlers)
+C679R3_TAIL = 0x80093DEC               # C283 cave FAR tail 'sll at, at, 1' (C306 place, C546 on)
+
+
+def _c679r3_blocks():
+    m2 = lambda rt, rd: _c679_gte(0x48800000, rt, rd)          # mtc2
+    f2 = lambda rt, rd: _c679_gte(0x48000000, rt, rd)          # mfc2
+    c2 = lambda rt, rd: _c679_gte(0x48C00000, rt, rd)          # ctc2
+    half = lambda w: ["srl t4, %s, 1" % w, "and t4, t4, t7", "and a3, %s, t8" % w, "or %s, t4, a3" % w]
+    cv1 = ["F3:", "lw a3, " + C679_GG, "nop", "bne a3, zero, F3G", "nop",
+           "F3OLD:", "sll at, at, 1", "j 0x80030868", "sll v0, v0, 1",                  # gate 0: C283's FAR tail
+           "F3G:", "slti a3, v0, 0x%x" % C679R3_MINZ, "bne a3, zero, F3OLD", "nop",     # depth < 16384 (v0 = half): C283's
+           "sra v1, v1, 1",                                                    # undo the delay slot's x 2
+           c2("at", 5), c2("v1", 6), c2("v0", 7), "sll v0, v0, 1",                      # TR = half; v0 = true depth (LOD / OT)
+           c2("t4", 8), c2("t5", 9), c2("t6", 10), c2("t7", 11), c2("t8", 12),          # Driver 1's 0x80030874..84 (L matrix)
+           m2("t0", 9), m2("t1", 10), m2("t2", 11),                                      # 0x80030888..90 (halved offset, as C283)
+           "lui a0, 0xa", "addiu a0, a0, 0x5e3c", ".word 0x4A4BE012", "addu a0, a0, t9",  # 0x80030894..A0 (L x IR)
+           "lw t0, 0(a0)", "lw t1, 4(a0)", "lw t2, 8(a0)", "lw t5, 0xc(a0)", "lhu t6, 0x10(a0)",   # 0x800308A4..B4 (rotation)
+           "lui t8, 0x8000", "ori t8, t8, 0x8000", "nor t7, t8, zero"]                  # sign mask / 0x7FFF7FFF
+    cv1 += half("t0") + half("t1") + ["j F3B", "nop"]
+    cv3 = ["F3B:"] + half("t2") + half("t5") + ["sll t6, t6, 16", "sra t6, t6, 17",                 # R33 halved (ctc2 takes the low 16)
+           c2("t0", 0), c2("t1", 1), c2("t2", 2), c2("t5", 3),                          # 0x800308B8..C4
+           f2("t0", 9), f2("t1", 10), "andi t0, t0, 0xffff", c2("t6", 4),               # 0x800308C8..D4
+           "j 0x800308d8", "nop"]
+    blocks = [((0x8004F638, 0x8004F6F0), cv1), ((0x800822A8, 0x80082300), cv3)]
+    lab = {}
+    for (lo, _hi), code in blocks:
+        pc = lo
+        for ln in code:
+            if ln.endswith(":"):
+                lab[ln[:-1]] = pc
+            else:
+                pc += 4
+    res = lambda ln: " ".join(ln.split(" ")[:-1] + ["0x%x" % lab[ln.split(" ")[-1]]]) \
+        if ln.split(" ")[0] in ("j", "jal") and ln.split(" ")[-1] in lab else ln
+    return [((lo, hi), [res(x) for x in code]) for (lo, hi), code in blocks], lab
+
+
+def _c679r3_apply(out, exe_path):
+    """C679 r3 words merged into the composed patch list (0x80093DEC sits on C283's cave words)."""
+    if not (C283_ON and C306_ON and C546_ON and os.environ.get("CHI_C76D", "1") != "0"):
+        raise RuntimeError("C679 r3 needs C283 (C306 place), C546_EXE (the FAR tail at 0x80093DEC) and C76D (cave CV1)")
+    img, base = load_exe(exe_path)
+    cur = {pc: new for pc, _o, new, _n in out}
+    word = lambda a: cur[a] if a in cur else struct.unpack_from("<I", img, a - base)[0]
+    if word(C679_G) != 0:
+        raise RuntimeError("C679 r3: G679 0x80093600 is not free")
+    if word(C679R3_TAIL) != asm(C679R3_TAIL, ["sll at, at, 1"])[0] or word(C679R3_TAIL + 4) != asm(0, ["sll v1, v1, 1"])[0]             or word(C679R3_TAIL + 8) != asm(C679R3_TAIL + 8, ["j 0x80030868"])[0]:
+        raise RuntimeError("C679 r3: C283's FAR tail is not at 0x80093DEC")
+    if word(0x8004F630) != 0 or word(0x8004F634) != 0 or word(0x8004F6F0) != 0x90620004 or word(0x800822A8) != 0x3C050009:
+        raise RuntimeError("C679 r3: C76D slide / libspu setter moved")
+    blocks, lab = _c679r3_blocks()
+    new = {}
+    for k, ((lo, hi), code) in enumerate(blocks):
+        if k == 0 and any(word(a) != 0 for a in range(lo, hi, 4)):
+            raise RuntimeError("C679 r3: cave %08X is not the expected zero tail" % lo)
+        for i, w in enumerate(asm(lo, code, hi)):
+            new[lo + 4 * i] = (w, "C679 r3 cave %08X +%d" % (lo, i))
+    new[0x8004F630] = (asm(0x8004F630, ["beq zero, zero, 0x8004f6f0"])[0], "C679 r3: C76D nop slide skipped (cave CV1)")
+    new[C679R3_TAIL] = (asm(C679R3_TAIL, ["j 0x%x" % lab["F3"]])[0], "C679 r3: C283 FAR tail -> F3 (delay: sll v1, v1, 1)")
+    res = []
+    for pc, old, nw, note in out:
+        if pc in new:
+            nw, n2 = new.pop(pc)
+            note = note + " + " + n2
+        res.append((pc, old, nw, note))
+    for pc in sorted(new):
+        w, note = new[pc]
+        o = struct.unpack_from("<I", img, pc - base)[0]
+        if w != o:
+            res.append((pc, o, w, note))
+    return res
+
+
 def c679_seeds():
+    if C679R3_ON:
+        lab = _c679r3_blocks()[1]
+        return [lab["F3"], lab["F3B"]]
     if not C679_ON:
         return []
     lab = _c679_blocks()[1]
@@ -6394,6 +6489,8 @@ def c679_seeds():
 
 def c679_apply(out, exe_path):
     """C679 words merged into the composed patch list (CV1 / CV2 / 0x8002CDFC sit on C76D / area-switch / C283 words)."""
+    if C679R3_ON:
+        return _c679r3_apply(out, exe_path)
     if not C679_ON:
         return out
     if not (C283_ON and C306_ON and os.environ.get("CHI_C76D", "1") != "0" and os.environ.get("CHI_C42M") != "0"):

@@ -68,6 +68,35 @@ static const char* apath(const char* name) {
     snprintf(b, sizeof buf[0], "%s%s%s", ASSET_ROOT, s_d2c[s_assets_city].dir, name);
     return b;
 }
+/* C702 (#252): the ONE runtime answer to 'is beta disc X present': the package sidecar assets/beta_discs.bin ("BETA" + u32
+ * mask, beta_discs.py at Prepare; CHI_C702=1 package builds only); bit 1 = Driver beta V4.11, 2 = Euro Demo 43, 4 = Euro
+ * Demo 44; no file = 0 (no beta disc / switch off). Beta rows (C704 / C705) grey out with a hint naming the disc when 0. */
+int chi_beta_mask(void) {
+    static int m = -1;
+    if (m < 0) {
+        unsigned char b[8];
+        FILE* f = fopen(ASSET_ROOT "beta_discs.bin", "rb");
+        m = 0;
+        if (f) {
+            if (fread(b, 1, 8, f) == 8 && memcmp(b, "BETA", 4) == 0)
+                m = (int)(b[4] | (b[5] << 8) | (b[6] << 16) | ((unsigned)b[7] << 24));
+            fclose(f);
+        }
+    }
+    return m;
+}
+/* C702 (#252, user 27.11.): THE shared helper for beta content: 1 = the Mods 'Beta content' toggle is on AND its disc is
+ * present. toggle = "beta-skies" (V4.11 or Euro Demo 43), "beta-cars" (any beta disc), "mission-garage" (no disc),
+ * "beta-music" / "cut-cutscene" (V4.11). Toggles = options of the driver.chicago feature "beta-content" (build_package via
+ * beta_discs.py, CHI_C702=1 packages only; a missing disc -> the option is 'unavailable' = greyed, reads false). */
+int chi_beta_on(const char* toggle) {
+    char v[16];
+    int need = !strcmp(toggle, "beta-skies") ? 3 : !strcmp(toggle, "beta-cars") ? 7 :
+               (!strcmp(toggle, "beta-music") || !strcmp(toggle, "cut-cutscene")) ? 1 : 0;
+    if (need && !(chi_beta_mask() & need)) return 0;
+    if (!psx_mod_option_value("driver.chicago", "beta-content", toggle, v, sizeof v)) return 0;
+    return strcmp(v, "true") == 0 || strcmp(v, "1") == 0;
+}
 /* test switch CHI_D2_ROW_CITY=N (2 Las Vegas, 3 Rio; Polish / runner copies): page 2's Havana row loads D2 city N's set
  * (its rows are wired once the levels land); unset / 0 / 1 = Havana */
 static int row_city_override(void) {
@@ -3212,10 +3241,20 @@ static int pack_loaded(void) {
 /* C177 (Infrastructure #7): a pack also in a Driver 1 Take a Ride (Miami / SF / LA / NY), picked on that map's own car list */
 static int s_pick_d1 = -1;                              /* the Driver 1 map the pack was picked for (index of CAR_CITY_ORDER d1), -1 = D2 */
 static int d1_running(void);
+static int c701_pack_live(void);                        /* C701 (#251, chicago/c701/c701_pick.c): an Undercover mission's beta car */
+static int chi_c726n_pbuf(uint32_t* buf, uint32_t* cap);   /* #274 C726 NEIGH (chicago/c701/c726_neigh.c): garage polygon buffer */
+static int c701_hdr_own(void);
+static void c701_vblank(void);
+static void c705_vblank(void);                             /* C705 (#254): beta menu music (chicago/c705/c705_music.c) */
+static void c706c_vblank(void);                            /* C706 (#256): beta skies in classic levels (chicago/c706/c706_classic.c) */
+static void c706c_parse(void);
+static void c701_parse(uint32_t parsed, uint32_t a0);
+static void c701_garage_frame(void);                  /* #255 C701 part B: the garage's car / camera / pad per game frame */
+static void c701g_tex_block(int is_a, int32_t page, const uint8_t** c, uint32_t* n);   /* #259: garage pair pages (CLUT room) */
 static int pack_active(void) {
     if (!pack_loaded()) return 0;
     if (s_pick_d1 < 0) return chicago_active();
-    return d1_running() == s_pick_d1;
+    return d1_running() == s_pick_d1 || c701_pack_live();
 }
 /* C513 (Infrastructure #174, user probe-54 feedback 18.11.: 'reverse lights mispositioned on cars where WE chose the position'):
  * a Driver 1 pack of an AI model (traffic / cop: the 'Traffic Car N', police and AI rows 5-7 of the exe table 0x800853D8) carries
@@ -3247,6 +3286,52 @@ static const uint8_t* c513_cosr(const uint8_t* c) {      /* c = the pack's 100-b
         fflush(stdout);
     }
     return b;
+}
+/* C715 (Infrastructure #265, user probe 62 28.11.: 'a reversing Miami traffic car shows ONE glow over the plate; it has white
+ * lamps next to its red ones'): Driver 1 draws the reverse glow for car 0 only (PlayerCarFX 0x8003B994 <- DrawCar 0x8003ABB0);
+ * a C204 1b taken traffic car is car 0 drawing AI model m and, with C606, AddReverseLight reads model m's runtime row
+ * (0x800A0E20 + 100 m, copied by LoadCosmetics from the exe table 0x800853D8 rows 5-7), whose revLight is Reflections'
+ * never-drawn placeholder (0, 40, 540): both glows on the centre line (C513 fixed packs only). chicago/c715_revlights.py found
+ * every car's reverse lens on its own texture; package CHI_C715=1 (default OFF) writes the packs' / nt_cop's COSR and
+ * assets/c715_rows.bin = (64-byte light block before, revLight after, exe row) of the retail Driver 1 rows. Here: that exe-table
+ * row while it still holds the block (vblank, idempotent) and every cosmetics-bin row (Driver 2 cities' Driver 1 set, at load)
+ * with that block gets the new revLight; anything else (Driver 2 rows, other exes) is untouched. CHI_C715=0 at run time: off. Host binding (M8:
+ * the same halfwords into the exe table via exe_patches at the next exe window; the packs' COSR already carry them). */
+static uint8_t s_c715[64][72]; static int s_c715_n = -1;
+static int c715_load(void) {
+    if (s_c715_n >= 0) return s_c715_n;
+    s_c715_n = 0;
+    const char* e = getenv("CHI_C715");
+    FILE* f = e && *e == '0' ? NULL : fopen(ASSET_ROOT "c715_rows.bin", "rb");
+    if (!f) return 0;
+    uint8_t h[8];
+    if (fread(h, 1, 8, f) == 8u && !memcmp(h, "C715", 4)) {
+        uint32_t n = (uint32_t)le32(h + 4);
+        while (s_c715_n < 64 && (uint32_t)s_c715_n < n && fread(s_c715[s_c715_n], 1, 72, f) == 72u) s_c715_n++;
+    }
+    fclose(f);
+    fprintf(stdout, "driver.chicago: C715 reverse lamps: %d row entries\n", s_c715_n);
+    return s_c715_n;
+}
+static int c715_fix_row(uint8_t* row) {                  /* a 100-byte row in host memory; 1 = rewritten */
+    for (int i = 0; i < c715_load(); i++)
+        if (!memcmp(row, s_c715[i], 64)) { memcpy(row + 0x20, s_c715[i] + 64, 6); return 1; }   /* rewritten rows no longer match */
+    return 0;
+}
+static void c715_vblank(void) {
+    if (c715_load() <= 0) return;
+    static int told;
+    for (int i = 0; i < s_c715_n; i++) {                 /* exe table: 6 city blocks x 8 rows of 100 B; entry = its own row */
+        uint32_t r = (uint32_t)(s_c715[i][70] | s_c715[i][71] << 8);
+        if (r >= 48u) continue;
+        uint32_t a = 0x800853D8u + 100u * r;
+        uint8_t row[64];
+        for (uint32_t k = 0; k < 16u; k++) { uint32_t w = psx_mod_read_word(a + 4u * k); memcpy(row + 4u * k, &w, 4); }
+        if (memcmp(row, s_c715[i], 64)) continue;        /* already written, or another exe / table */
+        for (uint32_t k = 0; k < 3u; k++) psx_mod_write_half(a + 0x20u + 2u * k, (uint16_t)(s_c715[i][64 + 2 * k] | s_c715[i][65 + 2 * k] << 8));
+        if (told < 64) { told++; fprintf(stdout, "driver.chicago: C715 exe row %u (city block %u row %u) revLight -> (%d, %d, %d)\n", (unsigned)r, (unsigned)(r / 8u), (unsigned)(r % 8u),
+                                         (int16_t)(s_c715[i][64] | s_c715[i][65] << 8), (int16_t)(s_c715[i][66] | s_c715[i][67] << 8), (int16_t)(s_c715[i][68] | s_c715[i][69] << 8)); }
+    }
 }
 /* the pack's rows become choice 0's in the loaded city set (call after city_assets_load) */
 static void pack_apply_assets(void) {
@@ -3336,6 +3421,7 @@ static void pack_tex_entry(struct CPUState* cpu, uint32_t address) {
     int is_a = ra == 0x80052228u || s_pair_a < 0 || page == s_pair_a;
     if (ra == 0x80051FE8u) { if (is_a) s_pair_a = page; else s_pair_b = page; }
     uint32_t n; const uint8_t* c = pack_chunk(is_a ? "PGA " : "PGB ", &n);
+    c701g_tex_block(is_a, page, &c, &n);                 /* #259 C701 garage (CHI_C701_GARAGE): CLUT room for every pool car */
     if (!c || n < 4u || n > 40960u) return;
     if (s_pack_blk && n > s_pack_blk_cap) s_pack_blk = 0;  /* C297 PACK: a bigger page than sized for (old block stays) */
     if (!s_pack_blk) {
@@ -3734,6 +3820,7 @@ static int city_assets_load(int city) {
         for (int t = 0; t < 2; t++) {
             g = fopen(apath(t ? "cosmetics_night.bin" : "cosmetics_day.bin"), "rb");
             if (g) { s_cos_n[t] = (uint32_t)fread(s_cos[t], 4, 250, g); fclose(g); }
+            for (uint32_t r = 0; r + 25u <= s_cos_n[t]; r += 25u) c715_fix_row((uint8_t*)&s_cos[t][r]);   /* C715 (#265) */
         }
     }
     d2sf_unload();
@@ -5355,7 +5442,7 @@ int chi_c204_night(void) {
 static void variant_vblank(void) {
     if (!s_slot_enabled || psx_mod_read_word(CITY_WORD) != 3u || !psx_mod_game_started()) return;
     uint32_t v = cur_variant();
-    if (variant_switch("CHI_VARIANT_REPLAY") && !psx_mod_read_byte(REPLAY_FLAG)) {
+    if (variant_switch("CHI_VARIANT_REPLAY") && !psx_mod_read_byte(REPLAY_FLAG) && !c701_hdr_own()) {   /* C701: its nibble */
         uint32_t h = psx_mod_read_word(REPLAY_HDR), want = (h & ~0xF000u) | (v << 12);
         if (h != want) psx_mod_write_word(REPLAY_HDR, want);
     }
@@ -5397,6 +5484,8 @@ enum { WX_DAY = 0, WX_NIGHT, WX_RAIN, WX_DAWN, WX_DUSK, WX_SNOW, WX_N };
 static int s_wx = -1, s_wx_map = -1;                        /* the highlighted weather of this frontend visit, its map */
 static int s_wx_rows[WX_N], s_wx_n;                         /* the Day / Night screen's rows (weathers) */
 static uint8_t s_skm_sky[9][WX_N];                          /* sky map: [map][weather] -> sky + 1 (0 = not offered) */
+static uint8_t s_skm_alt[9][WX_N];                          /* C706 (#254): row byte 3 = the retail sky + 1 when the row is a beta
+                                                             * sky (Q81 Miami night rain): taken while Mods beta skies is off */
 static uint32_t s_skm_fill_blk; static int s_skm_state;     /* guest fill table (FILP); 0 unread, 1 loaded, -1 none */
 /* C689 (Infrastructure #242 26.11., user: 'add the option to select SNOW weather in Driver 2 maps'; ROADMAP C689): CHI_C689=1
  * (default OFF) adds Snow to the weather rows of Chicago, Havana, Las Vegas and Rio (Take a Ride + their Survival, the same
@@ -5433,7 +5522,10 @@ static void skm_load(void) {
         uint8_t fills[512], rows[512];
         if (fread(fills, 4, h[1], f) == h[1] && fread(rows, 4, h[2], f) == h[2]) {
             for (uint32_t i = 0; i < h[2]; i++)
-                if (rows[4 * i] < 9u && rows[4 * i + 1] < (uint8_t)WX_N) s_skm_sky[rows[4 * i]][rows[4 * i + 1]] = (uint8_t)(rows[4 * i + 2] + 1u);
+                if (rows[4 * i] < 9u && rows[4 * i + 1] < (uint8_t)WX_N) {
+                    s_skm_sky[rows[4 * i]][rows[4 * i + 1]] = (uint8_t)(rows[4 * i + 2] + 1u);
+                    s_skm_alt[rows[4 * i]][rows[4 * i + 1]] = rows[4 * i + 3];   /* C706: 0 in every package without CHI_C706 */
+                }
             c689_snow_rows(h[1]);                        /* C689 (#242, CHI_C689=1): Snow for the Driver 2 cities */
             s_skm_fill_blk = psx_mod_alloc_guest_memory(4u * h[1], 16u);
             if (s_skm_fill_blk) {
@@ -5675,7 +5767,8 @@ static const char* wx_name(int w) {
 #define DN_HIGHLIGHT 0x001C4A2Cu
 #define DN_LEAVE     0x001C4A50u
 #define DN_CONFIRM   0x001C4A7Cu
-#define CM_ROWS      10
+static int cm_rows_cap(void);                               /* C704: the groups screen takes up to 12 rows (else 10) */
+#define CM_ROWS      cm_rows_cap()
 typedef struct { char file[32]; char name[48]; uint8_t game, city, model, flags; } CarRow;
 static CarRow s_cars[160]; static int s_cars_n = -1;
 static uint8_t s_car_miss[160];                             /* C173: optional-disc row (flags 0x40) whose pack file is absent */
@@ -5813,9 +5906,42 @@ static void cm_sound(void) { psx_mod_write_word(C167_MSNDW, 1u); }
 /* C233 (user 07.11., probe 43): the Interview car group is called "Interview" (was "Interview (beta)"). Runtime switch
  * CHI_C233 (default on; =0 = the old label). */
 static int c233_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C233"); v = !(e && *e == '0'); } return v; }
+/* C704 (Infrastructure #253, 27.11., user: DRIVER 1 BETA CARS group; chicago/c704_betacars.py): index rows game 1, city 7 =
+ * the beta cars, built at Prepare from the player's own optional beta discs (package CHI_C704=1; no such rows = nothing
+ * changes here). User 27.11.: the group is shown only with the Mods toggle 'Enable beta cars' (group 'Beta content') on =
+ * #252's chi_beta_on("beta-cars") (toggle on AND a beta disc present); then a car whose disc is missing (flags 0x40, no pack
+ * file) shows greyed as "<car>: <disc> missing!". CHI_C704_FORCE=1 (tests) shows the group without the toggle. */
+#define C704_CITY 7u
+static int c704_shown(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("CHI_C704_FORCE");
+        v = (e && *e == '1') || chi_beta_on("beta-cars");
+        fprintf(stdout, "driver.chicago: C704 beta cars group %s\n", v ? "shown" : "hidden (Mods 'Enable beta cars' off or no beta disc)");
+    }
+    return v;
+}
+static int c704_row(int i) { return s_cars[i].game == 1u && s_cars[i].city == C704_CITY; }
+static int s_c704_grouped;                                  /* the groups list holds the beta group */
+/* the beta group is the 11th group (Rio would go to a second groups page nobody sees: the groups screen has no page hint) ->
+ * with it the groups screen shows up to 12 rows on one page (row step 24 / 22 below); 10 rows everywhere else as before */
+static int cm_rows_cap(void) {
+    if (s_cm_phase == 1 && s_c704_grouped && s_grp_n > 10) return s_grp_n > 12 ? 12 : s_grp_n;
+    return 10;
+}
+static const char* c704_missing_label(int i) {
+    static char b[64];
+    const char* f = s_cars[i].file;
+    const char* disc = !strncmp(f, "beta_d44", 8) ? "Euro Demo 44" : !strncmp(f, "beta_v411", 9) ? "V4.11 beta" : "Euro Demo 43";
+    const char* par = strstr(s_cars[i].name, " (");
+    int n = par ? (int)(par - s_cars[i].name) : (int)strlen(s_cars[i].name);
+    snprintf(b, sizeof b, "%.*s: %s missing!", n, s_cars[i].name, disc);
+    return b;
+}
 static const char* cm_group_name(const CarGroup* g) {
     static const char* d1[7] = { "Miami", "San Francisco", "Los Angeles", "New York", "Newtown", "Interview", "Desert" };
     static const char* d2[4] = { "Chicago", "Havana", "Las Vegas", "Rio" };
+    if (g->game == 1u && g->city == C704_CITY) return "DRIVER 1 BETA CARS";   /* C704 */
     if (g->game == 1u && g->city == 5u && !c233_on()) return "Interview (beta)";
     if (g->game == 1u && g->city < 7u) return d1[g->city];
     if (g->game == 2u && g->city < 4u) return d2[g->city];
@@ -5958,7 +6084,10 @@ static void cm_groups_build(void) {
     ctx = d1; ctx2 = s_assets_city;
     s_grp_n = 0;
     int have_own = d1 < 0 || c560_on();                    /* C560: no map-specific own-car-only group (Desert hid Rio) */
+    s_c704_grouped = 0;
     for (int i = 0; i < s_cars_n; i++) {
+        if (c704_row(i) && !c704_shown()) continue;         /* C704: Mods 'Enable beta cars' off = no beta group */
+        if (c704_row(i)) s_c704_grouped = 1;
         CarGroup* g = s_grp_n ? &s_grp[s_grp_n - 1] : NULL;
         if (!have_own && (s_cars[i].game > 1u || (s_cars[i].game == 1u && (int)s_cars[i].city > d1)) && s_grp_n < CM_GROUPS) {
             s_grp[s_grp_n].game = 1u; s_grp[s_grp_n].city = (uint8_t)d1; s_grp[s_grp_n].first = i; s_grp[s_grp_n].n = 0;
@@ -6004,7 +6133,8 @@ static void cm_list_build(int grp) {
             if (g->game == 1u ? cm_is_d1_own(i, (int)g->city) : (s_cars[i].flags & 0x80u) != 0) top = i;
     if (top >= 0) s_cm_list[s_cm_list_n++] = top;
     for (int i = g->first; i < g->first + g->n && s_cm_list_n < 24; i++)
-        if (i != top && !(own && (d1 >= 0 ? cm_is_d1_own(i, d1) : (s_cars[i].flags & 0x80u) != 0))) s_cm_list[s_cm_list_n++] = i;
+        if (i != top && !(own && (d1 >= 0 ? cm_is_d1_own(i, d1) : (s_cars[i].flags & 0x80u) != 0))
+            && !(s_cars[i].flags & 0x20u)) s_cm_list[s_cm_list_n++] = i;   /* C701 (#251): flags 0x20 = the answerphone pick only */
 }
 static int cm_total(void) { return s_cm_phase == 1 ? s_grp_n : s_cm_phase == 3 ? c562_nslots() : s_cm_list_n; }   /* C562: 3 = starts */
 static int cm_rows_on_page(int page) {
@@ -6058,7 +6188,7 @@ static void cm_tables(int car_mode) {
     } else {
         int rows = cm_rows_on_page(s_cm_page), pages = cm_pages();
         n = rows;
-        int dy = rows > 8 ? 26 : 29;
+        int dy = rows > 11 ? 22 : rows > 10 ? 24 : rows > 8 ? 26 : 29;   /* C704: 11 / 12 group rows */
         uint32_t cur = psx_mod_read_word(DN_CURSOR);
         uint32_t s = str;
         for (int r = 0; r < n; r++) {
@@ -6077,7 +6207,8 @@ static void cm_tables(int car_mode) {
             const char* nm;
             if (s_cm_phase == 1) nm = cm_group_name(&s_grp[k]);
             else if (s_cm_phase == 3) nm = c562_slot_name(k);   /* C562 */
-            else nm = s_cm_list[k] < 0 ? cm_own_name() : miss ? "Euro Demo 43 missing!" : s_cars[s_cm_list[k]].name;
+            else nm = s_cm_list[k] < 0 ? cm_own_name() : miss ? (c704_row(s_cm_list[k]) ? c704_missing_label(s_cm_list[k])
+                                                                                     : "Euro Demo 43 missing!") : s_cars[s_cm_list[k]].name;
             s = cm_str(s, nm);
         }
         char title[96];
@@ -6085,6 +6216,8 @@ static void cm_tables(int car_mode) {
         else if (s_cm_phase == 1) snprintf(title, sizeof title, "Choose the cars of a city");
         else if (pages > 1) snprintf(title, sizeof title, "%s cars - page %d / %d - press Left / Right to change page",
                                      cm_group_name(&s_grp[s_cm_group]), s_cm_page + 1, pages);
+        else if (s_grp[s_cm_group].game == 1u && s_grp[s_cm_group].city == C704_CITY)   /* C704: the group name is the title */
+            snprintf(title, sizeof title, "%s", cm_group_name(&s_grp[s_cm_group]));
         else snprintf(title, sizeof title, "%s cars", cm_group_name(&s_grp[s_cm_group]));
         psx_mod_write_word(lst + 16u * n + 0u, (134u << 16) | 320u);
         psx_mod_write_word(lst + 16u * n + 4u, 0x202u);      /* small font, centred */
@@ -6456,6 +6589,7 @@ static void chicago_slot_vblank(void) {
     u2_mainmenu_vblank();                                /* C268 U1 / #86 C288: the Undercover screen + Select Mission (CHI_U2=1 only) */
     c287_vblank();                                       /* C287 (#86): PRO stamp (Driver 1 Pro, CHI_C287) */
     variant_vblank();
+    c701_vblank();                                       /* #251 C701: answerphone 'Choose car' row + picker (CHI_C701) */
     if (s_menu && s_slot_enabled && psx_mod_read_word(MENU_ADDR) == 0)
         menu_tables();                                    /* before the menu's first init reads it */
     if (s_menu && s_slot_enabled && fe_mark()) {          /* C215: not while a level loads */
@@ -7361,7 +7495,9 @@ static int wx_apply(uint32_t parsed) {
     if (surv) fprintf(stdout, "driver.chicago: C181 driving game %#x: map %d, weather %d (picked on map %d)\n", (unsigned)parsed, map, w, s_wx_map);
     if (surv && s_slot_enabled && !s_classic && map >= 0 && fam == s_wx_map && wx_is_night(w) && (map == 0 || map == 1 || map == 4))   /* D1 day scripts; D2 / LA: own night level */
         psx_mod_write_word(0x80096850u, 1u);
-    if (!s_slot_enabled || s_classic || ((parsed < 0x78u || parsed > 0x7Eu) && !surv) || map < 0 || w < WX_RAIN || fam != s_wx_map) {
+    int c706_day = w == WX_DAY && map >= 0 && map < 9 && s_skm_state == 1 && s_skm_alt[map][w] && chi_beta_on("beta-skies");
+                                                         /* C706 (#254): a beta Day sky row (New York) also goes through SKYO */
+    if (!s_slot_enabled || s_classic || ((parsed < 0x78u || parsed > 0x7Eu) && !surv) || map < 0 || (w < WX_RAIN && !c706_day) || fam != s_wx_map) {
         s_wx_run = -1;
         if (psx_mod_read_word(C174_SKYO)) psx_mod_write_word(C174_SKYO, 0);
         return -1;
@@ -7371,6 +7507,8 @@ static int wx_apply(uint32_t parsed) {
     if (w == WX_DAWN) { psx_mod_write_word(0x800977A8u, 1u); psx_mod_write_word(0x80096850u, 1u); }
     if (w == WX_DUSK) psx_mod_write_word(0x800977A4u, 1u);
     uint32_t sky = s_skm_state == 1 && map < 9 && s_skm_sky[map][w] ? 0x100u | (uint32_t)(s_skm_sky[map][w] - 1u) : 0u;
+    if (sky && s_skm_alt[map][w] && !chi_beta_on("beta-skies"))   /* C706 (#254): beta sky row, Mods beta skies off -> retail */
+        sky = 0x100u | (uint32_t)(s_skm_alt[map][w] - 1u);
     psx_mod_write_word(C174_SKYO, sky);
     s_wx_run = w;
     int song = wx_song(map, w);
@@ -8007,6 +8145,8 @@ static void glow_offsets_vblank(void) {
         enum { PCAP_D2 = 1400u };
         if (cs == 4u && !s_pbuf) s_pbuf = psx_mod_alloc_guest_memory((PCAP_D2 + 2u + 240u) * 24u, 16u);   /* + group 5 (specials) */
         uint32_t pb = cs == 4u && s_pbuf ? s_pbuf : 0u, pc = pb ? PCAP_D2 : 0u;
+        { uint32_t gp, gc; if (chi_c726n_pbuf(&gp, &gc)) { pb = gp; pc = gc; } }   /* #274 C726 NEIGH: the garage's 4-car buffer (else a vblank
+                                                       * in the middle of the cave's build reset it: groups cut at 666) */
         if (psx_mod_read_word(0x800933A0u) != pb) psx_mod_write_word(0x800933A0u, pb);
         if (psx_mod_read_word(0x800933A4u) != pc) psx_mod_write_word(0x800933A4u, pc);
         s_spc_cs = cs;
@@ -9287,6 +9427,7 @@ int chi_c204_model_sfx(int m, uint32_t* eng, uint32_t* horn) {
 void chi_c204_sx_restart(uint32_t ch, uint32_t slot) { sx_restart(ch, slot); }
 #include "chicago/c664/c664_snd.c"   /* C664 (#224): ALL BUSES = one shared bus sound bank + Driver 2's AI engine pitch range (CHI_C664, default off) */
 #include "chicago/c688/c688_snd.c"   /* C688 (#241): HELL chasers' engine pitch from their revs / HELL's drive factor (CHI_C688, default off) */
+#include "chicago/c718/c718_gear.c"  /* C718 (#266): Driver 2 cars shift (thrust cut = the visible jolt) on Driver 2's gear table (CHI_C718, default off) */
 #include "chicago/c692/c692_snd.c"   /* C692 / C693 (#243): Driver 2 cars rev / shift like Driver 2 (sound only); the demo Buick's idle pitch (default off) */
 
 /* the horn voice (voice 4 = channel 4, used by Driver 1 only with two players) */
@@ -12082,7 +12223,10 @@ static void area_switch_guard_vblank(void) {
 }
 static void area_switch_guard_vblank_inner(void) {
     c391_vblank();                                       /* C391 (#148): prefetch gate (CHI_C391_PREFETCH, default off) */
-    c364_tick(1);                                        /* C364-C366 (#118, default off) */
+    c705_vblank();                                       /* C705 (#254): beta menu music (package CHI_C705 + Mods beta music) */
+    c706c_vblank();                                      /* C706 (#256): beta skies in classic levels (CHI_C706_CLASSIC) */
+    c715_vblank();                                       /* C715 (#265): reverse lamps in the exe rows (package CHI_C715) */
+    c364_tick(1);                                       /* C364-C366 (#118, default off) */
     c209_textref_vblank();                               /* C209 (#39) */
     driver_personal_rewind_vblank();
     score_sanitize_vblank();                             /* C183 */
@@ -12355,8 +12499,10 @@ static void lod_entry_r33(struct CPUState* cpu) {
 int chi_c204_own_parked(void);                          /* c204_plugin.c (C594) */
 static void c311_restore(void);
 static void c364_body(struct CPUState* cpu);   /* C364 (#118): Driver 2's car lighting (default off) */
+void chi_c701_garage_draw(void);                         /* #257 C701 (chicago/c701/c701_garage.c): the garage arrows */
 static void wheels_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
+    chi_c701_garage_draw();                              /* #257 C701: the beta garage's arrows (once per frame; IVIEW draws no peds, so c204's hook never runs there) */
     c364_body(cpu);                                      /* C364 (#118): the body drawn here while DrawCar's body call is off */
     c311_restore();                                      /* C311 (#100): DrawCarWheels follows the car's shadow + body */
     LVL_BEAT();
@@ -12557,6 +12703,7 @@ static void mission_parse_entry(struct CPUState* cpu, uint32_t address) {
     u2_level_start(cpu->gpr[16], psx_mod_read_word(MISSION_NUMBER));   /* C268 U1: a Driver 2 story mission runs this level (CHI_U2=1;
                                                           * #77: s0 = the parsed script, an in-game parse leaves the run alone) */
     c360_start_at_parse(cpu->gpr[16], cpu->gpr[4] | 0x80000000u, cpu->gpr[5] | 0x80000000u);   /* C360 (3) (#116, CHI_C360_START) */
+    c701_parse(cpu->gpr[16], cpu->gpr[4] | 0x80000000u);   /* #251 C701: the chosen car (op 0x40 / pack, replay nibble; CHI_C701) */
     c294_restore();                                      /* C294: Driver 1's cop tables / power words at every level start (after U2's) */
     c204_mission_start();                                 /* C204 on foot: back in the car, code words (option on only) */
     /* C190: Driver 1's cop director FUN_80064A64 keeps a threshold in 0x800C4C98 (0x7FFFFFFF / a slot's +0x10) that no level
@@ -12589,6 +12736,7 @@ static void mission_parse_entry(struct CPUState* cpu, uint32_t address) {
     /* C174: a level start's parse (s0 = the mission word): the chosen weather's effects, sky and song */
     int wx_song_n = cpu->gpr[16] == psx_mod_read_word(MISSION_NUMBER) ? wx_apply(cpu->gpr[16]) : -1;
     c309_parse_weather();                                 /* C309 (#103): a Driver 2 attract demo's rain (wx_apply needs the assets set) */
+    c706c_parse();                                        /* C706 (#256): classic level -> beta sky after the parse (CHI_C706_CLASSIC) */
     /* Chicago music: the loader stores (mission + 3) & 7 ^ MUSIC_XOR right after this parse; Chicago gets
      * song 8 (day) / 9 (night) of the relocated MUSIC.BIN, every other level 0 (its own song) */
     if (s_slot_enabled) {
@@ -14619,6 +14767,7 @@ static void c686_pre(int d2city);
  * FUN_80013D88 clears every AI car's thrust (+0xF0) before its state test, so the controls must be written after it */
 static void c129_timestep_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
+    c718_pre_entry(cpu, address);                        /* C718 (#266): car 0 before StepCars (one hook per address, C270) */
     {   /* #119 C376 guard (log only, PSX_C374_DIAG=1): GlobalTimeStep must never start on intr.c's handler stack 0x80093310..0x80094378 */
         static int s_c376_n = 0;
         extern int psx_c374_diag(void);
@@ -14675,6 +14824,7 @@ static void c129_timestep_entry(struct CPUState* cpu, uint32_t address) {
 static void u2_post_physics(void);                        /* C268 #79 (chicago/u2/u2_plugin.c): the chase stream car */
 static void c129_post_physics_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
+    c718_post_entry(cpu, address);                       /* C718 (#266): Driver 2 gears for a Driver 2 car (first: right after StepCars) */
     c200_log(1);                                         /* C200 test aid (before the caps / Nightmare's pass) */
     c569_chaos_frame();                                  /* #191 C569 CHAOS (before the C180 caps) */
     c628_d1_post_physics();                              /* C628 r2 (#205): no Driver 1 damage texture shift on the bus */
@@ -14683,6 +14833,7 @@ static void c129_post_physics_entry(struct CPUState* cpu, uint32_t address) {
     c236_post_physics();                                 /* C236: Driver 2's water damage / deep-water end (player) */
     c204_post_physics();                                 /* C204 on foot: one Tanner game frame (option on only) */
     c691_frame();                                        /* #238 C691 GTA VIEW: the top-down camera (after Tanner) */
+    c701_garage_frame();                                 /* #255 C701 part B: the beta garage's camera (CHI_C701_GARAGE) */
     u2_post_physics();                                   /* C268 #79: chase stream car after physics (CHI_U2 only) */
     if (c190_nm_frame()) nightmare_frame();              /* C190: Nightmare's per-frame pass at a fixed point of the frame */
     {   /* C190 test aid CHI_C190_FLOG=1: one line per game frame (any city) = frame, player x / y / z / heading, a hash of
@@ -14894,6 +15045,9 @@ static void c129_post_physics_entry(struct CPUState* cpu, uint32_t address) {
 static void c270_selftest_entry(struct CPUState* cpu, uint32_t address) { (void)cpu; (void)address; }   /* C270 test switch */
 #include "chicago/u2/u2_plugin.c"   /* C268 U1: Driver 2 story missions (CHI_U2=1, default off) */
 #include "chicago/c562/c562_spawn.c"   /* C560 / C561 / C562 (#189): one car list, cars in Select Mission, start points (default off) */
+#include "chicago/c705/c705_music.c"  /* C705 (#254): beta menu music (package CHI_C705, Mods beta music) */
+#include "chicago/c706/c706_classic.c"   /* C706 (#256): beta skies in classic levels (CHI_C706_CLASSIC, default off) */
+#include "chicago/c701/c701_pick.c"    /* C701 (#251): Undercover answerphone car pick, part A (CHI_C701, default off) */
 #include "chicago/c239/c239_roadblock.c"   /* C239 (#91): Driver 2's roadblocks (CHI_C239_RB, default off) */
 #include "chicago/c358/c358_replaycam.c" /* C358 (#116): replay / director chase camera per car (CHI_C358, default off) */
 #include "chicago/c360/c360_director.c" /* C360 (#116): the Film Director in D2 cities (CHI_C360_ICONS / _EXIT, default off) */
@@ -15038,8 +15192,7 @@ PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
     psx_mod_register_activation_plugin("driver.model-table", model_table_activate);
     psx_mod_register_vblank_plugin("driver.model-table", area_switch_guard_vblank);   /* also runs surface_select_vblank */
     psx_mod_register_function_entry_plugin("driver.model-table", AREA_TEXTURE_QUEUE, area_switch_entry);
-    psx_mod_register_activation_plugin("driver.chicago-slot", chicago_slot_activate);
-    psx_mod_register_function_entry_plugin("driver.chicago-slot", MISSION_PARSE, mission_parse_entry);
+    psx_mod_register_activation_plugin("driver.chicago-slot", chicago_slot_activate);    psx_mod_register_function_entry_plugin("driver.chicago-slot", MISSION_PARSE, mission_parse_entry);
     psx_mod_register_function_entry_plugin("driver.chicago-slot", 0x80079B00u, c308_vsync_entry);   /* C308 (#103): PRO stamp at FRONTEND's present */
     psx_mod_register_function_entry_plugin("driver.model-table", MAPHEIGHT_FN, d2sf_entry);
     psx_mod_register_function_entry_plugin("driver.model-table", FINDSURF_FN, d2sf_entry);

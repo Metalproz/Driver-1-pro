@@ -131,3 +131,85 @@ A word at 0x8009D8F0 (known to GameShark users as "backwards
 - The Interview beta cars m06 / m07 / m08 share one 128-vertex damage model that matches none of them (a leftover of yet another
   car); IVIEW names damage stages for m06 / m08 but ships no texels; m07 has no damage set at all.
 - Contact sheet: devtest/_strategy/iview_dmg.png. Scripts: session scratchpad iv/.
+
+## Driver 1 betas: car select (V4.11, Euro Demo 43 / 44) (lev-analyst, 27.11.)
+- **V4.11 (11 April 1999, SLES_018.16) has a working 3D garage car select** in FRONTEND.BIN (overlay base 0x801C0000):
+  screen loop 0x801CB540 (loads GFX\TITLE.TIM, sets city 0x800845A8 = 2 = IVIEW and calls the level init 0x800218E8, then
+  LEFTARRO / RIGHTARR sprites 0x801CB860 and the models PLAYER1SF, PLAYER4SF, PLAYER1LA, PLAYER2LA, PLAYER4LA + GWHEEL by name
+  0x801CBD68). Pad 0x801CB8AC: LEFT / RIGHT move to the neighbour stop and start a camera glide (0x801CBE00, 6 keys at
+  0x801CDA7C, about x -15100..-12500, y -360..-240, z -20400..-21400); CROSS writes the choice from the row 0x801CDCD4 (0, 1, 2)
+  to the player car type 0x800845B0 (= car slot 5 + n, final 0x8009683C); TRIANGLE backs out. Pulsing arrows 0x801CB9C4 appear
+  only where a neighbour exists (3 stops, table 0x801CDC00). 0x801CBB3C draws the 5 cars parked in a row in the Interview garage
+  (0x801CDC34: x -16170 / -15000 / -13570 / -12570 / -11570, y -165, z -20584 / -22224; yaw 0x801CDC84) with 4 GWHEELs each.
+- **Hook: the Undercover answerphone screen.** The mission ladder's choice sets (DATA\MLADDER.PSX, 28 sets of 4 x {u16 flags,
+  u16 data, i32 next}) become list rows (0x801C8A98): flag 2 = job offer, 4 = plain message, **8 = row type 2 = "car select"**;
+  accepting a type-2 row calls 0x801CB540 (0x801C8618) and then rebuilds the screen with the old city. MLADDER.PSX is byte-identical
+  in V4.11 and the final and has no flag 8 (flags 2 x40, 1 x68, 4 x4), so the garage is unreachable in V4.11 without a data edit:
+  dead code with complete data. Probably the "car select before some missions" of the rumour.
+- **Euro Demo 44** (DRIVER.EXE 10 Feb 1999, SCED_018.18; frontend demo-only): the flag 8 -> type 2 mapping exists (0x801C7B04)
+  but the accept handler (0x801C6FA8) has no car-select branch, and no PLAYERxx model names anywhere; only DEMO.LEV on the disc.
+  **Euro Demo 43** (Dec 1998 Miami demo, no frontend overlay): nothing.
+- **Final v1.1:** the garage code and its strings are gone (FRONTEND.BIN accept handler 0x801CA9C4 like Demo 44's), but the list
+  still turns flag 8 into a type-2 row (0x801CAEA0) that does nothing. **The assets survived in IVIEW.LEV's MODELS lump:**
+  PLAYER1LA (= LA m05, re-centred), PLAYER2LA (= LA m06 at 91 % size), PLAYER4LA (= LA m08, identical), PLAYER1SF (= San Francisco
+  m05), PLAYER4SF (= San Francisco m08, identical), GWHEEL, plus PLAYER1CLEANOLD / DAMOLD (an older Miami Buick, 127 v); all
+  textured from IVIEW pages 78 / 79 (paint sets A, B, 4, 5, 7, texels present). Nothing in the final exe names them.
+  Also dormant in the final exe: a request switch 0x80025C68 (code 0x8009684C, never set) whose case 9 cycles the player car
+  type 0..3 and restarts (0x80025DF0). 'CHOOSECA' in all three exes is the replay director's "You or Pursuer" icon, not this.
+- Online: TCRF's Driver (Windows) page mentions beta cars in the Interview level; no source found for the PS1 garage screen
+  (no web check this time). Scripts: devtest/beta_carsel/scripts/ (iso.py, mdis.py, xref.py, mladder.py, cmpcars.py, ivtex.py).
+
+## Driver 1 betas: cut content (V4.11, Euro Demo 43 / 44) (lev-analyst, 27.11.)
+Static survey against the final v1.1 disc (file hashes, string diffs, lump / model / placement comparison, MIPS). Full list with
+status and recovery ideas: devtest/beta_carsel/cut_content.json; sheet: devtest/beta_carsel/cut_sheet.png. The garage car
+select is the section above (C701).
+- **A cut FMV:** V4.11 has DRIVER/FMV/1/RENDER14.STR (1710 frames, ~114 s, 320x192): a night street with a neon sign, two men in
+  an alley. The mission ladder (MLADDER.PSX, identical in V4.11 and the final) plays FMV 11 then FMV 14 at step 110, after Los
+  Angeles mission 29 (Maya / hospital). The final disc has no RENDER14, so the final game skips it. The ladder's ending branch
+  also asks for FMV 70 and 71 (steps 178 / 179), which no disc has. Other FMV changes: all V4.11 movies are 320x192 (final
+  320x176); the final adds RENDER0, 29, 72-74.
+- **Unused XA audio:** V4.11 SOUND/NC.XA (8 clips, 80 s) is opened by the XA init 0x8006463C only for mask bit 2, and no caller
+  passes it, so it is unused even in V4.11; the final dropped the file. MV3 ch3 (38.7 s, final 12.4 s), MV5 ch6 (97.6 s) and
+  MV1 ch4 (15.4 s) differ from the final. The mission sound banks VOICES01-06.SBK are mostly the final's recordings in another
+  encoding (envelope match), but VOICES05 #2 (8.4 s) and about 10 short samples have no counterpart.
+- **Cars:** Demo 44's Miami traffic cars m06 / m07 / m08 are the full-size, textured relatives of the IVIEW beta cars (m08 is
+  its own 110-vertex body). V4.11 New York's player car 1 is the IVIEW beta m06 at full size with real New York paint.
+  V4.11 Miami m07 (117 v) sits between the IVIEW m07 and the final m07. V4.11 Newtown (CREDITS.LEV) has two traffic bodies
+  that match no final car (94 v and 127 v), and New York lists unused models OLD_CIV1CLEAN / OLD_CIV2CLEAN (the latter its own body).
+- **Levels:** same map sizes; 2-5 % of object positions differ in the four cities. San Francisco lost 35 named models
+  (kerb details, alley pieces, building parts, a PED1 base / head, MUG, HUBCAP), an EVENTMODELS lump (12 KB) and tram /
+  chopper textures. The final added much to Los Angeles (+7,400 placements) and New York (+6,250). V4.11's Newtown is half
+  the final size, the training ground has no cone sets. The V4.11 LEVs use the older plain lump chain (TEXTURES lump 0 in
+  the LEV, a CAMERAPATHS lump 18 in every level), with spool data from the next 2 KB boundary after lump 27's header.
+- **Missions:** 114 single CDM scripts. A developer script M49 'Test 3: A regular Civilain car adjacent to player and Two
+  Bad guy cars.', M50 ('filename'), a chase test M0 and stubs have no final counterpart.
+- **Screens and text:** Demo 44's demo end cards (MISSION1 / MISSION2 / FINI) and ESCREEN 'TO COME IN THE FINAL VERSION OF
+  DRIVER' with a feature list; V4.11 loading screens captioned 'Playable Demo Mission' / 'loading time to be optimised'.
+  V4.11 says 'Damn, he got away.' (final 'Man, ...') and 'Watch the paintwork!!!' (final 'paintjob').
+- **Debug and leftovers:** V4.11 prints the car position ('car X .. Y .. Z ..') and the Invincible / Immunity flags every
+  frame (0x8002333C). Demo 43 / 44 have a debug camera list (Fixed Zoom, In Cop 1 / 2 ...), Demo 44 a felony reason list
+  ('Driving without lights', 'FEDERAL OFFENCE', ...) and a PC menu leftover in its PS1 frontend (key redefine, 'Mad Catz Thingy',
+  'You are kidding'). The V4.11 disc also carries Demo 43's DRIVER.SBK / SOUND.SBK / DRIVER.XM unchanged.
+- Not compared: handling, felony and cop tables. Online: nothing found for RENDER14 or NC.XA (no web check this time).
+  Scripts: devtest/beta_carsel/scripts/ (inventory, levcmp, cellcmp, poscmp, carmatch, missions, xach, vag, envmatch, sheet).
+
+## Driver 1 betas: car paint, menu music and skies (C704-C706) (lev-analyst, 27.11.)
+- **Old LEV textures decode:** in Euro Demo 43 / 44 and V4.11 the TEXTURES lump 0 = {n pages, n details, (n + 1) x {u32, offset},
+  n x detail lists}, pages in Driver 1's compressed format (devtest tool beta_carsel/scripts/oldlev_tex.py). V4.11 polygons already
+  name page / detail like retail; the two demos store a u16 global texture id at +2. Every beta car renders with its own paint
+  (devtest/beta_carsel/c704_cars.png): Demo 44's Interview-family cars carry paint sets 1 (red Cutlass), 6 (white sedan) and 3 (blue
+  coupe with black stripes); V4.11 New York's player car 1 is the Interview m06 body in the same red '1' paint; V4.11 Newtown's two
+  lost traffic cars are blue, New York's OLD_CIV1 / OLD_CIV2 black (OLD_CIV1 with a roof sign).
+- **Beta cosmetics tables:** V4.11 keeps retail's 100-B rows (exe file 417728; Miami, SF, Interview, LA, NY, Newtown x 8 rows);
+  Demo 44 has five 0x104-B rows (file 407676: player, residents 1-3, a large vehicle), so its m06-m08 had no wheel data.
+- **V4.11's main-menu music is a different track:** FRONTEND.BIN plays MV5.XA channel 6 (97.6 s) at 0x801C0DF8 / 0x801C29BC;
+  the final plays channel 7 (116.4 s), and its channel 6 became a 17.6 s mission call. Music features match, the envelopes
+  do not (0.46).
+- **NC.XA = the answerphone messages of the cut car-select rows (likely):** Euro Demo 44's frontend opens NC.XA and plays it as
+  XA type 2 (channel = data + 4) for the MLADDER flag-8 rows; V4.11 turned those rows into the garage and never opens NC.XA.
+  The clips are phone-band speech like the final messages but noisier. Content not transcribed (no local speech-to-text runtime).
+- In-mission XA table (V4.11 RAM 0x8007C564, final file 0x7D8D4: mission -> XA value): V4.11 values for missions 10 and 20-30 are
+  one higher than the final's, and mission 43 used CUTS channel 7 where the final uses MV5 channel 6. MV3 channel 3 (38.7 s of
+  music-like audio in V4.11) is referenced by neither build.
+- **Skies:** all three betas share DAYSKY (= retail 4), NIGHTSKY (= retail 5), RAINSKY and NRAINSKY (byte-identical across the
+  builds). V4.11 adds a NEWYORK set: an earlier New York day skyline (closest retail sky 7, but sharper, without the haze copies).

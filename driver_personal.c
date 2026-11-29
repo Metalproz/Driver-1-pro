@@ -415,6 +415,32 @@ static int c412_wd_on(void) {
 }
 extern uint64_t psx_get_cycle_count(void);
 
+/* C703 (Infrastructure #256, 27.11.): every story FMV left one recovered '-stall' snapshot (Q42): Driver 1's PlayMovie
+ * loads NFMV\NFMV.EXE (with its PS-X EXE header) at 0x800FF800, which runs its own libetc, so the game's VSync counter
+ * 0x80095250 stands still for the whole movie. With the switch on, while NFMV is resident (header + main's first two words
+ * 0x80100B14 'addiu sp, sp, -0x50; sw s1, 0x3C(sp)') its frame counter 0x801268BC counts as progress too: a movie that
+ * plays is no stall; a movie (or a game with a stale NFMV image) that stops still is. Host-only (M8: n/a, PC watchdog).
+ * CHI_C703_WD=1 on; default OFF. */
+static int c703_wd_on(void) {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = getenv("CHI_C703_WD");
+        v = (e && *e == '1');
+    }
+    return v;
+}
+static uint32_t c703_nfmv_frames(void) {
+    uint32_t w[4];
+    memcpy(&w[0], g_psx_ram + 0xFF800u, 4);
+    memcpy(&w[1], g_psx_ram + 0xFF804u, 4);
+    memcpy(&w[2], g_psx_ram + 0x100B14u, 4);
+    memcpy(&w[3], g_psx_ram + 0x100B18u, 4);
+    if (w[0] != 0x582D5350u || w[1] != 0x45584520u || w[2] != 0x27BDFFB0u || w[3] != 0xAFB1003Cu)
+        return 0;                                        /* "PS-X EXE" + NFMV main: not resident */
+    memcpy(&w[0], g_psx_ram + 0x1268BCu, 4);
+    return w[0];
+}
+
 static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
     (void)arg;
     uint32_t last = 0, still_ms = 0, moves = 0, host_still_ms = 0;   /* C412: guest cycles frozen for host_still_ms */
@@ -433,6 +459,8 @@ static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
         }
         uint32_t cur;
         memcpy(&cur, g_psx_ram + (VSYNC_COUNTER & 0x1FFFFFu), 4);
+        if (c703_wd_on())
+            cur ^= c703_nfmv_frames() * 2654435761u;   /* C703: a playing FMV counts as a moving game */
         uint64_t cyc = psx_get_cycle_count();
         host_still_ms = (cyc == cyc_prev) ? host_still_ms + WATCHDOG_POLL_MS : 0;
         cyc_prev = cyc;

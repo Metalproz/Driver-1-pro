@@ -356,6 +356,7 @@ static void c308_vsync_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     c360_vsync(cpu->gpr[31]);                                                          /* C360 (#116): director icons / exit in D2 cities (any VSync) */
     c373_vsync_entry(cpu, address);                                                    /* C373 (#119): font CLUT during the in-game card screen */
+    c701_vsync(cpu->gpr[31]);                                                          /* #255 C701: the garage request's level = the Interview's */
     if ((cpu->gpr[31] & 0x1FFFFFFFu) != 0x001C1200u) return;               /* FRONTEND's frame present (sub-screens call it via KUSEG 0x001C11E4) */
     if (!(c308_on() || c327_on()) || !c287_on() || !s_menu || !s_slot_enabled || s_classic) return;
     if (psx_mod_read_word(0x801C11F8u) != 0x0C01E6C0u) return;             /* 'jal 0x80079B00' there = FRONTEND in RAM */

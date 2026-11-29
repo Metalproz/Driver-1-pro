@@ -78,8 +78,10 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
   The version number is not printed. The launcher checks it when you add the disc image.
 - **Optional:** a copy of your own PlayStation's BIOS, model **SCPH-1001** (USA, BIOS v2.2, 512 KB).
   You don't need it: the free **OpenBIOS** is included and works for everybody.
-- **Optional:** the *Euro Demo 43* (Europe) magazine demo disc (SCED-01153) adds a beta car and a rainy
-  Miami night sky.
+- **Optional:** Driver 1 beta and demo discs unlock beta content (Mods > *Beta content*): the *Euro Demo 43*
+  (Europe) magazine demo disc (SCED-01153), the *Euro Demo 44* demo disc and the *V4.11* beta disc. They add beta
+  cars, beta skies, the beta menu music, a cut cutscene and an Undercover car garage. Without them the game is
+  complete; the beta items stay greyed with a hint naming the disc.
 
 ## Install
 
@@ -93,8 +95,19 @@ Keep each pair together. Plain `.iso`, `.chd`, `.pbp` or `.ecm` files don't work
   window opens: Welcome, the install folder (no administrator rights needed), then it copies Driver 1 Pro and
   gets the free tools. At the end you get a desktop and Start-menu shortcut and an entry in Windows *Apps* to
   uninstall it.
-- **Driver 1 Pro Portable.zip**: unzip it anywhere (a USB stick works too) and start **Driver 1 Pro.exe** in the
-  *Driver 1 Pro* folder. Nothing is installed; delete the folder to remove it.
+- **Driver-1-Pro-<version>-windows-x64.zip** (portable): unzip it anywhere (a USB stick works too) and start
+  **Driver 1 Pro.exe** in the *Driver 1 Pro* folder. Nothing is installed; delete the folder to remove it.
+
+**Or install with Quiver Launcher.** [Quiver Launcher](https://quiverlauncher.com) installs and updates PC ports for
+you. Search the catalog for **Driver 1 Pro** and press **Install**. Quiver downloads
+`Driver-1-Pro-<version>-windows-x64.zip` from this repository's Releases page and puts it in its own folder. Press
+**Play**: the Driver 1 Pro setup guide opens, exactly as described in *Playing* (tools, your disc images, the BIOS,
+**Prepare**, then **PLAY**). If Quiver asks which file to download, pick `Driver-1-Pro-<version>-windows-x64.zip`
+(not the Installer).
+
+When Quiver offers an update, just accept it. Your saves, settings, Mods choices, disc setup and the game built from
+your discs stay. The next start shows the launcher once: it checks what the update changed and rebuilds only that
+(often nothing). Then **PLAY** works as before.
 
 Nothing else needs to be installed. The tools Driver 1 Pro needs (Python, Driver Recompiled 0.3.6 and its build
 tools, about 290 MB) come from their official websites, are checked with a fingerprint (SHA-256) and stay inside
@@ -110,11 +123,11 @@ the first time you open *Install Driver 1 Pro.bat* or *Driver 1 Pro.exe*. Click 
 
 **Tip:** right-click the downloaded zip > **Properties** > tick **Unblock** > **OK** before unzipping; then Windows
 won't ask at all. Without it: the installer clears the mark for the files it installs, so only
-*Install Driver 1 Pro.bat* may ask once. With the portable version, the first start of *Driver 1 Pro.exe* may ask once.
+*Install Driver 1 Pro.bat* may ask once. With the portable zip, the first start of *Driver 1 Pro.exe* may ask once.
 
 **Updating.** Download the new release and run its installer again on the same folder (portable: unzip the new
-version over the old folder). Your saves, settings and discs stay; the launcher builds the game again with the
-next **Prepare**.
+zip over the old folder; Quiver: accept the update). Your saves, settings, Mods choices and disc setup stay; the
+launcher checks the update once and rebuilds only what changed.
 
 **Uninstalling.** Windows *Settings > Apps > Driver 1 Pro > Uninstall*, or *Uninstall Driver 1 Pro* in the Start
 menu. It asks whether to keep your memory cards (copied to *Documents\Driver 1 Pro saves*). The portable version:
@@ -229,6 +242,36 @@ From the game folder (the parent of `driver_personal`), after driver-recomp v0.3
 
 The installer does all of this by itself: `install/` holds the pinned downloads (`pins.json`), the framework changes as whole files (`install/kit`, refreshed with `install/make_kit.py`), the backend (`install/backend.py`: tools, game build, Prepare, launcher shell) and the release builder (`install/make_release.py`). A build from a fresh clone gives the same generated code and objects as the development tree (see `chicago/NOTES.md` #232).
 
+### How updates keep your files
+
+Quiver (and unzipping the portable zip over an older copy) updates by unpacking the new release over the folder:
+files in the zip replace the old ones, nothing is deleted. The `Driver-1-Pro-<version>-windows-x64.zip` therefore
+never contains a file your copy changes: no `game.toml` (your disc list), `bios.cfg` (your BIOS choice),
+`settings.toml`, memory cards, Mods state, tools or the game build. The launcher creates `game.toml` and `bios.cfg`
+on the first start. `driver1pro_release.txt` names the version; until the launcher's **Prepare** check has run for
+that version, the launcher does not hand over to the old game build. Files an older release shipped and the new one
+does not are removed only if they are unchanged (`driver1pro_files.txt`).
+
+### Re-apply after a Quiver update
+
+Quiver lists this folder as its app "Driver". Accepting a driver-recomp update there (28.11.: v0.3.8 over our v0.3.6 tree)
+extracts the new release zip over the folder: `psxrecomp/`, `recomp-ui/`, `CMakeLists.txt`, `game.toml`, `seeds/` and the root
+files are overwritten and new upstream files appear; `driver_personal/`, `build-*/`, `generated/`, `disc/` and `saves/` stay.
+Symptoms: compile errors around `mod_plugins.h` (psx_mod_swap_disc, psx_mod_set_cpu_overclock), build_package says
+"Driver (USA) (v1.1) is not registered".
+
+1. Don't start Driver from Quiver until this is done; announce the window in WORKLOG (nobody builds meanwhile).
+2. `python driver_personal/install/reapply_after_update.py --dry-run`: check `OUT/inventory.txt` (kit / upstream / new / game.toml).
+3. `python driver_personal/install/reapply_after_update.py --prove`: restores from `install/kit` and the pinned v0.3.6 zip
+   (`install/pins.json`), moves the newer release's extra files to `OUT/quarantine`, rebuilds `game.toml` (dev prelaunch +
+   disc roster), then checks a scratch `generate` against `generated/` and a scratch build for 0 errors. It never writes
+   `build-dev/`, `build-release/`, `saves/` or `dev/`.
+4. If the disc roster is gone: `python driver_personal/chicago/inputs.py register IMAGE.cue ...` with your own images.
+5. Exact check (optional, `chicago/NOTES.md` #260): a rebuild at the same build path gives objects identical to the last
+   build except for sources edited since; a relinked exe differs from the old one only in the link timestamp.
+6. Stop it happening again: with Quiver closed, set the Driver entry's `"preferredVersion"` in `D:\recomps\apps.json` to the
+   version in `version.txt` (`chicago/NOTES.md` #260).
+
 ## Repository layout
 
 | Path | What |
@@ -256,7 +299,7 @@ The installer does all of this by itself: `install/` holds the pinned downloads 
 
 ## The PlayStation goal
 
-Long term, the eight-city game should also run on a real PlayStation. New engine features therefore get a
+Long term, Driver 1 Pro should also run on a real PlayStation. New engine features therefore get a
 PS1-native path where possible (MIPS patches in the game exe, data within PS1 RAM / VRAM / CD limits), and
 every host-only part is listed in `chicago/NOTES.md`. PC-only extras live in the one Mods option
 *Max Quality (PC only)*.

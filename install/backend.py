@@ -621,6 +621,71 @@ def default_recipe():
     return None
 
 
+# ---------------------------------------------------------------------------------------------------------- C711 update
+# C711 (Infrastructure #261, 28.11.): a release unpacked OVER an existing folder (Quiver Launcher's update = extract and
+# overwrite, never delete; also a portable re-unzip). The release zip carries ROOT/driver1pro_release.txt (its version)
+# and ROOT/driver1pro_files.txt (sha256 + path of every file it ships) and never ships a player file (game.toml roster,
+# bios.cfg, settings, saves, Mods state, tools/, game/ ...). Without driver1pro_release.txt (older assets, dev trees)
+# nothing here runs. The shell (main.cpp C711) forwards to ROOT/game only when tools/state/release.done names this
+# release, so an updated copy always passes the launcher's Prepare check first: it is quick when nothing changed
+# (tools / game / cities keyed by their inputs) and rebuilds only what the update changed.
+RELEASE_FILE = "driver1pro_release.txt"
+FILES_FILE = "driver1pro_files.txt"
+
+
+def release_stamp(root: str):
+    p = os.path.join(root, RELEASE_FILE)
+    if not os.path.isfile(p):
+        return None
+    v = open(p, encoding="utf-8", errors="replace").read().strip().splitlines()
+    return v[0].strip() if v and v[0].strip() else None
+
+
+def read_files_list(path: str) -> dict:
+    out = {}
+    if os.path.isfile(path):
+        for ln in open(path, encoding="utf-8", errors="replace"):
+            parts = ln.rstrip("\r\n").split("  ", 1)
+            if len(parts) == 2 and len(parts[0]) == 64:
+                rel = parts[1].replace("\\", "/")
+                if rel and not rel.startswith("/") and ":" not in rel and ".." not in rel.split("/"):
+                    out[rel] = parts[0]
+    return out
+
+
+def prune_shipped(root: str) -> int:
+    """Files an EARLIER release shipped that this one no longer ships (an update never deletes them) are removed when
+    they are still byte-equal to what was shipped (so nothing the player changed or added is touched); then this
+    release's list becomes the record. First install: only the record."""
+    new = read_files_list(os.path.join(root, FILES_FILE))
+    if not new:
+        return 0
+    rec = os.path.join(state_dir(root), "shipped_files.txt")
+    gone = 0
+    for rel, h in read_files_list(rec).items():
+        if rel in new:
+            continue
+        p = os.path.join(root, *rel.split("/"))
+        if os.path.isfile(p) and sha256(p) == h:
+            os.remove(p)
+            gone += 1
+            log("C711: removed %s (shipped by an earlier release, unchanged)" % rel)
+    tmp = rec + ".tmp"
+    shutil.copyfile(os.path.join(root, FILES_FILE), tmp)
+    os.replace(tmp, rec)
+    return gone
+
+
+def release_tools_update(root: str):
+    """The tool steps after an update: each one is skipped when its inputs are unchanged (pins / kit key); a new kit
+    re-applies over a fresh upstream copy and moves a stale game exe aside (step_kit)."""
+    dl = os.path.join(root, "tools", "downloads")
+    step_upstream(root, dl)
+    step_kit(root, dl)
+    step_wheels(root, dl)
+    step_toolchain(root, dl)
+
+
 def prepare(root: str, check: bool, recipe, caller_dir=None, game_only: bool = False) -> int:
     """caller_dir = the --build-dir a launcher / prelaunch passes. From ROOT/game (the built game's own launcher and
     prelaunch, game.toml prelaunch) only the cities are prepared: that exe is running and is current by definition
@@ -628,10 +693,22 @@ def prepare(root: str, check: bool, recipe, caller_dir=None, game_only: bool = F
     recipe = recipe or default_recipe()
     cities_only = bool(caller_dir) and os.path.normcase(os.path.abspath(caller_dir)) == \
         os.path.normcase(os.path.abspath(os.path.join(root, GAME_DIR)))
+    stamp = release_stamp(root)                                        # C711: None = not a C711 release folder
+    update = bool(stamp) and not cities_only and not done(root, "release", stamp)
+    # the tools were installed completely once (an update of an existing copy, not a first install)
+    tools_once = os.path.isfile(py_exe(root)) and os.path.isfile(os.path.join(state_dir(root), "toolchain.done"))
+    if update and tools_once:
+        n_gone = prune_shipped(root)
+        if n_gone:
+            log("C711: %d files of an earlier release removed" % n_gone)
+        if not check:
+            if os.path.isfile(os.path.join(state_dir(root), "release.done")):   # an update, not the first Prepare
+                say("STEP", "1/5 Updating the tools for Driver 1 Pro %s" % stamp)
+            release_tools_update(root)
     st = tool_status(root)
     if not all(st.values()):
         if check:
-            return 20
+            return 10 if (update and tools_once) else 20   # C711: Prepare updates the tools first
         raise Fail("The tools are not installed yet. Open the Tools step and press 'Install required tools'.")
     sync_roster_back(root)
     code = game_code_key(root)
@@ -642,7 +719,12 @@ def prepare(root: str, check: bool, recipe, caller_dir=None, game_only: bool = F
     if check:
         if not game_ok:
             return 10
-        return 0 if cities(root, True, 5, 5, recipe) == 0 else 10
+        rc = 0 if cities(root, True, 5, 5, recipe) == 0 else 10
+        if rc == 0 and update:
+            prune_shipped(root)                # C711: also records the shipped list after a first install
+            mark(root, "release", stamp)       # C711: nothing of this release needs building: the shell forwards again
+            log("C711: release %s ready without a rebuild" % stamp)
+        return rc
     n = 5
     if not game_ok:
         disc = roster_d1(root)
@@ -670,6 +752,9 @@ def prepare(root: str, check: bool, recipe, caller_dir=None, game_only: bool = F
         raise Fail("The Driver 2 cities could not be prepared (error %d). Driver's own cities still work. "
                    "The details are in install_log.txt." % rc)
     say("PCT", "100")
+    if stamp and not cities_only:
+        prune_shipped(root)                    # C711: records this release's file list (first install: nothing removed)
+        mark(root, "release", stamp)           # C711: the shell forwards to ROOT/game again
     say("DONE", "Your game is ready.")
     return 0
 

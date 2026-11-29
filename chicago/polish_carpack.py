@@ -410,6 +410,9 @@ C651_PICKUP_CARS = {("la", 1)}
 # c694/c694_ivcop.py (docstring: the cop's own dent vertices, twin-textured polygons only, zone layout of Driver 1's Miami cop
 # row DTM civ row 1; `--check` proves this table). Default OFF (DTI's empty row: packs byte-identical). PS1-native: pack data only.
 C694 = os.environ.get("CHI_C694", "0") == "1"
+# C701 (Infrastructure #251, 27.11.; user 2a): CHI_C701_BUICK=1 (pack build, default OFF = packs byte-identical) adds
+# d1_interview_m09 = the old Miami Buick of IVIEW's MODELS lump (PLAYER1CLEANOLD / DAMOLD; c701/c701_buick.py).
+C701_BUICK = os.environ.get("CHI_C701_BUICK", "0") == "1"
 C694_ROWS = {"verts": [[9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 24, 25, 34, 35, 36, 59, 65, 70, 71, 77, 78],
                        [9, 10, 11, 12, 13, 14, 15, 16, 18, 19, 24, 25, 34, 35, 36, 65, 68, 69, 74, 77, 78], [68, 69],
                        [0, 1, 4, 5, 6, 7, 37, 41, 47, 48, 49, 50, 66, 81, 82, 83, 87, 92, 93],
@@ -723,7 +726,8 @@ def build_d1(outdir: str, only=None) -> list:
         ents = pc._entries(cm)
         for m in range(13):
             e = ents[m]
-            if e[0] == -1:
+            c701b = C701_BUICK and (tag, m) == ("interview", 9)   # C701 (#251): IVIEW lump 28 entry 9 is empty
+            if e[0] == -1 and not c701b:
                 continue
             nm = names.get("d1_%s_m%02d.png" % (ntag, m), {}).get("name", "")
             if m > 9 or m in (3, 4):
@@ -734,8 +738,16 @@ def build_d1(outdir: str, only=None) -> list:
                 continue
             player = m >= 5
             blob = lambda k: pc._model_bytes(cm, e[k]) if e[k] != -1 else None
-            clean, dmg, low = blob(0), blob(1), blob(2)
+            clean, dmg, low = (None, None, None) if c701b else (blob(0), blob(1), blob(2))
             ti_m, pages_m, tname_m = ti, pages, tname
+            if c701b:                                  # C701: the old Miami Buick (MODELS 15 / 16), retextured on IVIEW's 'C' set
+                sys.path.insert(0, os.path.join(HERE, "c701"))
+                import c701_buick
+                clean, dmg = c701_buick.models(lev, ti, tname)
+                if not clean:
+                    print("d1 interview m09: %s / %s not in IVIEW's MODELS, skipped" % (c701_buick.CLEAN, c701_buick.DAMAGED))
+                    continue
+                nm = c701_buick.NAME
             if (tag, m) in D1_RETEX:
                 stag, pmap = D1_RETEX[(tag, m)]
                 if stag not in srcinfo:
@@ -764,7 +776,7 @@ def build_d1(outdir: str, only=None) -> list:
                 continue
             seen.setdefault(geo, "d1_%s_m%02d" % (tag, m))
             cnt = {}
-            refs = texrefs(clean, cnt) | (texrefs(low) if low else set()) | (texrefs(dmg) if dmg else set())
+            refs = texrefs(clean, cnt) | (texrefs(low) if low else set()) | (texrefs(dmg) if dmg and not c701b else set())
             remap, a_items, badref = {}, [], []
             for p, d in sorted(refs):                  # polygons naming a detail the page does not have (keep as they are)
                 if p >= len(ti_m.details) or d >= len(ti_m.details[p]):
@@ -827,9 +839,15 @@ def build_d1(outdir: str, only=None) -> list:
             mdmg = remap_polys(dmg, remap) if dmg else None
             mlow = remap_polys(low, remap) if low else None
             cosr = rows[m - 5] if player else rows[5 + m]
+            if c701b:                                  # C701: Miami's Buick player row (same body size) + its DTM row on this mesh
+                mlev = Lev.parse(levs["miami"])
+                mcm = mlev.loadtime.get(28).data
+                cosr = cos.exe_rows(0x00)[0]
+                c701_rows = c701_buick.rows(clean, pc._model_bytes(mcm, pc._entries(mcm)[5][0]), d1_rows_dtl(dtl["miami"], True, 0))
             # C192: rule word 2 for an AI model = PDMG 2 in a Driver 1 map (plugin C177 row: a Driver 1 pack's rule word 2 ->
             # player cap 1, +128) = Driver 1's own AI rule; word 0 = Driver 1's player rule (+64 per stage, cap 3)
             dmgr = struct.pack("<I", 2 if airule else 0) + (c694_rows() if C694 and (tag, m) == ("interview", 0) else
+                                                             c701_rows if c701b else
                                                              d1_rows_dtl(dtl[tag], player, (m - 5) if player else m + 1))
             # LVLR (Driver 2 rule words): player choices 0 = +64 per stage (Driver 1's player rule, stages on the special pages
             # kept), AI models 1 = their +128 twin at level 2 (Driver 1's AI rule); 3 = no damage copy in the pack

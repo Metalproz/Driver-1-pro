@@ -264,6 +264,16 @@ def d1demo_outputs():
     return _D1DEMO
 
 
+def _beta_lines(sky_asset=None, sky_lba=0):
+    """C702 / C703 (#252): beta-disc sidecar assets/beta_discs.bin + the RENDER14 overlay lines; [] and no file when
+    CHI_C702 is off or no beta disc is present (beta_discs.py = the one place that knows the optional beta discs).
+    (sky_asset / sky_lba: unused since C706 appends its skies in chicago_skybin.)"""
+    import beta_discs
+    beta_discs.sidecar(os.path.join(PKG, "assets"))
+    return (beta_discs.mods_lines() + beta_discs.c703_manifest(PKG)
+            + beta_discs.c705_manifest(PKG))
+
+
 def chicago_skybin(la_day: bool = False, extra=None) -> bytes:
     """Driver 1's SKY.BIN with Chicago's skies (Driver 2's SKY0.RAW) appended as 13 day,
     14 night, 15 rain (polish_sky.py, C10); the plugin sets the sky number for Chicago.
@@ -286,6 +296,11 @@ def chicago_skybin(la_day: bool = False, extra=None) -> bytes:
         skies.append(polish_sky.read_skybin(open(demo_sky, "rb").read())[0])   # dawn / dusk (those stay the last two)
         print("sky: Miami night rain (Euro Demo 43) = sky %d" % (len(skies) - 1))
         SKY_NUMS["demo_nrain"] = len(skies) - 1
+    import beta_discs                                  # C706 (#254, CHI_C706=1): the beta skies (V4.11 NEWYORK, RAINSKY) appended
+    for key, bmps, src in beta_discs.c706_skies():     # here; the sky map's beta rows name them (Mods 'beta skies')
+        skies.append(bmps)
+        SKY_NUMS[key] = len(skies) - 1
+        print("sky: C706 beta %s = sky %d" % (src, len(skies) - 1))
     if polish_sky.DAWNDUSK:                            # C174 (Polish, CHI_POLISH_SKY_DAWNDUSK=1): Chicago dawn / dusk = the
         for name in ("dawn", "dusk"):                  # LAST two skies (the extras carry theirs at their base + 3 / + 4)
             skies.append(polish_sky.sky_bmps(name))
@@ -439,6 +454,65 @@ def menu_patches():
         out += ["# FRONTEND %08X: %s" % (a, note), "[[patch]]", 'feature = "chicago-slot"', 'target = "disc_user"',
                 "offset = %d" % (FRONTEND_LBA * 2048 + a - FRONTEND_BASE),
                 'expected = "%s"' % hexbytes(old), 'replace = "%s"' % hexbytes(new), ""]
+    return out
+
+
+def c709_patches():
+    """C709 (Infrastructure #257, 27.11.): the Undercover apartment / answerphone screen was black with overlapping labels.
+    Cause: exe_patches moved Driver 1's model pointer table (800 entries at 0x800A0E20) to NEW_BASE (feature model-table),
+    but FRONTEND.BIN's own model draw (0x801CCA64 / 0x801CCA6C: lui t0, 0xA; addiu t0, t0, 0xE20; then lw s2, (t0 + 4 x
+    model)) still reads the old table, which now holds C42's car rows: the flat's objects (TV, VCR, room) are never drawn,
+    the frame is never cleared, so each label stays under the next one. The only old-table reference in FRONTEND.BIN
+    (IVIEW.BIN has none). Fix: the two words point at NEW_BASE, in the model-table feature (off = Driver 1's own table and
+    FRONTEND, consistent). CHI_C709=1 (package, default OFF). PS1-native (disc user data patch)."""
+    if os.environ.get("CHI_C709") != "1":
+        return []
+    import exe_patches
+    with open(DISC_BIN, "rb") as f:
+        raw = b""
+        for k in range(39):
+            f.seek((FRONTEND_LBA + k) * 2352 + 24); raw += f.read(2048)
+    nb = exe_patches.NEW_BASE
+    code = [(0x801CCA64, 0x3C08000A, 0x3C080000 | ((nb + 0x8000) >> 16) & 0xFFFF, "C709: lui t0, NEW_BASE hi (model table)"),
+            (0x801CCA6C, 0x25080E20, 0x25080000 | (nb & 0xFFFF), "C709: addiu t0, t0, NEW_BASE lo")]
+    out = []
+    for a, old, new, note in code:
+        if struct.unpack_from("<I", raw, a - FRONTEND_BASE)[0] != old:
+            raise SystemExit("FRONTEND %08X: expected %08X (C709)" % (a, old))
+        out += ["# FRONTEND %08X: %s" % (a, note), "[[patch]]", 'feature = "model-table"', 'target = "disc_user"',
+                "offset = %d" % (FRONTEND_LBA * 2048 + a - FRONTEND_BASE),
+                'expected = "%s"' % hexbytes(struct.pack("<I", old)), 'replace = "%s"' % hexbytes(struct.pack("<I", new)), ""]
+    return out
+
+
+def c710_patches():
+    """C710 (Infrastructure #259, 28.11.): Undercover 'Load Saved Game' resumed at Miami's first ladder step. FRONTEND.BIN reads
+    the 0x1E00-byte save block from the card to 0x800A083C (0x801C6F94 / 0x801C7E60; word 0 = -1 check 0x801C702C) and Driver 1's
+    Undercover start (0x80024C88 / 98) takes the 16-byte ladder state {progress, step, city, counter} from that buffer's start. C48
+    moved only the exe's two reads to 0x800A0CF0 (save offset 0x4B4 = {0, 0, 0x7FFFFFFF, 0}) -> ladder step 0 after every load.
+    Fix: FRONTEND's three buffer words follow C48 (0x83C -> 0xCF0; buffer 0x800A0CF0..0x800A2AF0: beyond Driver 1's own range only
+    shadow quads / tyre tracks, reset at level start by FUN_80029980; no other disc file references the buffer). The card format and
+    the save source (0x800868DC, op 6 at 0x801C7FA0) are unchanged, so saves made before the fix load right. Feature model-table
+    (off = Driver 1's exe read + FRONTEND, as before). CHI_C710=1 (package, default OFF). PS1-native (disc user data patch)."""
+    if os.environ.get("CHI_C710") != "1":
+        return []
+    import exe_patches
+    to = [n for pc, _o, n, _d in exe_patches.ROAD_LIMIT if pc == 0x80024C88][0] & 0xFFFF   # C48's read offset (0x0CF0)
+    with open(DISC_BIN, "rb") as f:
+        raw = b""
+        for k in range(39):
+            f.seek((FRONTEND_LBA + k) * 2352 + 24); raw += f.read(2048)
+    code = [(0x801C6F94, 0x24A5083C, "C710: card load buffer (addiu a1, a1, 0x83c) -> C48's 0x800A0CF0"),
+            (0x801C702C, 0x8C43083C, "C710: its word-0 check (lw v1, 0x83c(v0)) -> 0x800A0CF0"),
+            (0x801C7E60, 0x2450083C, "C710: card load buffer (addiu s0, v0, 0x83c) -> 0x800A0CF0")]
+    out = []
+    for a, old, note in code:
+        if struct.unpack_from("<I", raw, a - FRONTEND_BASE)[0] != old:
+            raise SystemExit("FRONTEND %08X: expected %08X (C710)" % (a, old))
+        new = (old & 0xFFFF0000) | to
+        out += ["# FRONTEND %08X: %s" % (a, note), "[[patch]]", 'feature = "model-table"', 'target = "disc_user"',
+                "offset = %d" % (FRONTEND_LBA * 2048 + a - FRONTEND_BASE),
+                'expected = "%s"' % hexbytes(struct.pack("<I", old)), 'replace = "%s"' % hexbytes(struct.pack("<I", new)), ""]
     return out
 
 
@@ -1123,7 +1197,12 @@ def extra_cities():
 CAR_CITY_ORDER = {"d1": ["miami", "frisco", "la", "ny", "newtown", "interview"], "d2": ["chicago", "havana", "vegas", "rio"]}
 CAR_NAME_ALIAS = {"d1_frisco_": "d1_sf_"}       # C157 b: car_names.json keys San Francisco as d1_sf_*
 CAR_NAME_OVERRIDE = {"d1_interview_m07": "Beta Car (Interview)"}   # user 01.11. (Q77)
-CAR_SKIP = {"d1_interview_m06", "d1_interview_m08"}
+CAR_SKIP = {"d1_interview_m06", "d1_interview_m08", "d1_interview_m09"}
+# C701 (Infrastructure #251, 27.11., user 2a): CHI_C701=1 (package, default OFF) lists the three unused beta cars again with
+# index flags 0x20 = the Undercover answerphone car pick only (the plugin keeps them out of every other car list): Interview
+# m06 / m08 (polish_carpack CHI_POLISH_IV68=1) and m09 = the old Miami Buick (CHI_C701_BUICK=1, c701/c701_buick.py)
+C701_ROWS = {"d1_interview_m06": "Beta Cutlass (Interview)", "d1_interview_m08": "Beta Charger (Interview)",
+             "d1_interview_m09": "Old Buick Skylark (Interview)"}
 D1DEMO_STEM = "d1demo_miami_buick"                    # C173: Euro Demo 43 beta Buick (optional disc, index flags 0x40)   # user 01.11.: duplicates of Miami m06 / San Francisco m05, not listed
 
 
@@ -1530,7 +1609,7 @@ def car_packs_assets(pkg):
         if len(parts) != 3 or parts[0] not in CAR_CITY_ORDER or parts[1] not in CAR_CITY_ORDER[parts[0]] or not parts[2].startswith("m"):
             print("C157: skipped pack %s (name must be <game>_<city>_m<NN>.cpk)" % f)
             continue
-        if stem in CAR_SKIP:
+        if stem in CAR_SKIP and not (os.environ.get("CHI_C701") == "1" and stem in C701_ROWS):
             continue
         game = 1 if parts[0] == "d1" else 2
         order = (game, CAR_CITY_ORDER[parts[0]].index(parts[1]), int(parts[2][1:]))
@@ -1539,11 +1618,21 @@ def car_packs_assets(pkg):
             if key.startswith(k):
                 key = v + key[len(k):]
         nm = CAR_NAME_OVERRIDE.get(stem) or names.get(key + ".png", {}).get("name")
+        if stem in C701_ROWS and stem in CAR_SKIP:       # C701: only reached with CHI_C701=1
+            nm = C701_ROWS[stem]
         rows.append((order, f, stem, car_menu_name(nm, stem)))
     # C173: the Euro Demo 43 beta Buick, always listed after Miami's cars (index flags 0x40 = optional disc); without the
     # disc the pack file is absent and the menu greys the row ("Euro Demo 43 missing!")
     demo_car = d1demo_outputs()[0] if os.environ.get("CHI_D1DEMO") != "0" else None
     rows.append(((1, 0, 5, 1), demo_car, D1DEMO_STEM, "1970 Buick Skylark (1998 demo)"))
+    # C704 (Infrastructure #253, 27.11.): CHI_C704=1 (package, default OFF; V4.11 / Euro Demo 44 also need CHI_C702=1) = the
+    # DRIVER 1 BETA CARS group: index rows game 1, city 7, flags 0x40 (greyed '<car>: <disc> missing!' without the disc), packs
+    # built at Prepare from the player's beta discs (c704_betacars.py, setup cache); the Euro Demo 43 Buick moves into it
+    c704 = set()
+    if os.environ.get("CHI_C704") == "1":
+        import c704_betacars
+        rows = [r for r in rows if r[2] != D1DEMO_STEM] + c704_betacars.rows(demo_car)
+        c704 = {r[2] for r in rows if r[0][:2] == (1, 7)}
     rows.sort(key=lambda r: r[0])
     dst = os.path.join(pkg, "assets", "cars")
     os.makedirs(dst, exist_ok=True)
@@ -1604,6 +1693,8 @@ def car_packs_assets(pkg):
     elif os.path.exists(c227_flag):
         os.remove(c227_flag)
     import cityprofile
+    import c715_revlights                      # C715 (#265): reverse lamps (CHI_C715=1, default off)
+    c715_packs = {}
     own = {}                                   # C161 (b): flags 0x80 = player choice 0 of its city (the menu's 'own car' name)
     for ci, cn in enumerate(CAR_CITY_ORDER["d2"]):
         prof = cityprofile.PROFILES.get({"chicago": "CHICAGO", "havana": "HAVANA", "vegas": "VEGAS", "rio": "RIO"}[cn])
@@ -1611,7 +1702,9 @@ def car_packs_assets(pkg):
             own[(2, ci)] = prof.d1_from_d2[5]
     for order, f, stem, nm in rows:
         game, city, model = order[:3]
-        flags = 0x40 if stem == D1DEMO_STEM else 0x80 if own.get((game, city)) == model else 0
+        flags = 0x40 if stem == D1DEMO_STEM or stem in c704 else 0x80 if own.get((game, city)) == model else 0
+        if stem in C701_ROWS:                             # C701: the answerphone car pick only (CHI_C701=1 package)
+            flags |= 0x20
         if f:                                          # C173: no file = the optional disc's car is missing (row greyed)
             with open(f, "rb") as fh:
                 pk = fh.read()
@@ -1623,6 +1716,9 @@ def car_packs_assets(pkg):
                 pk = car_pack_sndb(pk, CAR_CITY_ORDER["d2"][city], model)
             elif stem != D1DEMO_STEM and os.environ.get("CHI_Q83_SND2", "1") != "0":
                 pk = add_chunk(pk, b"SND2", d1_snd2())        # Q83: Driver 1's own 22050 Hz engine / idle
+            if c715_revlights.on():                           # C715 (#265): the car's own reverse lamp (before the C210 twin)
+                c715_packs[stem] = pk
+                pk = c715_revlights.fix_pack(pk, stem)
             with open(os.path.join(dst, stem + ".cpk"), "wb") as fh:
                 fh.write(pk)
             if c210:                                   # C210: the twin for the other game's maps (x 1.11 / x 1 / 1.11)
@@ -1632,6 +1728,13 @@ def car_packs_assets(pkg):
         out.append((stem + ".cpk").encode("ascii").ljust(32, b"\0")[:32] + nm.encode("latin-1", "replace").ljust(48, b"\0")[:47] + b"\0"
                    + bytes([game, city, model, flags]))
     open(os.path.join(dst, "index.bin"), "wb").write(b"".join(out))
+    c715_flag = os.path.join(pkg, "assets", "c715_rows.bin")   # C715 (#265, CHI_C715=1): the exe / cosmetics-bin rows
+    if c715_revlights.on():
+        blob = c715_revlights.rows_blob(c715_packs)
+        open(c715_flag, "wb").write(blob)
+        print("C715: reverse lamps in %d packs, %d row entries" % (sum(1 for s in c715_packs if s in c715_revlights.FIX), struct.unpack_from("<I", blob, 4)[0]))
+    elif os.path.exists(c715_flag):
+        os.remove(c715_flag)
     print("C157: %d car packs -> %s%s" % (len(rows), dst, " (+ %d C210 twins)" % c210_n if c210 else ""))
     return len(rows)
 
@@ -1666,7 +1769,9 @@ def main():
         nt = nt_cop_cached()                          # (cached by disc + script; disc-derived, never shipped)
     if nt and nt != "0":
         os.makedirs(os.path.dirname(ntd), exist_ok=True)
-        open(ntd, "wb").write(open(nt, "rb").read())
+        ntb = open(nt, "rb").read()
+        import c715_revlights                         # C715 (#265, CHI_C715=1): Miami's cop row -> its reverse default
+        open(ntd, "wb").write(c715_revlights.fix_pack(ntb, "nt_cop") if c715_revlights.on() else ntb)
     elif os.path.exists(ntd):
         os.remove(ntd)
     thunder_asset(PKG)                                # C175: Driver 2's thunder for every rain map
@@ -1714,7 +1819,7 @@ def main():
         'id = "driver.model-table"',
         "",
         exe_patches.toml(EXE, "model-table"),
-    ]
+    ] + c709_patches() + c710_patches()                  # C709 (#257): FRONTEND's model table; C710 (#259): its card load buffer (default OFF)
     # The package's engine patches must be the ones the native code was generated from:
     # every patched word must already be in disc/SLUS_008.42 (exe_patches --apply, then
     # psxrecomp generate + rebuild). A stale disc exe means a package/engine mismatch.
@@ -1828,8 +1933,17 @@ def main():
             rows = [(mp, w, sk) for mp in sorted(m) for w, sk in sorted(m[mp].items()) if sk < nsk]
             if fills[:52] != b"".join(bytes(c) + b"\0" for c in polish_sky.D1_FILL):
                 raise SystemExit("sky map: the first 13 fill colours are not Driver 1's")
+            import beta_discs                      # C706 (#254): Q81's Miami night-rain row under Mods 'beta skies'
+            if "beta_ny" in SKY_NUMS:
+                m[4][0] = SKY_NUMS["beta_ny"]
+            if "beta_rain" in SKY_NUMS:
+                m[0][5] = SKY_NUMS["beta_rain"]
+            rows = [(mp, w, sk) for mp in sorted(m) for w, sk in sorted(m[mp].items()) if sk < nsk]   # C706: again with the beta rows
+            c706_beta = {(0, 2): ("demo_nrain", 6), (4, 0): ("beta_ny", 7), (0, 5): ("beta_rain", 6)}
+            c706_alt = lambda mp, w, sk: (c706_beta[(mp, w)][1] + 1 if beta_discs.c706_on() and (mp, w) in c706_beta
+                                          and sk == SKY_NUMS.get(c706_beta[(mp, w)][0]) else 0)
             open(map_asset, "wb").write(b"SKM1" + struct.pack("<2I", nsk, len(rows)) + fills
-                                        + b"".join(bytes([mp, w, sk, 0]) for mp, w, sk in rows))
+                                        + b"".join(bytes([mp, w, sk, c706_alt(mp, w, sk)]) for mp, w, sk in rows))
             print("sky map: %d skies, %d map / weather rows" % (nsk, len(rows)))
         elif os.path.exists(map_asset):
             os.remove(map_asset)
@@ -2181,7 +2295,7 @@ def main():
             'file = "assets/%s"' % os.path.basename(xa),
             'sha256 = "%s"' % sha256_file(xa),
             "",
-        ] for xl, xa in xd_assets + hav_assets), []) + menu_patches()
+        ] for xl, xa in xd_assets + hav_assets), []) + menu_patches() + _beta_lines(sky_asset if sky else None, sky_lba)
     elif args.chicago:
         asset = os.path.join(PKG, "assets", "chicago.lev")
         os.makedirs(os.path.dirname(asset), exist_ok=True)

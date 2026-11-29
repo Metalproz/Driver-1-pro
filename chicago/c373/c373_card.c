@@ -15,6 +15,7 @@
  * row is written back whenever it differs. Only the 16 texels of the font CLUT; after the save Driver 1's tail / C360's
  * card restore (#116, CHI_C360_CARD) put the rest of VRAM back. Host-only (M8): a PS1 version re-uploads the CLUT from
  * the FONT2.FNT copy with LoadImage in MCARD.BIN's draw loop (or moves the font CLUT out of the rows MCARD clears). */
+#include "../c722/c722_card.c"                 /* C722 (#271): the apartment's CLUT rows after its card screen (CHI_C722_CARD) */
 static int c373_on(void) {
     static int on = -1;
     if (on < 0) { const char* e = getenv("CHI_C373"); on = !(e && *e == '0'); }
@@ -25,6 +26,7 @@ static uint32_t s_c373_word = 0xFFFFFFFFu, s_c373_fixes;
 static int s_c373_in;
 static void c373_vsync_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
+    if (cpu) c722_card_vsync(cpu->gpr[31], cpu->gpr[4]);                          /* C722 (#271, default OFF) */
     if (!c373_on() || !cpu) return;
     if (psx_mod_read_word(0x800967C8u) != 0u || !psx_mod_game_started()) { s_c373_word = 0xFFFFFFFFu; s_c373_in = 0; return; }
     uint16_t* v = gpu_get_vram_ptr();

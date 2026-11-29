@@ -164,6 +164,8 @@ int slot_of_profile(int profile) {
     if (k == "d2_disc1") return 1;
     if (k == "d2_disc2") return 2;
     if (k == "d1demo") return 3;
+    if (k == "d1beta411") return 4;   // C702 (#252): optional beta discs
+    if (k == "d1demo44") return 5;
     return -1;
 }
 int profile_of_slot(int slot) {
@@ -222,6 +224,8 @@ static const char* game_noun(int profile) {
     const std::string k = kC653Discs[profile].key;
     if (k == "d1") return "Driver";
     if (k == "d1demo") return "the Euro Demo 43 bonus disc";
+    if (k == "d1beta411") return "the Driver beta V4.11 bonus disc";   // C702 (#252)
+    if (k == "d1demo44") return "the Euro Demo 44 bonus disc";
     return "Driver 2";
 }
 

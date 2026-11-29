@@ -306,7 +306,45 @@ PROBE3_FIXPATHS_PS1 = (PROBE_FIXPATHS_PS1
     .replace(r"""  $g = $g -replace '(?m)^# driver_personal \(Option A\).*\r?\n', ''""" + "\n", "")
     .replace(r"""('disc = "' + $dw + '/_disc/%s.cue"')""" % D1_BIN.stem,
              r"""('discs = ["' + $dw + '/_disc/%s.cue", "' + $dw + '/_disc/%s.cue", "' + $dw + '/_disc/%s.cue"]')""" % (D1_BIN.stem, D2_STEMS[0], D2_STEMS[1])))
+# C727 (Infrastructure #270 29.11., user probe 65: 'the probes have the optional discs, they should be ticked'): the probe
+# roster also lists the optional bonus discs (Euro Demo 43, beta V4.11, Euro Demo 44) that this PC has registered; their
+# images go to the shared <root>/_disc like the Driver 2 discs. fixpaths.ps1 no longer writes a fixed 3-disc line: every
+# roster entry whose file name is in <root>/_disc is pointed there, any other entry (a disc the player picked in the
+# launcher) stays as it is; disc_serials is left alone (written at publish time / by the launcher).
+PROBE3_FIXPATHS_PS1 = PROBE3_FIXPATHS_PS1.replace(
+    r"""  $g = $g -replace '(?m)^discs? *=.*$', ('discs = [""",
+    r"""  $dd = Join-Path (Split-Path -Parent $here) '_disc'
+  $m = [regex]::Match($g, '(?m)^discs *= *\[([^\r\n]*)\]')
+  if ($m.Success) {
+    $items = @([regex]::Matches($m.Groups[1].Value, '"([^"]*)"') | ForEach-Object { $_.Groups[1].Value })
+    $new = @($items | ForEach-Object { $n = Split-Path -Leaf $_; if (Test-Path -LiteralPath (Join-Path $dd $n)) { "$dw/_disc/$n" } else { $_ } })
+    $line = 'discs = [' + (($new | ForEach-Object { '"' + $_ + '"' }) -join ', ') + ']'
+    $g = [regex]::Replace($g, '(?m)^discs *=[^\r\n]*', [Text.RegularExpressions.MatchEvaluator]{ param($x) $line })
+  } else {
+  $g = $g -replace '(?m)^discs? *=.*$', ('discs = [""", 1)
+assert "$m = [regex]::Match" in PROBE3_FIXPATHS_PS1
+PROBE3_FIXPATHS_PS1 = PROBE3_FIXPATHS_PS1.replace(
+    r"""Disc 2) (v1.1).cue"]')""" if False else r"""/_disc/%s.cue"]')""" % D2_STEMS[1],
+    r"""/_disc/%s.cue"]')
+  }""" % D2_STEMS[1], 1)
+BONUS_KEYS = ("d1demo", "d1beta411", "d1demo44")      # C727: optional bonus discs (inputs.py PROFILES, optional=True)
 
+
+
+def seed_settings(path: Path, seed: dict) -> None:
+    """#262: set [video] keys of a freshly published probe settings.toml (renderer = "vulkan": the runtime's C225S probe
+    falls back to OpenGL on a PC without Vulkan; geometry_correction / perspective_texturing = PGXP). Missing keys are added
+    right after the [video] header."""
+    import re
+    t = path.read_bytes().decode("utf-8")          # keeps the file's own line ends
+    nl = "\r\n" if "\r\n" in t else "\n"
+    for k, v in seed.items():
+        val = ("true" if v else "false") if isinstance(v, bool) else ('"%s"' % v if isinstance(v, str) else str(v))
+        t, n = re.subn(r"(?m)^(%s\s*=\s*)[^\r\n]*" % re.escape(k), lambda m: m.group(1) + val, t, count=1)
+        if not n:
+            t = re.sub(r"(?m)^\[video\][^\r\n]*", lambda m: m.group(0) + nl + "%s = %s" % (k, val), t, count=1)
+    path.write_text(t, encoding="utf-8", newline="")
+    print("settings.toml seeded: %s" % ", ".join("%s=%s" % kv for kv in seed.items()))
 
 
 def all_probes() -> dict:
@@ -324,6 +362,9 @@ def all_probes() -> dict:
                          "slot": bool(p.get("slot")),   # slot = Chicago as its own Take a Ride row (CHI_SLOT=1)
                          "night": APP / "driver_personal" / "chicago" / p["night"] if p.get("night") else None,   # slot: night LEV (CHI_NIGHT)
                          "menu": p.get("menu"),   # slot: "pages" = two-page Take a Ride menu (CHI_MENU_PAGES=1)
+                         # #262 (Strategy 28.11.): [video] keys written into a NEW probe folder's settings.toml (an existing
+                         # folder keeps the user's, C413), e.g. {"renderer": "vulkan", "geometry_correction": true}
+                         "settings_seed": dict(p.get("settings_seed", {}) or {}),
                          "env": {k: str(v) for k, v in p.get("env", {}).items()},   # extra package-build switches
                          # runtime switches read by the game (e.g. CHI_C212=0): `set K=V` lines in the probe bats
                          "run_env": {k: str(v) for k, v in p.get("run_env", {}).items()},
@@ -503,9 +544,37 @@ def copy_d2_discs(disc_dir: Path, dry: bool) -> int:
     return n
 
 
+def bonus_disc_files(key: str) -> list:
+    """C727: the optional bonus disc `key` registered on this PC -> [cue, every file its FILE lines name] (empty: not here)."""
+    import re
+    p = _inputs.disc_path(key, required=False)
+    if not p:
+        return []
+    cue = Path(p) if Path(p).suffix.lower() == ".cue" else Path(p).with_suffix(".cue")
+    if not cue.exists():
+        return []
+    files = [cue] + [cue.parent / n for n in re.findall(r'(?mi)^\s*FILE\s+"([^"]+)"', cue.read_text(encoding="latin-1"))]
+    return files if all(f.exists() for f in files) else []
+
+
+def copy_bonus_discs(disc_dir: Path, dry: bool) -> int:
+    """C727: the bonus disc images this PC has registered into the probes' shared _disc (only when missing or changed;
+    read-only sources in D:/recomps/games; the Driver 2 discs' rule R27). Never into a GitHub-bound path."""
+    n = 0
+    for key in BONUS_KEYS:
+        for src in bonus_disc_files(key):
+            n += copy_file(src, disc_dir / src.name, dry)
+    return n
+
+
 def three_disc_game_toml(path: Path) -> None:
-    """R27: the copy's game.toml lists all 3 discs (paths set by fixpaths.ps1), requires them, never pre-builds."""
+    """R27: the copy's game.toml lists all 3 discs (paths set by fixpaths.ps1), requires them, never pre-builds.
+    C727: + the optional bonus discs this PC has (copy_bonus_discs put them in _disc); never required."""
     reg = {"d1": "_disc/%s.cue" % D1_BIN.stem, "d2_disc1": "_disc/%s.cue" % D2_STEMS[0], "d2_disc2": "_disc/%s.cue" % D2_STEMS[1]}
+    for key in BONUS_KEYS:
+        f = bonus_disc_files(key)
+        if f:
+            reg[key] = "_disc/%s" % f[0].name
     _inputs.write_roster(str(path), reg)
     t = path.read_text(encoding="utf-8")
     nl = "\r\n" if "\r\n" in t else "\n"
@@ -808,6 +877,7 @@ def publish_probes(dry: bool, spots_only: bool, only: str | None = None) -> None
     work = {only: plist[only]} if only is not None else plist
     if not spots_only and any(p["discs"] == 3 for p in work.values()):
         copied3 = copy_d2_discs(root / "_disc", dry)
+        copied3 += copy_bonus_discs(root / "_disc", dry)       # C727 (#270): the optional bonus discs too
         print("Driver 2 discs in %s: %.1f MB %s" % (root / "_disc", copied3 / 1e6, "to copy" if dry else "copied"))
     table = spot_table()
     pin_disc = False
@@ -841,6 +911,8 @@ def publish_probes(dry: bool, spots_only: bool, only: str | None = None) -> None
             src = exe_dir / f if (exe_dir / f).exists() else DEV / f
             if src.exists() and f not in keep_user:
                 copied += copy_file(src, dest / f, dry)
+        if p.get("settings_seed") and "settings.toml" not in keep_user and not dry and (dest / "settings.toml").exists():
+            seed_settings(dest / "settings.toml", p["settings_seed"])
         chi_pkg = DEV / "mods" / "packages" / "driver.chicago"
         dev_pkgs = DEV / "mods" / "packages"
         for d in RUNTIME_DIRS:

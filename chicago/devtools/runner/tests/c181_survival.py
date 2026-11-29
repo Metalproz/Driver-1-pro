@@ -25,9 +25,14 @@ def run(s):
     s.press("cross"); time.sleep(2)
     lst = 0x9F082110 + 0xC0                                 # MENU_LIST (build_package)
     styles = [s.word(lst + 16 * (r + 1) + 4) & 0xFF for r in range(8)]
-    s.record("list", detail="type %#x, row styles %s" % (s.word(0x800967F4), styles))
+    tints = [s.word(lst + 16 * (r + 1) + 12) for r in range(8)]
+    s.record("list", detail="type %#x, row styles %s, tints %s" % (s.word(0x800967F4), styles, ["%X" % t for t in tints]))
     nt = os.environ.get("CHI_C181_NT", "1") != "0"         # C181 Newtown Survival (police): default on since 'd2 cities 21'
-    s.check("Survival: %sInterview / Desert grey" % ("" if nt else "Newtown / "), styles[5:7] == [3, 3] and (styles[4] != 3) == bool(nt), str(styles))
+    # #233 (probe 62, 27.11.): since C293 (09.11.) a grey row keeps the normal font (style 0 / 1) and is dimmed by its tint word
+    # (+12, CHI_C293_TINT, default 0x606060) instead of style 3 (small font); a row is grey in either form
+    grey = [st == 3 or t != 0xFFFFFFFF for st, t in zip(styles, tints)]   # normal rows: tint FFFFFFFF (c293 run 10.11.)
+    s.check("Survival: %sInterview / Desert grey" % ("" if nt else "Newtown / "), grey[5:7] == [True, True] and (not grey[4]) == bool(nt),
+            "styles %s tints %s" % (styles, ["%X" % t for t in tints]))
     if CITY in D2:                                          # page 2: up = the "Driver 2 cities" row (wraps), cross
         s.press("up", gap=0.6); s.press("cross"); time.sleep(1.5)
         styles2 = [s.word(lst + 16 * (r + 1) + 4) & 0xFF for r in range(5)]

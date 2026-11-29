@@ -1,1 +1,1 @@
-d2 cities 60
+d2 cities 67

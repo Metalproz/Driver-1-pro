@@ -77,6 +77,7 @@ static void c692_step(uint32_t car) {
     if (1440 < (int16_t)(oldRevs - newRevs)) { acc = 0; newRevs = (int16_t)(oldRevs - 1440); }   /* maxrevdrop: changingGear */
     if (1600 < (int16_t)(newRevs - oldRevs)) newRevs = (int16_t)(oldRevs + 1600);               /* maxrevrise */
     s692.revs = newRevs;
+    { int g; int16_t r; if (c718_follow(car, &g, &r)) { s692.gear = g; s692.revs = r; } }   /* C718 (#266): heard shift = felt shift */
     if (acc == 0 && newRevs < 7001) {
         s692.idlevol += 200; s692.revsvol -= 200;
         if (s692.idlevol > -6000) s692.idlevol = -6000;

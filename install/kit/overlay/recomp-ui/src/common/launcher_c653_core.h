@@ -7,7 +7,8 @@
 
 namespace c653 {
 
-enum { kSlots = 4 };   // 0 Driver 1, 1 Driver 2 disc 1, 2 Driver 2 disc 2, 3 optional bonus disc (C173 Euro Demo 43)
+enum { kSlots = 6 };   // 0 Driver 1, 1 Driver 2 disc 1, 2 Driver 2 disc 2, 3 optional bonus disc (C173 Euro Demo 43),
+                       // 4 / 5 optional C702 beta discs (Driver beta V4.11, Euro Demo 44)
 
 struct Cfg {
     bool        enabled = false;

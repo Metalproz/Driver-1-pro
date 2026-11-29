@@ -53,7 +53,8 @@ static void c669_vblank(void) {
  * response keys the crash): a key-on of an earlier pair in this frame masks channel 2 at once (Driver 2: one per frame), and two
  * game frames that ran between two vblanks are still told apart */
 static void c688_crash_step(void);                     /* C688 (#241, chicago/c688/c688_crash.c; inert without CHI_C688_CRASH) */
-void chi_c669_sat(void) { c669_stats(); if (c669_on()) c669_step(); c688_crash_step(); }
+static int s669_in_sat;                                /* C723 (#272): c688_crash_step called from the SAT hook (not a vblank) */
+void chi_c669_sat(void) { c669_stats(); if (c669_on()) c669_step(); s669_in_sat = 1; c688_crash_step(); s669_in_sat = 0; }
 static void c669_step(void) {
     if (!c669_on()) return;
     uint32_t fc = psx_mod_read_word(0x800970D8u);

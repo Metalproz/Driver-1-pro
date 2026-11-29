@@ -916,6 +916,15 @@ static int u2e2_project(struct CPUState* cpu, const double w[3], int32_t* sx, in
     return *sx > -1000 && *sx < 1500 && *sy > -1000 && *sy < 1000;
 }
 static void c517_draw_rotor(struct CPUState* cpu, const uint32_t uv[4], uint16_t tpage, uint16_t clut);
+/* C543 (#272, user probe 65 29.11.: 'the cars are not showing up in the last mission (M40 Lenny), invisible ... whenever the
+ * helicopter is in sight'; CHI_C543=1, runtime, default OFF): the rotor drawers below read Driver 1's free-primitive pointer
+ * (draw buffer +0) through U2_K0R (0x00Fxxxxx GPU-DMA aperture of the big / Extra draw buffers -> 0x80Fxxxxx) and wrote it back
+ * in that KSEG0 form while +8 (buffer start) stays 0x00F50000. Driver 1's AI car pass FUN_80014A8C (drawn after DrawEvents, at
+ * the end of FUN_80025748) checks the room as start - (ptr - size) - 3000 < 0 -> return: with the mixed segments that is always
+ * 'full' -> no traffic / chaser drawn in any frame the rotor was drawn (user RAM 040012 / 040018: ptr 0x80F61FF8, start
+ * 0x00F50000). ON: the pointer goes back in the segment it was read in (as u2_plugin / u2_c371 / u2_c426 / u2_cutplay already do).
+ * Host-only drawer (M8: the rotor PS1 path writes the guest pointer as the game does). */
+static int c543_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C543"); v = e && *e == '1'; } return v; }
 static void u2e2_draw_rotor(struct CPUState* cpu) {
     if (u2e2_city() != 3 || !s_u2.heli_on || s_u2.heli_dead || !cpu) return;
     uint32_t uv[4]; uint16_t tpage, clut;
@@ -935,7 +944,8 @@ static void u2e2_draw_rotor(struct CPUState* cpu) {
     for (int k = 0; k < 5; k++) if (!u2e2_project(cpu, P[k], &sx[k], &sy[k], &sz[k])) return;
     #define U2_K0R(x) ((x) && (x) < 0x01000000u ? (x) | 0x80000000u : (x))   /* C315 (#98): + the GPU-DMA aperture (Extra draw) */
     uint32_t db = U2_K0R(psx_mod_read_word(0x80097530u));
-    uint32_t prim = U2_K0R(psx_mod_read_word(db)), ot = U2_K0R(psx_mod_read_word(db + 4u)), start = U2_K0R(psx_mod_read_word(db + 8u));
+    uint32_t prim_raw = psx_mod_read_word(db);       /* C543 (#272): the segment the game keeps the pointer in */
+    uint32_t prim = U2_K0R(prim_raw), ot = U2_K0R(psx_mod_read_word(db + 4u)), start = U2_K0R(psx_mod_read_word(db + 8u));
     if ((prim >> 24) != 0x80u || (ot >> 24) != 0x80u) return;
     if (start && prim + 80u > start + (dp_big_prim_buffers_active() ? 0x50000u : 0x1E000u) - 0x400u) return;
     for (int q = 0; q < 2; q++) {                  /* POLY_FT4, semi-transparent (code 0x2E) */
@@ -959,7 +969,7 @@ static void u2e2_draw_rotor(struct CPUState* cpu) {
         psx_mod_write_word(ote, (o & 0xFF000000u) | (prim & 0xFFFFFFu));
         prim += 40u;
     }
-    psx_mod_write_word(db, prim);
+    psx_mod_write_word(db, c543_on() ? (prim_raw & 0xFF000000u) | (prim & 0x00FFFFFFu) : prim);   /* C543 (#272) */
 }
 
 /* C517: event.c DrawRotor with the helicopter's full matrix (Driver 1's event order Ry(rotation) Rz(roll) Rx(pitch), see
@@ -998,7 +1008,8 @@ static void c517_draw_rotor(struct CPUState* cpu, const uint32_t uv[4], uint16_t
                     (unsigned)uv[0], (unsigned)uv[1], (unsigned)uv[2], (unsigned)uv[3]);
     }
     uint32_t db = U2_K0R(psx_mod_read_word(0x80097530u));
-    uint32_t prim = U2_K0R(psx_mod_read_word(db)), ot = U2_K0R(psx_mod_read_word(db + 4u)), start = U2_K0R(psx_mod_read_word(db + 8u));
+    uint32_t prim_raw = psx_mod_read_word(db);       /* C543 (#272): the segment the game keeps the pointer in */
+    uint32_t prim = U2_K0R(prim_raw), ot = U2_K0R(psx_mod_read_word(db + 4u)), start = U2_K0R(psx_mod_read_word(db + 8u));
     if ((prim >> 24) != 0x80u || (ot >> 24) != 0x80u) return;
     if (start && prim + 80u > start + (dp_big_prim_buffers_active() ? 0x50000u : 0x1E000u) - 0x400u) return;
     int32_t otz = ((sz[0] + sz[1] + sz[2]) / 3 + (int32_t)lround(1000.0 * sc)) >> 3;   /* gte_avsz3 of v0..v2, + 1000 */
@@ -1019,7 +1030,7 @@ static void c517_draw_rotor(struct CPUState* cpu, const uint32_t uv[4], uint16_t
         psx_mod_write_word(ote, (o & 0xFF000000u) | (prim & 0xFFFFFFu));
         prim += 40u;
     }
-    psx_mod_write_word(db, prim);
+    psx_mod_write_word(db, c543_on() ? (prim_raw & 0xFF000000u) | (prim & 0x00FFFFFFu) : prim);   /* C543 (#272) */
 }
 
 /* ---- TriggerEvent for GameLevel 1..3 (u2_trigger_event hands these over; stage[i]++ is done here) ---- */

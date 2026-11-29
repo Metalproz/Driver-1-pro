@@ -11779,6 +11779,105 @@ static void c670_load_default_env(void) {
 #endif
 }
 
+/* driver_personal C711 (Infrastructure #261, 28.11.): Quiver Launcher / unzip-over updates of an installed Driver 1 Pro.
+ * A C711 release zip carries <ROOT>/driver1pro_release.txt and never ships a player file, so it can be extracted over an
+ * existing copy (Quiver's update: overwrite, never delete). Without that file (older assets, dev trees, probes) nothing
+ * here runs; CHI_C711=0 also turns it off.
+ *  - the shell seeds the files the zip leaves out when they are missing: game.toml (the kit template; the launcher
+ *    writes the player's disc roster into it) and an empty bios.cfg (= the free OpenBIOS, and no BIOS search outside
+ *    the folder);
+ *  - it forwards to ROOT/game only when tools/state/release.done names this release (backend.py prepare writes it);
+ *    otherwise the launcher runs, and its Prepare check updates / rebuilds what the update changed (or nothing). */
+[[maybe_unused]] static bool c711_off(void) {
+    const char* e = std::getenv("CHI_C711");
+    return e && e[0] == '0';
+}
+[[maybe_unused]] static std::string c711_first_line(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    std::string s;
+    if (!f || !std::getline(f, s)) return std::string();
+    while (!s.empty() && (s.back() == '\r' || s.back() == '\n' || s.back() == ' ' || s.back() == '\t')) s.pop_back();
+    size_t i = 0;
+    while (i < s.size() && (s[i] == ' ' || s[i] == '\t')) ++i;
+    return s.substr(i);
+}
+[[maybe_unused]] static bool c711_release_prepared(const std::filesystem::path& root) {
+    std::error_code ec;
+    const std::filesystem::path rel = root / "driver1pro_release.txt";
+    if (c711_off() || !std::filesystem::exists(rel, ec)) return true;   /* not a C711 release folder: as before */
+    const std::filesystem::path toml = root / "game.toml";
+    const std::filesystem::path tmpl = root / "driver_personal" / "install" / "kit" / "overlay" / "game.toml";
+    if (!std::filesystem::exists(toml, ec) && std::filesystem::exists(tmpl, ec)) {
+        std::filesystem::copy_file(tmpl, toml, ec);
+        std::fprintf(stderr, "driver_personal C711: game.toml seeded from the kit template%s\n", ec ? " (FAILED)" : "");
+    }
+    const std::filesystem::path bios = root / "bios.cfg";
+    if (!std::filesystem::exists(bios, ec)) {
+        std::ofstream(bios, std::ios::binary).flush();
+        std::fprintf(stderr, "driver_personal C711: empty bios.cfg seeded (OpenBIOS until the player picks one)\n");
+    }
+    const std::string want = c711_first_line(rel);
+    const std::string have = c711_first_line(root / "tools" / "state" / "release.done");
+    const bool ok = !want.empty() && want == have;
+    std::fprintf(stderr, "driver_personal C711: release %s, prepared for '%s' -> %s\n", want.c_str(), have.c_str(),
+                 ok ? "forward to the game" : "launcher first (Prepare check)");
+    return ok;
+}
+
+/* driver_personal C711 first-run defaults (user 28.11.): an installed Driver 1 Pro (installer, Portable, Quiver asset:
+ * driver1pro_install.txt in the exe folder or, for ROOT/game's exe, its parent) that has NO settings.toml yet starts
+ * with renderer = vulkan when this PC has a usable Vulkan device (vk_renderer_probe), else opengl, plus
+ * geometry_correction = true and perspective_texturing = true (no PS1 ground / texture wobble). An existing
+ * settings.toml is never touched. Dev / probe builds have no marker = nothing happens; CHI_C711_FIRSTRUN=0 = off.
+ * (A future C647 low-end profile may turn the two PGXP keys off on weak PCs.) */
+[[maybe_unused]] static bool c711_install_build(const char* argv0) {
+    const char* e = std::getenv("CHI_C711_FIRSTRUN");
+    if (e && e[0] == '0') return false;
+    std::error_code ec;
+    const std::filesystem::path d = std::filesystem::absolute(exe_dir_from_argv(argv0), ec);
+    return std::filesystem::exists(d / "driver1pro_install.txt", ec) ||
+           std::filesystem::exists(d.parent_path() / "driver1pro_install.txt", ec);
+}
+[[maybe_unused]] static int c711_vk_usable(void) {
+#ifdef PSX_HAVE_VULKAN
+    static int v = -1;
+    const char* t = std::getenv("CHI_C711_TEST_NOVK");   /* test aid: behave as a PC without usable Vulkan */
+    if (t && t[0] == '1') return 0;
+    if (v < 0) v = vk_renderer_probe() ? 1 : 0;
+    return v;
+#else
+    return 0;
+#endif
+}
+[[maybe_unused]] static void c711_first_run_settings(const std::filesystem::path& settings_path, const char* argv0) {
+    std::error_code ec;
+    if (!c711_install_build(argv0) || std::filesystem::exists(settings_path, ec)) return;
+    const int vk = c711_vk_usable();
+    std::filesystem::path tmp = settings_path;
+    tmp += ".c711tmp";
+    {
+        std::ofstream f(tmp, std::ios::binary);
+        f << "# psxrecomp user settings - written by the launcher. Safe to hand-edit.\n"
+             "# Driver 1 Pro first start (C711): renderer by this PC's Vulkan support; PGXP on.\n\n"
+             "[video]\n"
+          << "renderer          = \"" << (vk ? "vulkan" : "opengl") << "\"\n"
+          << "geometry_correction   = true\n"
+             "perspective_texturing = true\n";
+    }
+    std::filesystem::rename(tmp, settings_path, ec);
+    std::fprintf(stderr, "driver_personal C711: first start, settings.toml written (renderer %s, PGXP on)%s\n",
+                 vk ? "vulkan" : "opengl (no usable Vulkan)", ec ? " FAILED" : "");
+}
+/* The launcher's one plain line when this PC runs OpenGL because it has no usable Vulkan (install builds only). */
+[[maybe_unused]] static void c711_renderer_note(int renderer_setting, const char* argv0) {
+    if (renderer_setting != 1 || !c711_install_build(argv0) || c711_vk_usable()) return;
+#if defined(_WIN32)
+    _putenv_s("D1P_C711_NOTE", "Vulkan is not available on this PC, so the game uses OpenGL.");
+#else
+    setenv("D1P_C711_NOTE", "Vulkan is not available on this PC, so the game uses OpenGL.", 1);
+#endif
+}
+
 int main(int argc, char** argv) {
     /* Force line-buffered output so messages appear even if killed. */
     std::setvbuf(stdout, nullptr, _IOLBF, BUFSIZ);
@@ -11800,7 +11899,8 @@ int main(int argc, char** argv) {
         std::error_code c670_ec;
         const std::filesystem::path c670_dir = std::filesystem::absolute(exe_dir_from_argv(argv[0]), c670_ec);
         if (std::filesystem::exists(c670_dir / "driver1pro_install.txt", c670_ec)) {
-            if (std::filesystem::exists(c670_dir / "game" / "Driver_Recompiled.exe", c670_ec) &&
+            const bool c711_fwd = c711_release_prepared(c670_dir);   /* C711: false = updated, Prepare check first */
+            if (c711_fwd && std::filesystem::exists(c670_dir / "game" / "Driver_Recompiled.exe", c670_ec) &&
                 std::filesystem::exists(c670_dir / "psxrecomp" / "psxrecomp_cli.py", c670_ec)) {
                 _putenv_s("DRIVER_RECOMP_PROJECT_ROOT", c670_dir.string().c_str());
                 _putenv_s("DRIVER_RECOMP_BUILD_DIR", (c670_dir / "game").string().c_str());
@@ -12573,9 +12673,11 @@ int main(int argc, char** argv) {
 #if defined(RECOMP_LAUNCHER)
         g_lnch_settings_path = settings_path;
 #endif
+        c711_first_run_settings(settings_path, argv[0]);   /* driver_personal C711: installed copy, no settings yet */
         const PSXRecompV4::UserSettings us =
             PSXRecompV4::load_user_settings(settings_path);
         user_settings_has_renderer = us.has_renderer;
+        if (us.has_renderer) c711_renderer_note(us.renderer, argv[0]);   /* C711: launcher line when no Vulkan */
         if (us.parse_error) {
             /* The file exists but is not valid TOML: every setting in it (the
              * user's renderer choice, BIOS/disc paths, ...) is being ignored,

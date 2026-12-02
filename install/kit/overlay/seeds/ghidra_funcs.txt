@@ -1107,3 +1107,11 @@
 # driver_personal C679 r3 (#264 / #267 window, probe 64): FAR-path half-scale transform caves (exe_patches c679_seeds, CHI_C679_EXE=3 default)
 0x8004F638
 0x800822A8
+# driver_personal C754 (#285 probe-69 integration generate, PRIVATE): TS / HC0 / HC / HC2 / HC2B / HGB / HG caves (exe_patches c754_seeds, CHI_C754_EXE=1)
+0x80078618
+0x80073EEC
+0x800340EC
+0x8003BD8C
+0x8003BD90
+0x8003BDB8
+0x8007864C

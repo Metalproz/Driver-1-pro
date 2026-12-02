@@ -344,6 +344,12 @@ static void c240_level_end(void) {
  * polygon's texture must be named ELTRAIN / _NDER in Driver 1's texture tables (GetTextureDetails 0x80052240: names
  * *0x80097568, pages *0x8009755C, details count 0x800BE2F8[page], details 0x800BE508[page] = {id, name offset, x, y, w, h}).
  * An older level (textures dropped: every polygon on the first remap entry, grey / pink trains) keeps the El empty. */
+/* C753 (Infrastructure #276, user probe 67 29.11.: 'the El train and its sound are gone' in M2's end cutscene, M3 and free ride
+ * Chicago). Cause: C651_UNDER (#217, converter, in the levels since var_m60) drops C240's _NDER copy and points ELTRAIN's 4
+ * bottom polygons at the car set's resident UNDER (page 6) -> this guard saw 'UNDER', not ELTRAIN / _NDER, and kept every El
+ * record empty (model 0, flags 0: no train, no rumble, no M3 mission train). CHI_C753=1 (runtime, default OFF): 'UNDER' counts
+ * as one of the train's own textures (Driver 2: ELTRAIN's bottom = the city's UNDER texture as well). Guest data only. */
+static int c753_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C753"); v = e && *e == '1'; } return v; }
 static int c240_textured(uint32_t mdl) {
     static uint32_t last_mdl, last_names; static int last_ok;
     uint32_t names = psx_mod_read_word(0x80097568u);
@@ -362,7 +368,7 @@ static int c240_textured(uint32_t mdl) {
             uint32_t no = psx_mod_read_half(psx_mod_read_word(0x800BE508u + 4u * pg) + 8u * tx + 2u);
             char nm[8];
             for (uint32_t c = 0; c < 8u; c++) nm[c] = (char)psx_mod_read_byte(names + no + c);
-            if (memcmp(nm, "ELTRAIN", 8) != 0 && memcmp(nm, "_NDER", 6) != 0) return 0;
+            if (memcmp(nm, "ELTRAIN", 8) != 0 && memcmp(nm, "_NDER", 6) != 0 && !(c753_on() && memcmp(nm, "UNDER", 6) == 0)) return 0;
             textured++;
         }
         q += sz[t];
@@ -463,6 +469,7 @@ static void c244_frame(void) {
     if (lg && n) fprintf(stdout, "driver.chicago: C244 f%d unlinked %d FERRY listing(s)\n", (int)psx_mod_read_word(0x800970D8u), n);
 }
 
+static void c737_cars_frame(void);   /* C737 r2 (#283): cars on the Havana ferry deck (below) */
 /* GlobalTimeStep entry: bring the state to this frame, show the trains */
 static void c240_frame(void) {
     c244_frame();                                         /* C244 #93: Havana's mission-only FERRY stand-ins out of free roam */
@@ -479,7 +486,7 @@ static void c240_frame(void) {
     if (city == 2) c512_frame();                          /* C512 (#177): Driver 2's two parked TRAIN carriages (records + EventCop) */
     if (city == 2) c580_frame();                          /* C580 (#192): REDRIVER2's moving Luxor monorail (its 2 stand-ins relinked) */
     if (city == 1 || city == 3) c590_foam_frame(city);    /* C590 (#195): Driver 2's foam under the bobbing ferry / boat (CHI_C590_FOAM) */
-    if (city != 0) { s240_cam = fc; return; }             /* the boats are a function of CameraCnt only */
+    if (city != 0) { s240_cam = fc; if (city == 1) c737_cars_frame(); return; }   /* the boats are a function of CameraCnt only; C737 r2 */
     {   int id = 0; int32_t tf = -1;                       /* #87: a mission train trigger (new / gone after a rewind) */
         int32_t adv = 0;
         if (!u2_train_trigger(&id, &tf, &adv)) { id = 0; tf = -1; adv = 0; }
@@ -730,6 +737,79 @@ static int u2e2_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[
 static void u2e2_colour_restore(void);                   /* C268 #89 r4: the burnt boat's facing colours put back */
 static int c528_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[3][3], int32_t np[3]);   /* C528 (#183): secret-area doors */
 static int c587_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[3][3], int32_t np[3]);   /* C587 (#195): Take a Ride switch doors */
+static int c737_on(void) {   /* C737 (#278): ferry deck + ramps bob with the Havana ferry; runtime, default OFF (=1 on) */
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("CHI_C737"); on = e && *e == '1'; }
+    return on;
+}
+/* C737 r2 (#283, Strategy decision (A) after #278's proof: a car on the bobbing deck sank into it, up to 84): cars on ferry 1's
+ * deck ride its pitch + lift like Driver 2. REDRIVER2 event.c: EventSurface (GameLevel 1, flags 0x800, surface 16 + 0 =
+ * the ferry event): OnBoat (|x - ev x| < 853, |z - ev z| < 2431) -> a plane through the deck at height 200 + tan(data[1]) x
+ * dist - data[2] - position.vy (the same pitch data[1] = RSIN(CameraCnt x 32) >> 9 and lift data[2] = (RCOS(CameraCnt x 16)
+ * + 4096) >> 7 that DrawEvents / BoatOffset give the deck); EventCollisions moves the car by boatOffset (0, -data[2], 0)
+ * around the event-object collision; StepEvents' carsOnBoat carry (pos += the boat's x / z step) is zero here (ferry 1
+ * stays at its first node in free roam, timer -1). Ours: the mission port's plane form (u2_events2.c u2e2_plane, #89 r4:
+ * the height direct, d ^ 0x40000000) for ferry 1 at HavanaFerryData[3] / [4] outside a mission, on the C240 clock
+ * (s240_cam = the deck's draw); off the deck rectangle the static plane stays (Driver 2: the sea plane - unchanged here).
+ * Driver 1 holds a car at rest (+0x108 = 0): a car parked on the deck is kept awake so the rising deck lifts it (#89 r4).
+ * CHI_C737=1 (default OFF) with CHI_C737_CARS (default 1 = on; 0 = deck draw only). PS1: the same guest-side plane +
+ * wake flag (host d2sf hook today = M8 list like C235 / C268). */
+#define C737_BX 425555
+#define C737_BZ (-452)
+static int s_c737_n[3];                                    /* test log: deck planes answered, cars woken, frames */
+static int c737_free(void) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("CHI_C737_CARS"); on = !(e && *e == '0'); }
+    return on && c737_on() && c240_city() == 1 && !(u2_on() && s_u2_run);
+}
+static const uint8_t* c737_plane(const uint8_t* pl, int32_t x2, int32_t z2) {
+    if (!pl || le16(pl) != 16 || !c737_free()) return NULL;
+    if (!(C737_BX - 853 < x2 && C737_BX + 853 > x2)) return NULL;            /* OnBoat (Havana: GameLevel 1) */
+    int32_t dist = z2 - C737_BZ;
+    if (!(dist > -2431 && dist < 2431)) return NULL;
+    s_c737_n[0]++;
+    int32_t cam = s240_cam < 0 ? 0 : s240_cam;
+    int32_t p = d2sf_rsin(cam * 32) >> 9, lift = (d2sf_rcos(cam * 16) + 4096) >> 7;
+    int32_t sn = d2sf_rsin(p), cs = d2sf_rcos(p);
+    int32_t h = 200 + sn * dist / cs - lift - 111;                            /* height 200, position.vy 111 */
+    int32_t b = cs * 4, cc = -sn * 4, d = h ^ 0x40000000;
+    static uint8_t ring[16][12]; static unsigned rk;
+    uint8_t* o = ring[rk++ & 15u];
+    o[0] = 16; o[1] = 0; o[2] = 0; o[3] = 0;
+    o[4] = (uint8_t)b; o[5] = (uint8_t)(b >> 8); o[6] = (uint8_t)cc; o[7] = (uint8_t)(cc >> 8);
+    o[8] = (uint8_t)d; o[9] = (uint8_t)(d >> 8); o[10] = (uint8_t)(d >> 16); o[11] = (uint8_t)(d >> 24);
+    return o;
+}
+static void c737_cars_frame(void) {                         /* GlobalTimeStep entry: cars on the deck stay awake */
+    if (!c737_free()) return;
+    double sc = (double)s_d2sf_scale / 65536.0;
+    int32_t fx = (int32_t)lround(C737_BX * sc) + s_d2sf_offx, fz = (int32_t)lround(C737_BZ * sc) + s_d2sf_offz;
+    int32_t hw = (int32_t)lround(853 * sc), hl = (int32_t)lround(2431 * sc);
+    s_c737_n[2]++;
+    for (uint32_t k = 0; k <= 24u; k++) {
+        uint32_t a = 0x8009B0A4u + 0x18Cu * k;
+        int32_t x = (int32_t)psx_mod_read_word(a + 0x18u), z = (int32_t)psx_mod_read_word(a + 0x20u);
+        if (!(x || z) || labs(x - fx) >= hw || labs(z - fz) >= hl) continue;
+        if (!psx_mod_read_word(a + 0x108u)) { psx_mod_write_word(a + 0x108u, 1u); s_c737_n[1]++; }
+        /* #283 r2 hold (in game: a parked car crept forward ~1.2-3 units / frame while the deck rose and rolled 1219 units in 3
+         * bob cycles): Driver 1's rest hold (GlobalTimeStep 0x8001BD40: speed 0 and |linear velocity| < 1000 -> zeroed) never
+         * engages on a moving deck, and the rising pitched deck's contact pushes add up to rolling. A car on the deck without
+         * thrust (+0xF0) and slower than CHI_C737_HOLD (default 8192 = 2 units / frame; 0 = off) keeps no x / z velocity
+         * (+0x40 / +0x48) at the timestep entry = the rest hold relative to the deck; y (the ride) is Driver 2's plane. */
+        static int32_t hv = -1;
+        if (hv < 0) { const char* e = getenv("CHI_C737_HOLD"); hv = e && *e ? atoi(e) : 8192; }
+        int32_t vx = (int32_t)psx_mod_read_word(a + 0x40u), vz = (int32_t)psx_mod_read_word(a + 0x48u);
+        if (hv > 0 && !psx_mod_read_word(a + 0xF0u) && labs(vx) < hv && labs(vz) < hv && (vx || vz)) {
+            psx_mod_write_word(a + 0x40u, 0u); psx_mod_write_word(a + 0x48u, 0u);
+        }
+    }
+    static int lg = -1; if (lg < 0) { const char* e = getenv("CHI_C737_LOG"); lg = e && *e == '1'; }
+    if (lg && s_c737_n[2] % 150 == 0) {
+        fprintf(stdout, "driver.chicago: C737 f%d deck planes %d, cars woken %d (lift %d)\n", (int)s240_cam, s_c737_n[0], s_c737_n[1],
+                (d2sf_rcos((s240_cam < 0 ? 0 : s240_cam) * 16) + 4096) >> 7);
+        s_c737_n[0] = s_c737_n[1] = 0;
+    }
+}
 static int c240_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[3][3], int32_t np[3]) {
     int city = c240_city();
     if (city < 0) return 0;
@@ -759,6 +839,26 @@ static int c240_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[
             memcpy(T, I, sizeof I);
         } else memcpy(T, R, sizeof R);
         return 1;
+    }
+    if (city == 1 && (model == 1484u || model == 1468u || model == 1469u) && c737_on()) {
+        /* C737 (#278): Havana ferry 1's car deck (1484) and its bow / stern ramps (1468 / 1469) bob with the ferry. Driver 2
+         * keeps them in the ferry's level-0 cell sub-list and draws that list through the ferry's event camera (REDRIVER2
+         * event.c DrawEvents -> SetCamera(ev): rotation -data[1] about the x axis through (camera x, 111, ev z), offset
+         * BoatOffset = (0, -data[2], 0); draw.c cellLevel = events.draw = 0), i.e. the same pitch + lift as the FERRY model.
+         * Ours: the same rigid transform about the ferry's pivot. Only ferry 1 (HavanaFerryData[3] / [4]); draw only. */
+        int32_t fx = (int32_t)lround(425555.0 * sc) + s_d2sf_offx, fz = (int32_t)lround(-452.0 * sc) + s_d2sf_offz;
+        int32_t fy = (int32_t)lround(111.0 * sc);
+        if (labs(x - fx) < 4000 && labs(z - fz) < 4000) {
+            int32_t cam = s240_cam < 0 ? 0 : s240_cam;
+            int32_t pitch = d2sf_rsin(cam * 32) >> 9, lift = (d2sf_rcos(cam * 16) + 4096) >> 7;
+            double r = pitch * 6.283185307179586 / 4096.0, c = cos(r), s = sin(r);
+            double R[3][3] = { { 1, 0, 0 }, { 0, c, -s }, { 0, s, c } };
+            double dy = (double)(y - fy), dz = (double)(z - fz);
+            np[0] = x; np[1] = fy + (int32_t)lround(c * dy - s * dz) - (int32_t)lround(lift * sc);
+            np[2] = fz + (int32_t)lround(s * dy + c * dz);
+            memcpy(T, R, sizeof R);
+            return 1;
+        }
     }
     if ((city == 1 && model == 1476u) || (city == 3 && model == 1229u)) {   /* FERRY / BOAT01: bobbing */
         int32_t cam = s240_cam < 0 ? 0 : s240_cam;

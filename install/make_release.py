@@ -107,6 +107,60 @@ Help and source: https://github.com/Metalproz/Driver-1-pro
 """
 
 
+# ------------------------------------------------------------------------------------------------- C762 one-exe layout
+# C762 (Infrastructure #293, user 02.12.: 'the most confusing thing is the folder after unzipping'): the main download
+# holds ONE program at the top (install/stub/d1p_start.c, compiled here) + a very short README.txt; everything else is in
+# 'Driver 1 Pro files/' = the update-safe C711 content (no player files: unzipping a newer version over it keeps saves,
+# settings, disc setup and the built game) + driver1pro_defaults.env, so the launcher shell itself runs with the shipped
+# switches (#290: before, only ROOT/game had them). The launcher is unchanged: it finds everything next to itself.
+C762_SUB = "Driver 1 Pro files"
+C762_README = """Driver 1 Pro - first start
+==========================
+
+1. Start "Driver 1 Pro.exe" (next to this file). Keep the folder "Driver 1 Pro files" next to it.
+
+2. If Windows says "Windows protected your PC": click "More info", then "Run anyway".
+   (Driver 1 Pro is a free fan project; its files are not code-signed.)
+
+3. You need copies (disc images, .cue + .bin) of your own discs: Driver (USA) and both
+   Driver 2 (USA) discs. No game files are included or downloaded.
+
+4. The first start builds the game from your discs, once (about an hour).
+   It needs the internet once, for about 290 MB of free tools.
+
+Your saves stay in "Driver 1 Pro files\\saves". To update later, unzip a newer version
+over this folder: saves and settings are kept.
+Help: https://github.com/Metalproz/Driver-1-pro
+"""
+
+
+def c762_asset_name(version: str) -> str:
+    return "Driver-1-Pro-%s.zip" % version.lstrip("v")
+
+
+def build_stub(cc: str, src: bytes, out_dir: str) -> bytes:
+    """compile install/stub/d1p_start.c with the pinned build tools' clang (llvm-mingw): a small GUI program, no console"""
+    work = os.path.join(out_dir, "_stub")
+    os.makedirs(work, exist_ok=True)
+    c = os.path.join(work, "d1p_start.c")
+    exe = os.path.join(work, "Driver 1 Pro.exe")
+    open(c, "wb").write(src)
+    subprocess.run([cc, "-O2", "-municode", "-mwindows", "-static", "-s", c, "-o", exe], check=True)
+    b = open(exe, "rb").read()
+    shutil.rmtree(work, ignore_errors=True)
+    return b
+
+
+def c762_entries(app, version: str, stub: bytes, defaults_env: bytes):
+    inner = [(r[len(QUIVER_TOP) + 1:], d) for r, d in quiver_entries(app, version)]
+    inner = [(r, d) for r, d in inner if r not in ("README.txt", "driver1pro_files.txt")]
+    inner.append(("driver1pro_defaults.env", defaults_env))
+    lst = "".join("%s  %s\r\n" % (sha256_bytes(d), r) for r, d in sorted(inner))
+    inner.append(("driver1pro_files.txt", lst.encode()))
+    out = [("Driver 1 Pro.exe", stub), ("README.txt", C762_README.replace("\n", "\r\n").encode())]
+    return out + [(C762_SUB + "/" + r, d) for r, d in inner]
+
+
 def quiver_asset_name(version: str) -> str:
     return "Driver-1-Pro-%s-windows-x64.zip" % version.lstrip("v")
 
@@ -173,7 +227,14 @@ def main() -> int:
     ap.add_argument("--private-re", help="file holding the personal-string regex (one line), see PRIVATE above")
     ap.add_argument("--quiver", action="store_true", help="C711: write only the Quiver Launcher asset "
                     "Driver-1-Pro-<version>-windows-x64.zip (update-safe layout, see quiver_entries)")
+    ap.add_argument("--layout", choices=["classic", "c762"], default="classic",
+                    help="c762 (#293): Driver-1-Pro-<version>.zip = one program + README.txt on top, the rest in "
+                         "'Driver 1 Pro files/'; plus the Quiver asset; the Installer zip only with --installer")
+    ap.add_argument("--cc", help="--layout c762: the clang.exe of the pinned build tools (compiles the top program)")
+    ap.add_argument("--installer", action="store_true", help="--layout c762: also write the Installer zip")
     a = ap.parse_args()
+    if a.layout == "c762" and (not a.cc or not re.fullmatch(r"v?\d+\.\d+\.\d+([.-][0-9A-Za-z.]+)?", a.version or "")):
+        raise SystemExit("--layout c762 needs --cc CLANG and --version like 0.3.0")
     if a.quiver and not re.fullmatch(r"v?\d+\.\d+\.\d+([.-][0-9A-Za-z.]+)?", a.version or ""):
         raise SystemExit("--quiver needs --version like 0.2.0 (the GitHub release tag without spaces)")
     pat = os.environ.get("D1P_PRIVATE_RE", "")
@@ -190,7 +251,8 @@ def main() -> int:
         raise SystemExit("refused: game-data-like files %s / personal strings in %s" % (bad[:8], priv[:8]))
     names = {r for r, _ in files}
     for need in ("install/backend.py", "install/bootstrap.ps1", "install/pins.json", "install/kit/overlay.json",
-                 "install/setup/install.ps1", "install/setup/uninstall.ps1", "LICENSE"):
+                 "install/setup/install.ps1", "install/setup/uninstall.ps1", "LICENSE") + (
+                 ("install/stub/d1p_start.c", "install/defaults.env") if a.layout == "c762" else ()):
         if need not in names:
             raise SystemExit("the repository snapshot lacks %s" % need)
     version = a.version or subprocess.run(["git", "-C", a.repo, "rev-parse", "--short", "HEAD"], capture_output=True,
@@ -234,6 +296,13 @@ def main() -> int:
         st["assets"][name] = {"sha256": sha256_bytes(b), "size": len(b), "files": len(entries)}
         print("%s: %d files, %.1f MB, sha256 %s" % (name, len(entries), len(b) / 1e6, sha256_bytes(b)[:16]))
 
+    if a.layout == "c762":
+        stub = build_stub(a.cc, blob["install/stub/d1p_start.c"], a.out)
+        write_zip(c762_asset_name(version), c762_entries(app, version, stub, blob["install/defaults.env"]))
+        write_zip(quiver_asset_name(version), quiver_entries(app, version))
+        if not a.installer:
+            open(os.path.join(a.out, "release_manifest.json"), "w", encoding="utf-8").write(json.dumps(st, indent=1) + "\n")
+            return 0
     if a.quiver:
         write_zip(quiver_asset_name(version), quiver_entries(app, version))
         open(os.path.join(a.out, "release_manifest.json"), "w", encoding="utf-8").write(json.dumps(st, indent=1) + "\n")

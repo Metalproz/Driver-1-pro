@@ -747,6 +747,14 @@ def city_assets(day, night, adir, xd_src=None):
                 for name_, p_, k_, par_ in ents:
                     blob += name_.encode("latin-1")[:12].ljust(12, b"\0") + struct.pack("<8h", p_, k_, *par_)
                 open(cyc_asset, "wb").write(blob)
+        # C746 (#277): the cycling textures' Driver 2 palettes (CHI_C746=1 package; the plugin's CHI_C746=1 finds their CLUT
+        # rows by content in every area; default off = no asset = C147 as before)
+        c746_asset = os.path.join(adir, "colcycle_%s.c746" % tag_)
+        if os.path.exists(c746_asset):
+            os.remove(c746_asset)
+        if lev_ and os.path.exists(lev_) and os.environ.get("CHI_C746") == "1" and os.environ.get("CHI_C147_CYCLE", "1") != "0":
+            import polish_cycle
+            polish_cycle.write_c746(c746_asset, __import__("cityprofile").P.name, "night" in tag_)
     if d2ply:
         c129_roads(adir)                            # C129: D2 road lumps for the plugin's traffic core
         c274_chairs(adir)                           # C274: D2 seats for the seated peds (CHI_C274=0: none)

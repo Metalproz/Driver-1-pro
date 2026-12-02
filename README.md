@@ -25,8 +25,8 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 - **Film Director and replays** work in every city. Cheats you use are recorded in replays.
 
 **Quality of life**
-- **New launcher with a setup guide.** It walks you through your three discs and the BIOS, checks each one
-  right away, prepares the Driver 2 cities and gives you one big PLAY button.
+- **Easy first setup.** A short guide: add your three disc images (each one is checked right away), press
+  *Build my game*, wait, then one big PLAY button.
 - **Rewind:** made a mistake? Press F8 (or Select + R3), pick a moment and go back.
 - **Cheat menu with 29 cheats** on four pages after the credits page (Left / Right turns pages):
   - Invincibility, Immunity, Tank, One Hit, Nightmare, Hell, Freeze Timer
@@ -91,19 +91,19 @@ its own: Driver, Driver 2 disc 1 and Driver 2 disc 2. You get a small `.cue` and
 Keep each pair together. Plain `.iso`, `.chd`, `.pbp` or `.ecm` files don't work.
 
 **2. Download Driver 1 Pro** from the [Releases page](https://github.com/Metalproz/Driver-1-pro/releases):
-- **Driver 1 Pro Installer.zip** (recommended): unzip it and double-click **Install Driver 1 Pro.bat**. A setup
-  window opens: Welcome, the install folder (no administrator rights needed), then it copies Driver 1 Pro and
-  gets the free tools. At the end you get a desktop and Start-menu shortcut and an entry in Windows *Apps* to
-  uninstall it.
-- **Driver-1-Pro-<version>-windows-x64.zip** (portable): unzip it anywhere (a USB stick works too) and start
-  **Driver 1 Pro.exe** in the *Driver 1 Pro* folder. Nothing is installed; delete the folder to remove it.
+**Driver-1-Pro-<version>.zip**. Unzip it (right-click > *Extract All*). The folder holds just three things:
+- **Driver 1 Pro.exe**: start this one.
+- **README.txt**: the few things to know for the first start.
+- **Driver 1 Pro files**: everything else (the launcher, its tools, later the game built from your discs and your
+  saves). Keep it next to *Driver 1 Pro.exe*.
+
+Nothing is installed on Windows; delete the folder to remove Driver 1 Pro.
 
 **Or install with Quiver Launcher.** [Quiver Launcher](https://quiverlauncher.com) installs and updates PC ports for
 you. Search the catalog for **Driver 1 Pro** and press **Install**. Quiver downloads
 `Driver-1-Pro-<version>-windows-x64.zip` from this repository's Releases page and puts it in its own folder. Press
-**Play**: the Driver 1 Pro setup guide opens, exactly as described in *Playing* (tools, your disc images, the BIOS,
-**Prepare**, then **PLAY**). If Quiver asks which file to download, pick `Driver-1-Pro-<version>-windows-x64.zip`
-(not the Installer).
+**Play**: the Driver 1 Pro setup guide opens, exactly as described in *Playing* (your disc images,
+**Build my game**, then **PLAY**). If Quiver asks which file to download, pick `Driver-1-Pro-<version>-windows-x64.zip`.
 
 When Quiver offers an update, just accept it. Your saves, settings, Mods choices, disc setup and the game built from
 your discs stay. The next start shows the launcher once: it checks what the update changed and rebuilds only that
@@ -113,43 +113,43 @@ Nothing else needs to be installed. The tools Driver 1 Pro needs (Python, Driver
 tools, about 290 MB) come from their official websites, are checked with a fingerprint (SHA-256) and stay inside
 the Driver 1 Pro folder. The first setup needs an internet connection; after that everything works offline.
 
-**3. Start Driver 1 Pro.** Its setup guide opens (see *Playing*): tools, your disc images, the BIOS, then
-**Prepare** builds the game from your Driver disc (a few minutes) and the four Driver 2 cities from your Driver 2
-discs (about an hour, once; you can keep using your PC). Then press **PLAY**.
+**3. Start Driver 1 Pro.exe.** Its setup guide opens (see *Playing*): add your three disc images, press
+**Build my game**, wait while your PC builds the game from your Driver disc and the four Driver 2 cities from your
+Driver 2 discs (about an hour, once; you can keep using your PC, pause it, or close it and go on later), then
+press **PLAY**.
 
 **"Windows protected your PC".** Driver 1 Pro's files are not code-signed yet, so Windows SmartScreen may warn
-the first time you open *Install Driver 1 Pro.bat* or *Driver 1 Pro.exe*. Click **More info**, then
-**Run anyway**. (Code signing for open-source projects is being looked into.)
+the first time you open *Driver 1 Pro.exe*. Click **More info**, then **Run anyway**. (Code signing for
+open-source projects is being looked into.)
 
 **Tip:** right-click the downloaded zip > **Properties** > tick **Unblock** > **OK** before unzipping; then Windows
-won't ask at all. Without it: the installer clears the mark for the files it installs, so only
-*Install Driver 1 Pro.bat* may ask once. With the portable zip, the first start of *Driver 1 Pro.exe* may ask once.
+won't ask at all.
 
-**Updating.** Download the new release and run its installer again on the same folder (portable: unzip the new
-zip over the old folder; Quiver: accept the update). Your saves, settings, Mods choices and disc setup stay; the
-launcher checks the update once and rebuilds only what changed.
+**Updating.** Download the new release and unzip it over your Driver 1 Pro folder (Quiver: accept the update).
+Your saves, settings, Mods choices, disc setup and the built game stay; the launcher checks the update once and
+rebuilds only what changed. Older installs (Installer or portable) keep working as they are.
 
-**Uninstalling.** Windows *Settings > Apps > Driver 1 Pro > Uninstall*, or *Uninstall Driver 1 Pro* in the Start
-menu. It asks whether to keep your memory cards (copied to *Documents\Driver 1 Pro saves*). The portable version:
-delete its folder.
+**Uninstalling.** Delete the Driver 1 Pro folder (keep *Driver 1 Pro files\saves* if you want your memory
+cards). An older installer version: Windows *Settings > Apps > Driver 1 Pro > Uninstall*.
 
 ## Playing
 
-**First start.** The launcher opens a short guide:
-1. Welcome.
-2. **Tools:** *Install required tools* gets Python, Driver Recompiled and its build tools into the Driver 1 Pro
-   folder (the installer usually did this already). If a download fails you see what is missing, the official
-   download page and *Try again*.
-3. **Driver disc:** press *Choose disc image...* and pick the `.cue` file, or drag it onto the window.
-   A green tick means it's the right disc. A red cross tells you what's wrong.
-4. **Driver 2 disc 1** and 5. **Driver 2 disc 2**, the same way.
-6. **BIOS:** keep the free BIOS, or pick your own SCPH-1001 file.
-7. **Prepare:** builds the game from your Driver disc and the Driver 2 cities from your Driver 2 discs, with a
-   progress bar. This runs once and again only after updates or a disc / BIOS change.
-8. **Play.**
+**First start.** The launcher opens a short guide with four stops, shown as a road at the top:
+1. **Start:** what happens, and a quick check of your PC (Windows, free space, graphics).
+2. **Discs:** drop your three disc images (or a whole folder) anywhere on the window, press *Choose files...*,
+   or *Look on this PC* (it looks in Downloads, Desktop, Documents and USB drives; nothing leaves your PC).
+   Each disc gets a green tick only when it is the right game, the right version and a complete copy; otherwise
+   it says what is wrong and what you need instead.
+3. **Build:** one press on **Build my game** gets the free tools, builds the game from your Driver disc and the
+   Driver 2 cities, with the time left. You can pause it, make it quieter, or close it: finished parts are kept
+   and it goes on where it stopped, even after a restart. Your PC does not go to sleep while it builds. If
+   something stops it (a full disk, no internet), it says so plainly, with *Try again* and *Copy report*.
+4. **Drive:** **PLAY**. A plugged-in controller is used for player 1.
+
+The free BIOS is used; your own SCPH-1001 BIOS can be chosen later in Settings.
 
 Next time you get the main screen: one big **PLAY**, plus Mods, Settings and Disc setup.
-Each step has a *Where do I get this?* and a *Which version do I need?* button.
+The Discs stop has two help buttons: *I only have the discs, not copies* and *Where is the number on my disc?*
 
 **Controls.** Driving uses Driver's own controls; a controller is recommended. Keys can be changed in
 Settings. The new keys:
@@ -176,9 +176,9 @@ are accepted. European, Japanese and other releases have different files and wou
 **Do I need a BIOS?** No. The free OpenBIOS is included. Your own BIOS must be from a SCPH-1001 console.
 It is made from your own PlayStation; if that sounds complicated, keep the free one.
 
-**The tools could not be downloaded.** The first setup needs internet (about 290 MB). Check the connection and press *Try again* in the Tools step. Details are in `install_log.txt` in the Driver 1 Pro folder.
+**The tools could not be downloaded.** The first setup needs internet (about 290 MB). Check the connection and press *Try again*. Details are in `install_log.txt` in the Driver 1 Pro folder.
 
-**Prepare failed.** Nothing on your PC was changed; the details are in `install_log.txt`. Press *Prepare now* to try again.
+**The build stopped.** The guide says why (for example a full disk) and what to do. Finished parts are kept; press *Try again*. *Copy report* gives a short report for a bug report (no names or folder paths).
 
 **The game is slow on my laptop.** Plug it in. Set Sharpness to 2x, and switch off Extra draw distance,
 Max Quality and Extra-smooth edges.

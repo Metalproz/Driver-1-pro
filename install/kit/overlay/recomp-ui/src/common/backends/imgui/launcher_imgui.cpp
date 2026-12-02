@@ -9502,12 +9502,12 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
 
         SDL_Event ev;
         if (SDL_WaitEventTimeout(&ev, 16)) do {
-            if (ev.type == SDL_EVENT_QUIT) p->should_quit = true;
+            if (ev.type == SDL_EVENT_QUIT && !c6::c762_hold_close()) p->should_quit = true;   // C762: ask first while building
 #if defined(LNG_SDL3)
             if (ev.type == SDL_EVENT_DROP_FILE && c653::active())   // C653: drag & drop of a disc image
                 c653::push_drop(ev.drop.data);
 #endif
-            if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) p->should_quit = true;
+            if (ev.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED && !c6::c762_hold_close()) p->should_quit = true;
             if (try_capture(m, ev)) continue;
             /* Arm gamepad navigation on the first REAL pad input.
              *

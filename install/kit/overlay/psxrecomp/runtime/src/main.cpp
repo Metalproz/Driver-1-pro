@@ -12829,6 +12829,19 @@ int main(int argc, char** argv) {
                 if (us.has_p_deadzone[i]) player_deadzone[i] = us.p_deadzone[i];
             }
             if (us.has_deadzone) resolved_deadzone = us.deadzone;
+            /* driver_personal C762 (Infrastructure #293, CHI_C762_FIX=1, default OFF): player 1 was never chosen on this
+             * PC (no device in settings.toml) -> the Driver launcher gives player 1 a controller that is plugged in
+             * (D1P_C762_P1_FRESH; keyboard stays when none is). A saved choice is never changed. */
+            if (!us.has_p_device[0]) {
+                const char* fx = std::getenv("CHI_C762_FIX");
+                if (fx && fx[0] && fx[0] != '0') {
+#if defined(_WIN32)
+                    _putenv_s("D1P_C762_P1_FRESH", "1");
+#else
+                    setenv("D1P_C762_P1_FRESH", "1", 1);
+#endif
+                }
+            }
         }
         apply_offline_pad_count(game_players, multitap_enabled);
         if (us.has_low_latency_input) g_low_latency_input = us.low_latency_input ? 1 : 0;

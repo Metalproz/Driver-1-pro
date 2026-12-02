@@ -333,6 +333,31 @@ DiscCheck identify(const std::string& in_path) {
                    "do not work.";
         return r;
     }
+    if (c762_fix_on()) {   // C762 (#293): a cut-off copy (copy / download stopped early) is refused now, not in Prepare
+        const uint32_t vol = (uint32_t)pvd[80] | ((uint32_t)pvd[81] << 8) | ((uint32_t)pvd[82] << 16) |
+                             ((uint32_t)pvd[83] << 24);
+        bool cut = vol > 0 && b.nsec + 150 < vol;   // complete copies: sectors = volume blocks (measured 3 / 3 discs)
+        if (!cut && vol > 0) {   // the disc's last data sector must be a real sector (sync bytes), not zero fill
+            static const unsigned char kSync[12] = {0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0};
+            const uint64_t last = std::min<uint64_t>(vol, b.nsec) - 1;
+            unsigned char s[12] = {0};
+            b.f.clear();
+            b.f.seekg((std::streamoff)(last * kRaw), std::ios::beg);
+            b.f.read((char*)s, 12);
+            cut = b.f.gcount() != 12 || std::memcmp(s, kSync, 12) != 0;
+        }
+        if (cut) {
+            char d[400];
+            std::snprintf(d, sizeof(d),
+                          "The file holds only %d MB, but a complete copy of this disc is %d MB: the copy or download "
+                          "stopped early. Make the copy again (or copy the whole file again) and choose the new one.",
+                          (int)(size / 1000000), (int)((uint64_t)vol * kRaw / 1000000));
+            r.state = DISC_BAD;
+            r.headline = std::string("This copy of ") + game_noun(r.profile) + " is incomplete";
+            r.detail = d;
+            return r;
+        }
+    }
     // boot exe in the root directory, Form 1 user data
     const uint32_t root_lba = (uint32_t)pvd[156 + 2] | ((uint32_t)pvd[156 + 3] << 8) | ((uint32_t)pvd[156 + 4] << 16) |
                               ((uint32_t)pvd[156 + 5] << 24);
@@ -578,6 +603,12 @@ void parse_line(const std::string& line) {
         if (std::sscanf(t.c_str() + 7, "%d/%d", &i, &n) == 2 && n > 0) {
             const size_t sp = t.find(' ', 7);
             g_prep.status = sp == std::string::npos ? std::string() : t.substr(sp + 1);
+            g_prep.step_i = i;   // C762
+            g_prep.step_n = n;
+            if (i == n && g_prep.cities_t0 <= 0.0 && g_prep.status.find("Driver 2 cities") != std::string::npos) {
+                g_prep.cities_t0 = now_s();
+                g_prep.cities_f0 = g_prep.frac;
+            }
             // the percentage comes from '@@PCT' only (the backend weights its steps; step 5/5 is most of the time)
         }
         return;
@@ -586,8 +617,27 @@ void parse_line(const std::string& line) {
         g_prep.frac = std::min(1.0f, std::max(0.0f, (float)std::atof(t.c_str() + 6) / 100.0f));
         return;
     }
+    if (t.rfind("@@PARTS ", 0) == 0) {   // C762: the city parts in recipe order
+        g_prep.parts.clear();
+        std::string s = t.substr(8);
+        size_t a = 0;
+        while (a <= s.size()) {
+            const size_t e = s.find('|', a);
+            g_prep.parts.push_back(s.substr(a, e == std::string::npos ? std::string::npos : e - a));
+            if (e == std::string::npos) break;
+            a = e + 1;
+        }
+        g_prep.part_done.assign(g_prep.parts.size(), 0);
+        return;
+    }
+    if (t.rfind("@@PARTDONE ", 0) == 0) {
+        const std::string pn = t.substr(11);
+        for (size_t k = 0; k < g_prep.parts.size(); ++k)
+            if (g_prep.parts[k] == pn) g_prep.part_done[k] = 1;
+        return;
+    }
     if (t.rfind("@@INFO ", 0) == 0) { g_prep.last_line = t.substr(7, 160); return; }
-    if (t.rfind("@@FAIL ", 0) == 0) { g_prep.status = t.substr(7); return; }
+    if (t.rfind("@@FAIL ", 0) == 0) { g_prep.status = t.substr(7); g_prep.fail = t.substr(7); return; }
     if (t.rfind("@@", 0) == 0) return;
     if (t[0] == '[' && std::sscanf(t.c_str(), "[%d/%d] %63s by %31s", &i, &n, city, tod) >= 2 && n > 0) {
         g_prep.frac = 0.02f + 0.83f * (float)(i - 1) / (float)n;
@@ -726,9 +776,16 @@ void prep_build_async() {
         g_prep.frac = 0.01f;
         g_prep.status = "Starting...";
         g_prep.started = std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+        g_prep.step_i = g_prep.step_n = 0;   // C762: a fresh run's facts
+        g_prep.parts.clear();
+        g_prep.part_done.clear();
+        g_prep.fail.clear();
+        g_prep.paused_total = 0.0;
+        g_prep.cities_t0 = 0.0;
     }
     start([] {
         const long rc = run_tool(false);
+        prep_pause(false);   // C762: never leave the job marked paused
         if (rc == 0) set_prep(PREP_DONE, 1.0f, "The Driver 2 cities are ready");
         else if (rc < 0) set_prep(PREP_NO_TOOL, 0.0f, "A helper program (Python 3) is missing on this PC");
         else set_prep(PREP_FAILED, 0.0f, "Preparing the Driver 2 cities did not work");
@@ -868,12 +925,297 @@ bool start_game(bool autoplay) {
 #endif
 }
 
+void c762_shutdown();
 void prep_shutdown() {
 #if defined(_WIN32)
     if (g_prep_job) { CloseHandle(g_prep_job); g_prep_job = nullptr; }   // KILL_ON_JOB_CLOSE ends a running build
 #endif
     if (g_prep_thread.joinable()) g_prep_thread.join();
     if (g_tools_thread.joinable()) g_tools_thread.join();
+    c762_shutdown();   // C762: scan thread + keep-awake state
+}
+
+// ---- C762 (Infrastructure #293, user 02.12.) ------------------------------------------------------------------------------
+static bool env_on(const char* k) {
+    const char* e = std::getenv(k);
+    return e && e[0] && e[0] != '0';
+}
+bool c762_fix_on() { static const bool v = env_on("CHI_C762_FIX"); return v; }
+bool c762_on() { static const bool v = env_on("CHI_C762"); return v; }
+double now_s() {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+#if defined(_WIN32)
+namespace {
+// every process of the build's job (tools install / Prepare and their children)
+std::vector<DWORD> job_pids() {
+    std::vector<DWORD> out;
+    if (!g_prep_job) return out;
+    std::vector<unsigned char> buf(sizeof(JOBOBJECT_BASIC_PROCESS_ID_LIST) + 1024 * sizeof(ULONG_PTR));
+    auto* l = (JOBOBJECT_BASIC_PROCESS_ID_LIST*)buf.data();
+    if (!QueryInformationJobObject(g_prep_job, JobObjectBasicProcessIdList, l, (DWORD)buf.size(), nullptr)) return out;
+    for (DWORD i = 0; i < l->NumberOfProcessIdsInList; ++i) out.push_back((DWORD)l->ProcessIdList[i]);
+    return out;
+}
+typedef LONG(NTAPI* NtProcFn)(HANDLE);
+}  // namespace
+#endif
+
+void prep_pause(bool on) {
+    {
+        std::lock_guard<std::mutex> lk(g_prep_mu);
+        if (g_prep.paused == on) return;
+        g_prep.paused = on;
+        if (on) g_prep.paused_at = now_s();
+        else if (g_prep.paused_at > 0.0) { g_prep.paused_total += now_s() - g_prep.paused_at; g_prep.paused_at = 0.0; }
+    }
+#if defined(_WIN32)
+    HMODULE nt = GetModuleHandleW(L"ntdll.dll");
+    auto fn = nt ? (NtProcFn)(void*)GetProcAddress(nt, on ? "NtSuspendProcess" : "NtResumeProcess") : nullptr;
+    int n = 0;
+    for (DWORD pid : job_pids()) {
+        HANDLE h = OpenProcess(PROCESS_SUSPEND_RESUME, FALSE, pid);
+        if (!h) continue;
+        if (fn && fn(h) >= 0) ++n;
+        CloseHandle(h);
+    }
+    std::fprintf(stderr, "driver_personal C762: build %s (%d processes)\n", on ? "paused" : "resumed", n);
+#endif
+}
+
+void prep_slow(bool on) {
+    {
+        std::lock_guard<std::mutex> lk(g_prep_mu);
+        g_prep.slow = on;
+    }
+#if defined(_WIN32)
+    if (!g_prep_job) return;
+    JOBOBJECT_BASIC_LIMIT_INFORMATION bl{};
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION li{};
+    QueryInformationJobObject(g_prep_job, JobObjectExtendedLimitInformation, &li, sizeof(li), nullptr);
+    bl = li.BasicLimitInformation;
+    if (on) { bl.LimitFlags |= JOB_OBJECT_LIMIT_PRIORITY_CLASS; bl.PriorityClass = IDLE_PRIORITY_CLASS; }
+    else bl.LimitFlags &= ~(DWORD)JOB_OBJECT_LIMIT_PRIORITY_CLASS;
+    li.BasicLimitInformation = bl;
+    SetInformationJobObject(g_prep_job, JobObjectExtendedLimitInformation, &li, sizeof(li));
+    if (!on)   // the limit is gone; the running processes go back to the backend's own BELOW_NORMAL
+        for (DWORD pid : job_pids()) {
+            HANDLE h = OpenProcess(PROCESS_SET_INFORMATION, FALSE, pid);
+            if (h) { SetPriorityClass(h, BELOW_NORMAL_PRIORITY_CLASS); CloseHandle(h); }
+        }
+    std::fprintf(stderr, "driver_personal C762: build priority %s\n", on ? "IDLE (quieter)" : "normal");
+#endif
+}
+
+static bool g_awake = false;
+#if defined(_WIN32)
+static EXECUTION_STATE g_awake_prev = 0;   // the thread's state before (SDL keeps ES_DISPLAY_REQUIRED for its window)
+#endif
+bool keep_awake_active() { return g_awake; }
+void keep_awake_tick() {
+    const bool want = c762_fix_on() && (g_prep_busy.load() || tools_busy()) && !prep_state().paused;
+    if (want == g_awake) return;
+    g_awake = want;
+#if defined(_WIN32)
+    EXECUTION_STATE now = 0;
+    if (want) {
+        g_awake_prev = SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED);
+        if (g_awake_prev & ES_DISPLAY_REQUIRED)   // keep what SDL asked for, add ours
+            SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+        now = ES_CONTINUOUS | ES_SYSTEM_REQUIRED | (g_awake_prev & ES_DISPLAY_REQUIRED);
+    } else {   // back to exactly the state before
+        now = (g_awake_prev & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_AWAYMODE_REQUIRED)) | ES_CONTINUOUS;
+        SetThreadExecutionState(now);
+    }
+    std::fprintf(stderr, "driver_personal C762: keep the PC awake %s (thread state now 0x%lX, before 0x%lX)\n",
+                 want ? "ON" : "off", (unsigned long)now, (unsigned long)g_awake_prev);
+#endif
+}
+
+static fs::path resume_path() {
+    const std::string r = g_cfg.install_root.empty() ? g_cfg.exe_dir : g_cfg.install_root;
+    return upath(r) / "tools" / "state" / "c762_build.wanted";
+}
+void resume_mark(bool set) {
+    std::error_code ec;
+    const fs::path p = resume_path();
+    if (set) {
+        fs::create_directories(p.parent_path(), ec);
+        std::ofstream f(p, std::ios::binary | std::ios::trunc);
+        f << "a build was started and has not finished yet (C762): the guide goes on with it\n";
+    } else {
+        fs::remove(p, ec);
+    }
+}
+bool resume_marked() {
+    std::error_code ec;
+    return fs::exists(resume_path(), ec);
+}
+
+PcFacts pc_facts() {
+    static PcFacts f;
+    static bool done = false;
+    if (done) return f;
+    done = true;
+#if defined(_WIN32)
+    typedef LONG(NTAPI * RtlVer)(OSVERSIONINFOW*);
+    OSVERSIONINFOW v{};
+    v.dwOSVersionInfoSize = sizeof(v);
+    if (auto rv = (RtlVer)(void*)GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "RtlGetVersion")) rv(&v);
+    const char* name = v.dwMajorVersion >= 10 ? (v.dwBuildNumber >= 22000 ? "Windows 11" : "Windows 10")
+                       : v.dwMajorVersion == 6 && v.dwMinorVersion >= 2 ? "Windows 8"
+                       : "an older Windows";
+    SYSTEM_INFO si{};
+    GetNativeSystemInfo(&si);
+    f.windows = std::string(name) + (si.wProcessorArchitecture == PROCESSOR_ARCHITECTURE_AMD64 ? ", 64-bit" : ", 32-bit");
+    const std::string r = g_cfg.install_root.empty() ? g_cfg.exe_dir : g_cfg.install_root;
+    f.drive = r.size() >= 2 && r[1] == ':' ? r.substr(0, 2) : r;
+    ULARGE_INTEGER fr{};
+    if (GetDiskFreeSpaceExW(wide(r).c_str(), &fr, nullptr, nullptr)) f.free_gb = (double)fr.QuadPart / 1e9;
+    if (HMODULE vk = LoadLibraryW(L"vulkan-1.dll")) { f.vulkan = true; FreeLibrary(vk); }
+#endif
+    return f;
+}
+
+// ---- 'Look on this PC' ----------------------------------------------------------------------------------------------
+namespace {
+std::mutex              g_scan_mu;
+ScanState               g_scan;
+std::deque<std::string> g_found;
+std::thread             g_scan_thread;
+std::string g_scan_only;
+std::vector<fs::path> scan_roots() {
+    std::vector<fs::path> out;
+    if (!g_scan_only.empty()) { out.push_back(upath(g_scan_only)); return out; }
+    if (const char* e = std::getenv("CHI_C762_SCAN_DIRS")) {   // test aid
+        std::string s = e;
+        size_t a = 0;
+        while (a < s.size()) {
+            size_t b = s.find(';', a);
+            if (b == std::string::npos) b = s.size();
+            if (b > a) out.push_back(upath(s.substr(a, b - a)));
+            a = b + 1;
+        }
+        return out;
+    }
+#if defined(_WIN32)
+    // the real (possibly redirected) Downloads / Desktop / Documents folders (Windows known folders)
+    static const GUID kIds[3] = {
+        {0x374DE290, 0x123F, 0x4565, {0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B}},   // FOLDERID_Downloads
+        {0xB4BFCC3A, 0xDB2C, 0x424C, {0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41}},   // FOLDERID_Desktop
+        {0xFDD39AD0, 0x238F, 0x46AF, {0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7}}};  // FOLDERID_Documents
+    typedef HRESULT(WINAPI * KnownFn)(const GUID&, DWORD, HANDLE, PWSTR*);
+    typedef void(WINAPI * FreeFn)(LPVOID);
+    HMODULE sh = LoadLibraryW(L"shell32.dll"), ole = LoadLibraryW(L"ole32.dll");
+    auto known = sh ? (KnownFn)(void*)GetProcAddress(sh, "SHGetKnownFolderPath") : nullptr;
+    auto cfree = ole ? (FreeFn)(void*)GetProcAddress(ole, "CoTaskMemFree") : nullptr;
+    for (const GUID& id : kIds) {
+        PWSTR p = nullptr;
+        if (known && known(id, 0, nullptr, &p) == 0 && p) out.push_back(fs::path(std::wstring(p)));
+        if (p && cfree) cfree(p);
+    }
+    const DWORD drives = GetLogicalDrives();
+    for (int d = 0; d < 26; ++d) {
+        if (!(drives & (1u << d))) continue;
+        wchar_t root[4] = {(wchar_t)(L'A' + d), L':', L'\\', 0};
+        if (GetDriveTypeW(root) == DRIVE_REMOVABLE) out.push_back(fs::path(root));
+    }
+#endif
+    return out;
+}
+bool cloud_only(const fs::path& p) {
+#if defined(_WIN32)
+    const DWORD a = GetFileAttributesW(p.wstring().c_str());
+    if (a == INVALID_FILE_ATTRIBUTES) return true;
+    return (a & (0x00400000 /*RECALL_ON_DATA_ACCESS*/ | 0x00040000 /*RECALL_ON_OPEN*/ | FILE_ATTRIBUTE_OFFLINE)) != 0;
+#else
+    (void)p;
+    return false;
+#endif
+}
+void scan_run() {
+    const double t0 = now_s();
+    bool have[kSlots] = {};
+    for (const fs::path& root : scan_roots()) {
+        std::error_code ec;
+        fs::recursive_directory_iterator it(root, fs::directory_options::skip_permission_denied, ec), end;
+        while (!ec && it != end) {
+            const fs::directory_entry& e = *it;
+            std::error_code e2;
+            if (e.is_directory(e2)) {
+                const std::string nm = lower(ustr(e.path().filename()));
+                if (it.depth() >= 6 || e.is_symlink(e2) || nm == "node_modules" || nm == "$recycle.bin" ||
+                    nm == "appdata" || (!nm.empty() && nm[0] == '.'))
+                    it.disable_recursion_pending();
+#if defined(_WIN32)
+                const DWORD a = GetFileAttributesW(e.path().wstring().c_str());
+                if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT)) it.disable_recursion_pending();
+#endif
+            } else {
+                std::lock_guard<std::mutex> lk(g_scan_mu);
+                ++g_scan.files;
+            }
+            const std::string ext = lower(ustr(e.path().extension()));
+            bool cand = ext == ".cue";
+            if (!cand && (ext == ".bin" || ext == ".img")) {
+                fs::path cue = e.path();
+                cue.replace_extension(".cue");
+                cand = !fs::exists(cue, e2) && e.file_size(e2) > 100000000ull;
+            }
+            if (cand && !cloud_only(e.path())) {
+                const DiscCheck c = identify(ustr(e.path()));
+                const int s = slot_of_profile(c.profile);
+                if (c.state == DISC_OK && s >= 0 && !have[s]) {
+                    have[s] = true;
+                    std::lock_guard<std::mutex> lk(g_scan_mu);
+                    g_found.push_back(c.path);
+                    ++g_scan.found;
+                }
+            }
+            if (now_s() - t0 > 90.0) break;   // a huge folder: stop, the player can still choose files
+            it.increment(ec);
+        }
+    }
+    std::lock_guard<std::mutex> lk(g_scan_mu);
+    g_scan.running = false;
+    g_scan.done = true;
+    std::fprintf(stderr, "driver_personal C762: looked on this PC: %d files, %d discs found (%.1f s)\n", g_scan.files,
+                 g_scan.found, now_s() - t0);
+}
+}  // namespace
+
+void scan_async(const std::string& only_dir) {
+    {
+        std::lock_guard<std::mutex> lk(g_scan_mu);
+        if (g_scan.running) return;
+        g_scan = ScanState();
+        g_scan.running = true;
+    }
+    if (g_scan_thread.joinable()) g_scan_thread.join();
+    g_scan_only = only_dir;
+    g_scan_thread = std::thread(scan_run);
+}
+ScanState scan_state() {
+    std::lock_guard<std::mutex> lk(g_scan_mu);
+    return g_scan;
+}
+bool pop_found(std::string* out) {
+    std::lock_guard<std::mutex> lk(g_scan_mu);
+    if (g_found.empty()) return false;
+    *out = g_found.front();
+    g_found.pop_front();
+    return true;
+}
+
+void c762_shutdown() {
+    if (g_scan_thread.joinable()) g_scan_thread.join();   // bounded: 90 s at most
+#if defined(_WIN32)
+    if (g_awake) {   // restore the state before (see keep_awake_tick)
+        SetThreadExecutionState((g_awake_prev & (ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED | ES_AWAYMODE_REQUIRED)) | ES_CONTINUOUS);
+        g_awake = false;
+    }
+#endif
 }
 
 // ---- CHI_C653_DIAG=1 ----------------------------------------------------------------------------------------------------

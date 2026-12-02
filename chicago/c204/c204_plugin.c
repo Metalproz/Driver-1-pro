@@ -103,6 +103,7 @@ static const uint32_t k_mask_sites[3] = { 0x8005BF98u, 0x8005C0D4u, 0x8005C2B8u 
 #define F_PED    4u
 #define F_TAKEN  8u                    /* 1b: car 0 drives a taken traffic car (model take_m) */
 #define F_CIV    16u                   /* 1b: the pulled-out driver walks off (Driver 1 ped slot civ_ped) */
+static int s735_cop;                   /* C735 (#276): the player-cop flag belongs to a taken police car (defined below) */
 #define C204_MAGIC 0x34303243u        /* "C204" */
 
 typedef struct Block {
@@ -3626,6 +3627,7 @@ void c204_mission_start(void) {
     Block b;
     blk_load(&b);
     if (b.flags & F_PARKED) zero_guest(REC_OF(PARK_REC), 0x50u);
+    s735_cop = 0;                                       /* C735: the level init sets the player-cop flag again (FUN_8002360C) */
     if (b.flags & F_TAKEN) {                             /* 1b: a restart / replay while driving a taken car */
         for (uint32_t i = 0; i < 65u; i++) wr(PANEL_PL + 4u * i, b.own_panel[i]);
         if (chi_c216_on() && !taken_sound_live(&b)) b.sfx_ok = 0;   /* C216: another map: its own table stays */
@@ -4094,7 +4096,41 @@ static void voice_volume_off(uint32_t ch) {
     while (v < 24u && !(mask & (1u << v))) v++;
     if (v < 24u) { spu_write(0x1F801C00u + 16u * v, 0); spu_write(0x1F801C02u + 16u * v, 0); }
 }
+/* C735 (Infrastructure #276, user probe 67 29.11. snapshot 145731: 'i stole a parked police car ... besides the honk. instead,
+ * the police car siren should play'). Driver 2 (REDRIVER2 gamesnd.c CarHasSiren: residentCarModels[model] == 0 = the police
+ * model -> the level's cop siren, SOUND_BANK_VOICES sample 0, on the player's third channel; handling.c: for a siren car the horn
+ * button TOGGLES horn.on (lastPad edge, ^= 8) instead of holding the horn; UpdatePlayerSounds keys the siren while horn.on).
+ * Driver 1 has the same rule for its player police car (FUN_8001FF24 toggles 0x80097080 ^= 8 on the horn edge when the
+ * player-cop flag 0x80096840 is set; FUN_8004CF50 holds channel 4 on bank-0 entry 4 = the siren at 1000 / -10000; FUN_800230B0
+ * plays no horn then). A taken car never got that flag (exit_fx_back gives it back to the OWN car only) -> the stolen police
+ * car honked. CHI_C735=1 (runtime, default OFF): in a Driver 2 city a taken police-model car (C699's parked police car,
+ * model 1) gets the player-cop flag while Tanner drives it (siren off at the start, channel 4 keyed on the siren loop as C204
+ * (n) does for the own car); when he gets out (exit_fx_done) the flag goes back to 0 without being saved as the own car's.
+ * Entry 4 = the city's Driver 2 siren (C137). Driver 1 cities: no police car can be taken there (C682 / C699 are Driver 2
+ * cities only; Driver 1 itself has no on-foot) -> unchanged. Host-only binding (M8: the same two guest word writes + the
+ * channel-4 key-on from a guest routine). */
+static int c735_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C735"); v = e && *e == '1'; } return v; }
+static int s735_cop;                                          /* 1 = the flag belongs to the taken police car (host state) */
+static void c735_take(const Block* b) {
+    if (!c735_on() || chi_c204_d2_city() < 0 || b->take_m != 1 || rd(COP_FLAG)) return;
+    wr(SIREN_W, 0);
+    wr(COP_FLAG, 1u);
+    wr(SND_CH0 + 0x84u * 4u + 0x1Cu, 0);                      /* channel 4 re-keyed on the siren loop (bank-0 entry 4) */
+    chi_c204_sx_restart(4u, 4u);
+    s735_cop = 1;
+    if (logging()) fprintf(stdout, "driver.personal: C735 f%u taken police car: player-cop flag 1 (horn button = siren, Driver 2 CarHasSiren)\n",
+                           (unsigned)rd(FRAME_CTR));
+}
+static void c735_leave(void) {
+    if (!s735_cop) return;
+    s735_cop = 0;
+    wr(SIREN_W, 0);
+    wr(COP_FLAG, 0);
+    voice_volume_off(4u);
+    if (logging()) fprintf(stdout, "driver.personal: C735 f%u out of the taken police car: player-cop flag 0\n", (unsigned)rd(FRAME_CTR));
+}
 static void exit_fx_done(Block* b) {                        /* Driver 2 ChangeCarPlayerToPed (end of the animation) */
+    c735_leave();                                            /* C735: the taken police car's flag is not the own car's */
     if (!exit_on()) return;
     wr(SIREN_W, 0);
     uint32_t f = rd(COP_FLAG);
@@ -4764,6 +4800,7 @@ void c204_post_physics(void) {
                 code_on_foot(0);
                 code_taken(b.take_m);
                 code_sound(b.snd);
+                c735_take(&b);                                 /* C735: a taken police car = the siren on the horn button */
                 blk_store(&b);
                 u2_c204_took(k);                              /* C268 U1: a mission target car follows the player */
                 if (logging()) fprintf(stdout, "driver.personal: C204 f%u took car %d (model %d, palette %d, %s)\n", (unsigned)fc, k,

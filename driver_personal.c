@@ -441,6 +441,31 @@ static uint32_t c703_nfmv_frames(void) {
     return w[0];
 }
 
+/* C752 (Infrastructure #275, 29.11., user probe 67 snapshots 20261129-153326 (Driver 2 M1's intro, FMV batch 1 2) and 154344 (batch
+ * 5 after M4): '-hang' -> '-stall' dumps in Driver 2's story FMVs. The U2 C355 batch runs DRIVER 2's FMV.EXE at 0x800FF800 (header
+ * pc0 0x801274E4, t_addr 0x80100000, size 0x2A000), not Driver 1's NFMV, so C703's NFMV counter never matched and the game's VSync
+ * counter stands still for the whole batch (runner c752_fmv: dump in a plain batch, no rewind involved). FMV.EXE's own counters
+ * (same run, 4 s of RAM): 0x801299F8 / 0x80129C0C count the movie's frames (29.8 / s), 0x801299DC its vblanks (60 / s).
+ * CHI_C752=1 (runtime, default OFF): while that FMV.EXE is resident its two frame counters count as progress (C703's rule: a movie
+ * that plays is no stall; one that stops still is). Host-only (M8: n/a, PC watchdog). */
+static int c752_wd_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C752"); v = (e && *e == '1'); }
+    return v;
+}
+static uint32_t c752_d2fmv_frames(void) {
+    uint32_t w[4];
+    memcpy(&w[0], g_psx_ram + 0xFF800u, 4);
+    memcpy(&w[1], g_psx_ram + 0xFF810u, 4);
+    memcpy(&w[2], g_psx_ram + 0xFF818u, 4);
+    memcpy(&w[3], g_psx_ram + 0xFF81Cu, 4);
+    if (w[0] != 0x582D5350u || w[1] != 0x801274E4u || w[2] != 0x80100000u || w[3] != 0x0002A000u)
+        return 0;                                        /* "PS-X" + Driver 2's FMV.EXE header: not resident */
+    memcpy(&w[0], g_psx_ram + 0x1299F8u, 4);
+    memcpy(&w[1], g_psx_ram + 0x129C0Cu, 4);
+    return w[0] ^ (w[1] << 16);
+}
+
 static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
     (void)arg;
     uint32_t last = 0, still_ms = 0, moves = 0, host_still_ms = 0;   /* C412: guest cycles frozen for host_still_ms */
@@ -461,6 +486,8 @@ static DWORD WINAPI freeze_watchdog_thread(LPVOID arg) {
         memcpy(&cur, g_psx_ram + (VSYNC_COUNTER & 0x1FFFFFu), 4);
         if (c703_wd_on())
             cur ^= c703_nfmv_frames() * 2654435761u;   /* C703: a playing FMV counts as a moving game */
+        if (c752_wd_on())
+            cur ^= c752_d2fmv_frames() * 40503u;       /* C752 (#275): Driver 2's FMV.EXE (U2 story batches) too */
         uint64_t cyc = psx_get_cycle_count();
         host_still_ms = (cyc == cyc_prev) ? host_still_ms + WATCHDOG_POLL_MS : 0;
         cyc_prev = cyc;

@@ -4289,8 +4289,8 @@ def c544_patches(exe_path):
 def all_patches(exe_path):
     if "all" in os.environ.get("CHI_EXCLUDE_PATCHES", "").split(","):
         return []                                  # bisection: no engine patches at all
-    return _c465_intr_clear_guard(c679_apply(c386_apply(c278_apply(c190_apply(c149_apply(_all_patches(exe_path)), exe_path), exe_path),
-                                                        exe_path), exe_path))
+    return _c465_intr_clear_guard(c754_apply(c679_apply(c386_apply(c278_apply(c190_apply(c149_apply(_all_patches(exe_path)), exe_path), exe_path),
+                                                        exe_path), exe_path), exe_path))
 
 
 # --- C465 (Infrastructure #167, 17.11.; #164 audit) guards: no patch output changes -------------------------------------------
@@ -6522,6 +6522,161 @@ def c679_apply(out, exe_path):
         if pc in new:
             nw, n2 = new.pop(pc)
             note = note + " + " + n2
+        res.append((pc, old, nw, note))
+    for pc in sorted(new):
+        w, note = new[pc]
+        o = struct.unpack_from("<I", img, pc - base)[0]
+        if w != o:
+            res.append((pc, o, w, note))
+    return res
+
+
+# --- C754 Driver 2's per-polygon sort for the PLAIN object polygons (Infrastructure #281, 29.11.; user: M4 'Tailing the drop'
+# end cutscene, the gate post drawn over the car; NOTES '#281') ---------------------------------------------------------------
+# Driver 1's world_renderer links every plain polygon of a model's sorted groups at the object's ORIGIN slot (0x78(v1) = a2 +
+# depth / 2); only the near / light-quad handlers use a per-polygon slot ([0x1F8001AC] + (sum of 4 corner SZ >> 3) & 0x3FFC).
+# Driver 2 (REDRIVER2 draw.c PlotBuildingModel: gte_avsz4, addPrim(ot + (Z >> 1))) sorts every building polygon by its own
+# average depth, so a big model (the gate 826) whose origin is nearer than a car no longer paints its far post over it.
+# CHI_C754_EXE=1 (default OFF):
+#   TS   the transform store 0x80031074 'addi t7, t7, -3' -> j TS (delay = Driver 1's swc2 SXY0): SXY1 / SXY2 as Driver 1, and
+#        while G754 != 0 and s0 < 0x1F800400 also SZ1..3 at T + (s0 - 0x1F8001F0) (T = 528 B, one word per screen point 0..131).
+#   HB   the textured helper's link block 0x8003049C..0x800304CC rewritten in its 13 words: unsorted group -> s3 = s5 (Driver 1's
+#        list), sorted -> s3 = origin entry; G754 != 0 -> j HC0 (-> HC). Then Driver 1's lw t3 / lw at, (s3) / sw v0, (s3).
+#   HC   sum = SZ[c0] + SZ[c1] + SZ[c2] + SZ[c3] (FT4) or SZ[c2] again (FT3 = Driver 2's quad with a repeated corner), index bytes
+#        of t1 as Driver 1 (mask 0x3FC), slot = (sum >> 3) & 0x3FFC, s3 = [0x1F8001AC] + slot; an object whose origin offset is
+#        >= 0x2000 (depth >= 16384: C679 r3 may project it at half scale) keeps Driver 1's origin slot.
+#   C67  C67's light-quad cave projects its quads itself and sends small ones to the plain FT4 handler (0x80011AC0): its delay slot
+#        stores the polygon's prim pointer in W; HC0 (dead getter 0x80073EEC) sees W == v0 -> HG / HGB sum the GTE's SZ0..3.
+# Caves = C679 r2's CV4 (TS + HG), CV2 (HC), CV5 (HC2 + HGB) - free while r3 is the C679 variant (r2 + C754 refused) - and the dead
+# libgpu getter 0x80073EEC (HC0). T 0x800A1400 = the old model-table area between C42M's LOWUV rows (+ read slack to 0x800A1376)
+# and car set 4's cosmetics rows 0x800A16A0. G754 0x800935F0 / W 0x800935F4 (zero block; G754 by the plugin: c335_coplight.c
+# c754_frame, CHI_C754=1 in Driver 2 cities). G754 0 = Driver 1's links bit for bit (dead $at / s3 / s4 values and W differ).
+# Flat F3 / F4 (rare in Driver 2 cities) keep the origin slot (no cave). Needs C67 (its 0x80011AC0 / C4 words) and C679 != r2.
+# PS1-native (guest code + guest RAM; M8 host-only: the gate writer). Seeds: c754_seeds() (TS, HC0, HC, HC2, HC2B, HGB, HG).
+# NOTES '#281' (proof: M4 end cutscene VK + GL, 4 D2 cities, Miami, c190 x5).
+C754_ON = os.environ.get("CHI_C754_EXE", "0") == "1"
+# C758 (#286, 30.11., memory checkup): G754 / W at 0x800935F0 / F4 lie INSIDE C102's per-car shadow offsets SHD[25] (0x80093480 + 16 x car):
+# = SHD[23] corners 0 / 1 (the C721 class: G679 = SHD[24]). Car slot 23's shadow gets corner 0 + (G754, 0) and corner 1 + the prim
+# pointer W (a band 30000 long), and C362's own SHD[23] writes flip the gate mid-frame. CHI_C758_EXE=1 (default OFF = C754 as built):
+# both words move to the free words after C237's ENA (0x80093944 / 48; no D1 / project reference, C237 OVR ends 0x8009393C). The plugin
+# reads the gate's address from TS's first word with CHI_C758=1 (c335_coplight.c).
+C758_ON = os.environ.get("CHI_C758_EXE", "0") == "1"
+C754_G = 0x80093944 if C758_ON else 0x800935F0
+C754_GG = "%d(gp)" % (C754_G - 0x80096770)
+C754_T = 0x800A1400
+C754_TS = (0x80078618, 0x8007865C)                  # CV4: TS (13 words) + HGb (4)
+C754_HC = ((0x800340EC, 0x80034138), (0x8003BD8C, 0x8003BDC8))   # CV2 (HC), CV5 (HC2 11 + HG 4)
+C754_H0 = (0x80073EEC, 0x80073F04)                  # dead 6-word libgpu getter (refscan / Ghidra / bscan: no reference): HC0
+C754_W = C754_G + 4                                 # C67's plain-path polygon (its v0), set in C67's delay slot 0x80011AC4
+C754_WG = "%d(gp)" % (C754_W - 0x80096770)
+
+
+def _c754_swc2(rt, off, base):
+    return ".word 0x%08X" % ((0x3A << 26) | (REG[base] << 21) | (rt << 16) | (off & 0xFFFF))
+
+
+def _c754_mfc2(rt, rd):
+    return ".word 0x%08X" % (0x48000000 | (REG[rt] << 16) | (rd << 11))
+
+
+def _c754_blocks():
+    k = (C754_T - 0x1F8001F0) & 0xFFFFFFFF
+    khi, klo = ((k + 0x8000) >> 16) & 0xFFFF, k & 0xFFFF
+    tlo = C754_T & 0xFFFF
+    srlv = ".word 0x%08X" % ((REG["t3"] << 21) | (REG["t1"] << 16) | (REG["s2"] << 11) | 6)   # srlv s2, t1, t3
+    ts = ["TS:", "lw at, " + C754_GG, _c754_swc2(13, 4, "s0"), _c754_swc2(14, 8, "s0"),
+          "beq at, zero, TSX", "andi at, s0, 0x400",
+          "bne at, zero, TSX", "lui at, 0x%x" % khi, "addu at, at, s0",
+          _c754_swc2(17, klo, "at"), _c754_swc2(18, klo + 4, "at"), _c754_swc2(19, klo + 8, "at"),
+          "TSX:", "j 0x80031084", ".word 0x21EFFFFD",                            # delay: Driver 1's addi t7, t7, -3
+          # HG (C67 path; within beq range of HC0): GTE SZ0..2 = corners 0..2
+          "HG:", _c754_mfc2("at", 16), _c754_mfc2("s2", 17), "j HGB", _c754_mfc2("t3", 18)]
+    # HC0: entered from HB with s4 = T & 0xFFFF0000 and s2 = t1 << 2 (its two delay slots). A polygon that C67's light-quad
+    # handler projected itself (corners beyond tri_verts, not in T) arrives with W == v0: its corner SZ are still GTE SZ0..3.
+    h0 = ["HC0:", "lw at, " + C754_WG, "andi s2, s2, 0x3fc", "beq at, v0, HG", "addu s2, s2, s4",
+          "j HC", "sw zero, " + C754_WG]
+    # s3 keeps Driver 1's origin entry until the end; t3 (loaded by Driver 1 only after HC) is a free temp here
+    hc1 = ["HC:", "lw at, 0x%x(s2)" % tlo,                                                           # c0
+           "srl s2, t1, 6", "andi s2, s2, 0x3fc", "addu s2, s2, s4", "lw t3, 0x%x(s2)" % tlo,      # c1
+           "srl s2, t1, 14", "andi s2, s2, 0x3fc", "addu s2, s2, s4", "lw s2, 0x%x(s2)" % tlo,     # c2
+           "addu at, at, t3", "srl t3, t0, 22", "addiu t3, t3, -14",                               # 14 (FT3) / 22 (FT4)
+           "addu at, at, s2", srlv, "andi s2, s2, 0x3fc", "j HC2", "addu s2, s2, s4"]
+    # origin offset >= 0x2000 (object depth >= 16384: C679 r3 may have projected it at half scale) -> Driver 1's origin slot
+    hc2 = ["HC2:", "lw s2, 0x%x(s2)" % tlo,                                                        # c3 / c2 again
+           "HC2B:", "lw t3, 0x1ac(v1)", "addu at, at, s2",
+           "srl at, at, 3", "subu s2, s3, t3", "sltiu s2, s2, 0x2000", "beq s2, zero, HC4",
+           "andi at, at, 0x3ffc", "addu s3, t3, at",
+           "HC4:", "j 0x800304c4", "nop",
+           # HGB (C67 path, 2nd half): at = c0 + c1 (+ c2 in the delay), s2 = SZ3 = corner 3 -> HC2's base load
+           "HGB:", "addu at, at, s2", _c754_mfc2("s2", 19), "j HC2B", "addu at, at, t3"]
+    blocks = [(C754_TS, ts), (C754_H0, h0), (C754_HC[0], hc1), (C754_HC[1], hc2)]
+    lab = {}
+    for (lo, _hi), code in blocks:
+        pc = lo
+        for ln in code:
+            if ln.endswith(":"):
+                lab[ln[:-1]] = pc
+            else:
+                pc += 4
+    res = lambda ln: " ".join(ln.split(" ")[:-1] + ["0x%x" % lab[ln.split(" ")[-1]]]) \
+        if ln.split(" ")[0] in ("j", "jal", "beq", "bne") and ln.split(" ")[-1] in lab else ln
+    return [((lo, hi), [res(x) for x in code]) for (lo, hi), code in blocks], lab
+
+
+def _c754_hb(lab):
+    return ["andi at, s5, 0xf", "lw t2, 8(a1)", "beq at, zero, 0x800304c4", "move s3, s5",          # unsorted: Driver 1's list
+            "lw at, " + C754_GG, "lw s3, 0x78(v1)", "beq at, zero, 0x800304c4", "lui s4, 0x%x" % (C754_T >> 16),
+            "j 0x%x" % lab["HC0"], "sll s2, t1, 2",                                                 # gate on: per polygon
+            "lw t3, 0xc(a1)", "lw at, 0(s3)", "sw v0, 0(s3)"]
+
+
+def c754_seeds():
+    if not C754_ON:
+        return []
+    lab = _c754_blocks()[1]
+    return [lab["TS"], lab["HC0"], lab["HC"], lab["HC2"], lab["HC2B"], lab["HGB"], lab["HG"]]
+
+
+def c754_apply(out, exe_path):
+    """C754 words merged into the composed patch list (caves = C679 r2's CV2 / CV4 / CV5)."""
+    if not C754_ON:
+        return out
+    if C679_ON:
+        raise RuntimeError("C754 uses C679 r2's caves CV2 / CV4 / CV5: not with CHI_C679_EXE=1")
+    img, base = load_exe(exe_path)
+    cur = {pc: new for pc, _o, new, _n in out}
+    word = lambda a: cur[a] if a in cur else struct.unpack_from("<I", img, a - base)[0]
+    if word(C754_G) != 0 or any(word(a) for a in range(C754_T, C754_T + 0x210, 4) if base <= a < base + len(img)):
+        raise RuntimeError("C754: G754 / T not free")
+    hb_old = [0x32A1000F, 0x10200007, 0, 0x8C730078, 0x8CAA0008, 0x8CAB000C, 0x8E610000, 0x0800C134, 0xAE620000,
+              0x8EA10000, 0x8CAA0008, 0x8CAB000C, 0xAEA20000]
+    if [word(0x8003049C + 4 * i) for i in range(13)] != hb_old or word(0x80031074) != 0x21EFFFFD \
+            or word(0x80031078) != 0xEA0C0000 or word(0x80031084) != 0x1DE00003:
+        raise RuntimeError("C754: world_renderer helper / transform store not Driver 1's words")
+    if word(0x800340E4) != 0x10000043 or word(0x8003BD84) != 0x03E00008 or word(0x80078610) != asm(0x80078610, ["j 0x80027a54"])[0]:
+        raise RuntimeError("C754: cave fences moved (area-switch 'b' / C42M jr ra / BUV j)")
+    if any(word(a) for r in C754_HC for a in range(r[0], r[1], 4)):
+        raise RuntimeError("C754: CV2 / CV5 not the expected nops")
+    if [word(C754_H0[0] + 4 * i) for i in range(6)] != [0x3C020009, 0x8C42E8BC, 0, 0x8C420000, 0x03E00008, 0]:
+        raise RuntimeError("C754: the dead getter 0x80073EEC is not the expected words")
+    if word(C754_W) != 0 or word(0x80011AC0) != asm(0x80011AC0, ["j 0x8003056c"])[0] or word(0x80011AC4) != 0:
+        raise RuntimeError("C754: W not free or C67's plain-path jump 0x80011AC0 / nop 0x80011AC4 moved (needs C67)")
+    blocks, lab = _c754_blocks()
+    new = {}
+    for (lo, hi), code in blocks:
+        for i, w in enumerate(asm(lo, code, hi)):
+            new[lo + 4 * i] = (w, "C754 cave %08X +%d" % (lo, i))
+    for i, w in enumerate(asm(0x8003049C, _c754_hb(lab))):
+        new[0x8003049C + 4 * i] = (w, "C754: textured helper link block %d" % i)
+    new[0x80031074] = (asm(0x80031074, ["j 0x%x" % lab["TS"]])[0], "C754: transform store -> TS (delay: swc2 SXY0)")
+    new[0x80011AC4] = (asm(0x80011AC4, ["sw v0, " + C754_WG])[0], "C754: C67 plain path marks its polygon (W = v0)")
+    res = []
+    for pc, old, nw, note in out:
+        if pc in new:
+            if nw != 0 or not (any(lo <= pc < hi for lo, hi in C754_HC) or pc == 0x80011AC4):   # CV2 / CV5 nops, C67's delay nop
+                raise RuntimeError("C754: %08X already patched (%s)" % (pc, note))
+            w2, n2 = new.pop(pc)
+            nw, note = w2, note + " + " + n2
         res.append((pc, old, nw, note))
     for pc in sorted(new):
         w, note = new[pc]

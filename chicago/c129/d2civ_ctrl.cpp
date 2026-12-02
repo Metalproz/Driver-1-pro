@@ -761,6 +761,11 @@ int c129_cop_ping = 0;
 // [C268 #87] c129_limo_ping = this PingIn is mission.c MRCreateCar's PingInCivCar(666) (car target type 2, M33's limo):
 // lane 1 (2048 ring as every civilian; REDRIVER2's [A] 1024 ring is not Driver 2's)
 int c129_limo_ping = 0;
+// [C769 #291] c129_c769 != 0: the limo's PingInCivCar(666) takes Driver 2's own ring only (civ_ai.c PingInCivCar: cookie
+// (cookieCount * 4096) / 44 x PINGIN_DIST_MULT 8 x 2048 round the player), never C300's Extra-draw forward ring (14 x 2048 =
+// 28-30k D2, past CheckPingOut's 24000: M33 failed 'you let him get away' at core f96) nor C436's chase ring (both user rules
+// beyond Driver 2, meant for ordinary traffic). 0 = as before (CHI_C769, runtime, default OFF; set by u2_plugin.c)
+int c129_c769 = 0;
 // [C353 #115] c129_ping_cookie >= 0: this PingIn takes its spot from a stored ping packet (replays.c GetPingInfo during an
 // in-game chase: civ_ai.c PingInCivCar's IsPingInfoAvailable branch = one cookie, no ring search); -1 = the randomized ring
 int c129_ping_cookie = -1;
@@ -842,8 +847,8 @@ int c129_pingin_place(CAR_DATA* newCar, int baseX, int baseY, int baseZ, EXTRA_C
 		if (c129_cop_ping == 0 && cookieCount > 43)
 			cookieCount -= 25;
 
-		if (c129_c436_cookie >= 0)
-			cookieCount = (char)(c129_c436_cookie % 44);	// [C436 #146]
+		if (c129_c436_cookie >= 0 && !(c129_c769 && c129_limo_ping))
+			cookieCount = (char)(c129_c436_cookie % 44);	// [C436 #146] ([C769] not for the limo)
 
 		cookieCountStart = cookieCount;
 
@@ -871,13 +876,13 @@ int c129_pingin_place(CAR_DATA* newCar, int baseX, int baseY, int baseZ, EXTRA_C
 				dz = RCOS(angle) * PINGIN_DIST_MULT;
 			}
 
-			if (c129_xd_mult && RSIN(angle) * c129_xd_fx + RCOS(angle) * c129_xd_fz > c129_xd_cos * 4096)
+			if (c129_xd_mult && !(c129_c769 && c129_limo_ping) && RSIN(angle) * c129_xd_fx + RCOS(angle) * c129_xd_fz > c129_xd_cos * 4096)
 			{
 				dx = RSIN(angle) * c129_xd_mult;	// [C300 #96]
 				dz = RCOS(angle) * c129_xd_mult;
 			}
 
-			if (c129_c436_near && RSIN(angle) * c129_c436_fx + RCOS(angle) * c129_c436_fz <= c129_c436_cos * 4096)
+			if (c129_c436_near && !(c129_c769 && c129_limo_ping) && RSIN(angle) * c129_c436_fx + RCOS(angle) * c129_c436_fz <= c129_c436_cos * 4096)
 			{
 				dx = RSIN(angle) * c129_c436_near;	// [C436 #146] out of the camera's view: the closer ring
 				dz = RCOS(angle) * c129_c436_near;

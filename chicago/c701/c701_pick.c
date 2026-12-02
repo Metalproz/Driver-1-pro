@@ -162,10 +162,12 @@ static int c701g_on(void);                            /* part B (#255, c701_gara
 static int c701g_phone(int map, uint32_t row);
 static void c701g_reopen_vblank(void);                /* #257 (c701_garage.c): back from the garage -> the answerphone */
 static void c726n_vblank(void);                       /* #274 C726 NEIGH (c726_neigh.c): VRAM back when the garage ends */
+static void c730_vblank(void);                        /* C730 (#275, c701_garage.c): the flat's CD volume after the garage */
 static void c701_vblank(void) {
     if (!c701_on()) return;
     c701g_reopen_vblank();
     c726n_vblank();
+    c730_vblank();
     /* the held buttons (0x8009752C = gp+0xDBC, written by the pad read 0x800514E0; same bits as PAD_PRESS: 0x40 X, 0x10 TRIANGLE, 0x8000 LEFT,
      * 0x2000 RIGHT) with our own edge: PAD_PRESS lives one game frame and was missed between two vblanks */
     uint32_t pad = psx_mod_read_half(0x8009752Cu), edge = pad & ~s_c701_pad_prev;

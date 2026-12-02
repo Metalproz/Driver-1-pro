@@ -220,6 +220,9 @@ def d1_row(d2: dict, tail: bytes, f: float = 1.0, sh=(0, 0, 0)) -> bytes:
         sg = 1 if i < 2 else -1
         vz = vz + d2.get("fix_dz", 0)                 # C42 r3: D2's FixCarCos wheel centring
         out += struct.pack("<4h", r(f * vx + sg * (25 - 17 * f)), wheel_vy(d2), r(vz * f), 0)
+    if os.environ.get("CHI_C739", "") == "1":         # C739 (#278): rear lamps onto the lens (c739_lights.py; default OFF)
+        import c739_lights
+        return c739_lights.fix_row(d2, bytes(out) + tail)
     return bytes(out) + tail
 
 

@@ -538,7 +538,10 @@ static const char* slot_name(int slot) {
                                          "Bonus disc (beta V4.11)", "Bonus disc (Euro Demo 44)"};   // C702 (#252)
     return (slot >= 0 && slot < c653::kSlots) ? n[slot] : "disc";
 }
-static int needed_discs() { return std::max(1, std::min(3, c653::cfg().require_discs)); }
+// C762 (#293, user 02.12.: no Driver-only first setup): CHI_C762_FIX=1 + the shell before its first game build = all
+// three discs are needed (no 'Skip'); an install that already has a game keeps its old rule
+static bool c762_first_setup() { return c653::c762_fix_on() && c653::install_mode() && c653::game_exe().empty(); }
+static int needed_discs() { return c762_first_setup() ? 3 : std::max(1, std::min(3, c653::cfg().require_discs)); }
 static bool slot_required(int slot) { return slot == 0 || slot < needed_discs(); }
 static bool disc_ok(int slot) { return g.chk[slot].state == c653::DISC_OK; }
 static bool bios_ok(LauncherModel* m) { return !m->has_bios || m->setup_bios_ok; }
@@ -569,6 +572,8 @@ static Status status_of(LauncherModel* m) {
         return {M_WARN, c653::install_mode() ? "Your game needs to be built once (Prepare)"
                                              : "The Driver 2 cities need a one-time preparation", 5};
     if (ps.phase == c653::PREP_NO_TOOL || ps.phase == c653::PREP_FAILED) return {M_WARN, ps.status, 5};
+    if (c653::c762_fix_on() && (ps.phase == c653::PREP_CHECKING || ps.phase == c653::PREP_IDLE))   // C762: not 'Ready' yet
+        return {M_WARN, ps.phase == c653::PREP_CHECKING ? "Checking your game..." : "Not checked yet", 5};
     if (!disc_ok(1) || !disc_ok(2))
         return {M_WARN, c674_on() ? "Ready to play (add both Driver 2 discs for the Driver 2 cities)"
                                   : "Ready to play Driver's cities (add the Driver 2 discs for 4 more)", 2};
@@ -606,6 +611,7 @@ static void accept_disc(LauncherModel* m, const std::string& path, int want) {
     g.slot[s] = c.path;
     g.chk[s] = c;
     g.tried[s] = c653::DiscCheck();
+    if (c653::c762_fix_on() && want >= 0 && want != s) g.tried[want] = c653::DiscCheck();   // C762: no stale red error
     persist(m, s == 0);
     if (s == 1 || s == 2) c653::prep_check_async();
 }
@@ -1411,7 +1417,8 @@ static void draw_wizard(LauncherModel* m, ImVec2 o, float W, float H) {
     } else if (g.step == 5) {
         const c653::PrepState ps = c653::prep_state();
         const bool busy = ps.phase == c653::PREP_BUILDING || ps.phase == c653::PREP_CHECKING;
-        if (nav_row("Next  >", !busy)) go(V_WIZARD, 6);
+        const bool due = c653::c762_fix_on() && (ps.phase == c653::PREP_DUE || ps.phase == c653::PREP_FAILED);   // C762
+        if (nav_row("Next  >", !busy && !due)) go(V_WIZARD, 6);
     } else {
         nav_row(nullptr, false);
         ImGui::SameLine(0, 16);
@@ -1425,6 +1432,7 @@ static void draw_wizard(LauncherModel* m, ImVec2 o, float W, float H) {
 
 #include "launcher_c661.inl"   // C661: the reworked Settings + Mods pages
 #include "launcher_c674.inl"   // C674 / C675 (#234): launcher round 3, controllers + memory cards (switches inside)
+#include "launcher_c762.inl"   // C762 (#293): honest first setup (CHI_C762_FIX) + the new setup guide (CHI_C762)
 
 // ---- reused pages (Mods / Settings / Controllers & memory cards) ---------------------------------------------------------
 static void draw_page(LauncherModel* m, ImVec2 o, float W, float H) {
@@ -1491,9 +1499,11 @@ static void draw(LauncherModel* m, const LauncherTheme& th) {
     }
     const LauncherTheme* prev_th = g_th;   // reused pages read the global theme (section headings): Driver colours
     g_th = &g_dt;
+    c762_frame(m);   // C762: keep awake, controller pick, discs found on this PC (inert with the switches off)
     std::string drop;
     while (c653::pop_drop(&drop))
-        accept_disc(m, drop, (g.view == V_WIZARD && g.step >= 1 && g.step <= 3) ? g.step - 1 : -1);
+        if (!c762_drop(drop))   // C762 guide: a dropped folder is searched for the discs
+            accept_disc(m, drop, (g.view == V_WIZARD && g.step >= 1 && g.step <= 3 && !c762_guide()) ? g.step - 1 : -1);
     ImGuiViewport* vp = ImGui::GetMainViewport();
     const ImVec2 o = vp->Pos, S = vp->Size;
     map_backdrop(ImGui::GetBackgroundDrawList(), o, S);
@@ -1506,8 +1516,13 @@ static void draw(LauncherModel* m, const LauncherTheme& th) {
                      ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse | ImGuiWindowFlags_NoBackground);
     ImGui::PopStyleVar();
     ImGui::PushFont(f_body);
-    header(m, o, S.x);
-    if (g.view == V_MAIN) {
+    if (c762_guide()) {   // C762: the new setup guide (look A) replaces the shell's wizard
+        c762_draw(m, o, S.x, S.y);
+    } else {
+        header(m, o, S.x);
+    }
+    if (c762_guide()) {
+    } else if (g.view == V_MAIN) {
         draw_main(m, o, S.x, S.y);
     } else if (g.view == V_WIZARD) {
         draw_wizard(m, o, S.x, S.y);
@@ -1526,6 +1541,7 @@ static void draw(LauncherModel* m, const LauncherTheme& th) {
     draw_skip_modal(m);
     draw_restore_defaults_modal(m);
     if (m->tpak_slots > 0) draw_tpak_modal(m, g_dt);
+    c762_close_modal(m);   // C762: ask before closing while the game is being built
     ImGui::PopFont();
     ImGui::End();
     g_th = prev_th;
@@ -1597,6 +1613,7 @@ static int script_cmd(LauncherPlatform* p, LauncherModel* m, const char* c) {
     } else if (s == "prep:build") {
         c670_pass_bios(m);
         c653::prep_build_async();
+    } else if (c762_script(m, s)) {   // C762 test hooks
     } else if (s == "tools:install") {   // C670 test hooks (install mode)
         c653::tools_install_async();
     } else if (s == "tools:check") {

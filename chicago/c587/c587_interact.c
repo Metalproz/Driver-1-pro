@@ -499,7 +499,12 @@ static void c587_snd_vblank(void) {
                                                     || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)
             : (at[k] && memcmp(spu + at[k], s587_smp[k], 16) != 0 || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)) {
             memcpy(spu + at[k], s587_smp[k], s587_len[k]);
-            static uint32_t told[2]; if (told[k] != at[k]) { told[k] = at[k];
+            /* C759 (#286, UBSan array-bounds): Havana's lift sample is k = 2: told[2] wrote past told[2 entries] into the next static
+             * (probe 69: c590_foam_flip.flip = the foam stops flipping; any other build: any other static). CHI_C759=1 (runtime,
+             * default OFF = as built) uses the 3-entry array. */
+            static int c759 = -1; if (c759 < 0) { const char* e = getenv("CHI_C759"); c759 = e && *e == '1'; }
+            static uint32_t told2[2], told3[3]; uint32_t* told = c759 ? told3 : told2;
+            if (told[k] != at[k]) { told[k] = at[k];
                 fprintf(stdout, "driver.chicago: C587 %s sample (%u B) at SPU 0x%05X (block 0x%05X..0x%05X)\n", s587_vname[k],
                         (unsigned)s587_len[k], (unsigned)at[k], (unsigned)s_sx_reg[1][0], (unsigned)hi); }
         }

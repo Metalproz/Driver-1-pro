@@ -78,7 +78,7 @@ static void c669_step(void) {
     if (keyed && !s581_hold && s669_v >= 0 && s669_stall <= 4u) {
         if (!s669_mask) {                                /* a fresh collision sound: Driver 2's pitch, then the 2-frame timer */
             uint32_t h = (fc * 2654435761u) ^ (uint32_t)(kseq * 40503u);
-            uint32_t arg = 3584u + ((h >> 7) & 1023u);
+            uint32_t arg = c731_pitch(3584u + ((h >> 7) & 1023u));   /* C731 (#275): walls / objects = Driver 1's 0x1000 */
             uint32_t rate = psx_mod_read_word(C581_CH2 + 0x44u), sc = psx_mod_read_half(C581_CH2 + 0x52u);
             psx_mod_write_half(C581_CH2 + 0x50u, (uint16_t)arg);
             if (rate && sc) {

@@ -48,6 +48,8 @@ void launcher_debug_step(LauncherPlatform* p, LauncherModel* m);
 
 // C653 (driver_personal #219): optional backend handler for extra script commands; returns 1 when it handled `cmd`.
 extern int (*launcher_debug_ext_cmd)(LauncherPlatform* p, LauncherModel* m, const char* cmd);
+// C762 (#293): an ext command that waits for a state calls this: the same command runs again next frame.
+void launcher_debug_repeat(void);
 
 // Write the current GL framebuffer to a PNG (RGB, row-flipped).
 bool launcher_capture_png(const char* path, int w, int h);

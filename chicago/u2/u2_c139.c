@@ -106,6 +106,7 @@ static uint8_t* s139_save;
 static int s139_phr[7], s139_play[7], s139_pair;
 static int s139_first, s139_ppk, s139_lasthead = -1, s139_lastphr = -1;
 static uint32_t s139_rng = 0x139u;
+static uint32_t s736_rate[7];                        /* C736 (#276): the rate word of each loaded slot */
 static int c139_rand(void) { s139_rng = s139_rng * 1103515245u + 12345u; return (int)((s139_rng >> 16) & 0x7FFF); }
 /* combined Driver 2 VOICES bank index -> (bank, sample) */
 static int c139_sample(int phrase, const C139Bank** bo) {
@@ -125,6 +126,7 @@ static int c139_load(int k, int phrase) {
     psx_mod_write_word(C139_BANK3 + 16u * id, at); psx_mod_write_word(C139_BANK3 + 16u * id + 4u, b->size[s]);
     psx_mod_write_word(C139_BANK3 + 16u * id + 8u, 0u); psx_mod_write_word(C139_BANK3 + 16u * id + 12u, b->rate[s]);
     s139_phr[k] = phrase;
+    s736_rate[k] = b->rate[s];                       /* C736: the slot's own rate (the gate puts it back) */
     return 1;
 }
 /* Driver 1's trigger ids -> Driver 2's phrase (felony.c / cop_ai.c), Random2 per pick */
@@ -251,6 +253,121 @@ static void c644h_frame(int32_t fel, int32_t ppk) {   /* DoPoliceLoudhailer, onc
     if (u2_log()) fprintf(stdout, "driver.chicago: C644 f%u loudhailer: car %d says Driver 2 phrase %d (%u B, %u Hz) on channel %d voice %u SPU 0x%05X\n",
                           (unsigned)fc, bc, phrase, (unsigned)b->size[s], (unsigned)b->rate[s], c, (unsigned)v, (unsigned)at);
 }
+/* C736 (Infrastructure #276, user probe 67 29.11.: 'the police voicelines while being chased or when a chase ends etc ... need to
+ * be reevaluated ... for all driver 2 cities only. check how driver 2 does it for every event'). Audit (REDRIVER2 gamesnd.c CopSay /
+ * ControlSpeech, cop_ai.c ControlCops / ControlCopDetection, felony.c NoteFelony) against C139 / C644, every event:
+ *  - felony callouts: felony.c NoteFelony speaks only 'if (first_offence == 0 && numActiveCops)': type 3 (red light) CopSay(5)
+ *    when (rnd & 3) == 0, type 4 (hit a car) CopSay(7 + (rnd & 1)) unless '(rnd % 3) & 0xff != 0' (as REDRIVER2 compiles it:
+ *    (rnd % 3) & 1 -> 2 of 3), other types nothing (the default branch is dead as written, #209). Driver 1's FUN_800650E4 pushes
+ *    id 10 (type 3) / id 7 (type 4) on EVERY noted felony, before any pursuit and with no cop chasing -> ours called out every red
+ *    light / scrape a patrol car saw (the main difference). Fix: the gate + dice are rolled every game frame and slots 7 / 10
+ *    keep their rate only while Driver 2 would speak (rate 0 = Driver 1 plays nothing, as C540).
+ *  - lost (cop_ai.c OutOfSightCount 256): CopSay(12) when first_offence == 0; Driver 1 (id 8) only with felony > 658 -> slot 8 is
+ *    gated by first_offence, and the case felony <= 658 is said here.
+ *  - position known again (player_position_known == 1, first_offence 0): CopSay(10 | 11, heading), said_picked_up = 1 (as before).
+ *  - 'picked up' (was missing): CopsCanSeePlayer again after a short loss (< 256 frames), first_offence 0, said_picked_up 0:
+ *    Random2(2) % 5 == 0 and the heading differs -> CopSay(10 | 11, heading); said_picked_up 1 until the cops lose sight.
+ *  - heading phrases in a pursuit (ControlCops): only with CopsCanSeePlayer, numActiveCops != 0, felony > 658,
+ *    TimeSinceLastSpeech > 720 and the target's hd.speed (Driver 1 car +0x108) > 20; LastHeading moves only inside that block
+ *    (ours moved it every frame: a turn taken while TimeSinceLastSpeech <= 720 was never said; no sight / cop / speed gates).
+ *    TimeSinceLastSpeech here = frames since the last AUDIBLE phrase (Driver 1's 0x800974C0 is also reset by its silent radio
+ *    chatter ids, which Driver 2 does not have).
+ *  - pursuit start CopSay(9) once per level (first_offence), loudhailer (C644), no speech for roadblocks / wrecked cops / arrest
+ *    (Driver 2 has none): unchanged.
+ * CHI_C736=1 (runtime, default OFF, inside CHI_C139; Driver 2 cities only). Host-only like C139 (M8: the gate = bank-3 rate words,
+ * guest data). Log (CHI_U2_LOG): 'C736' lines (every CopSay, sight changes, gate changes). */
+static int c736_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C736"); v = e && *e == '1'; } return v; }
+static int s736_say7, s736_say10, s736_say8, s736_lasthead = -1, s736_picked, s736_seen;
+static uint32_t s736_tsls, s736_oos;
+static int c736_active_cops(void) {                  /* numActiveCops: AI records in pursuit (state 4), not dying (+0xD) */
+    int n = 0;
+    for (int k = 0; k < 23; k++) {
+        uint32_t r = 0x80098950u + 0x50u * (uint32_t)k;
+        if (psx_mod_read_byte(r + 1u) == 4u && psx_mod_read_byte(r + 0xDu) == 0u) n++;
+    }
+    return n;
+}
+static void c736_gate(void) {                        /* every vblank: slots 7 / 8 / 10 speak only while Driver 2 would */
+    if (!c736_on() || !s139_active || !s139_talk) return;
+    const int want[3] = { s736_say7, s736_say8, s736_say10 };
+    for (int k = 0; k < 3; k++) {
+        if (!s139_phr[k] || !s736_rate[k]) continue;
+        uint32_t a = C139_BANK3 + 16u * (uint32_t)k139_id[k] + 12u, r = want[k] ? s736_rate[k] : 0u;
+        if (psx_mod_read_word(a) != r) psx_mod_write_word(a, r);
+    }
+}
+static void c736_copsay(int phrase, int dir, const char* why) {
+    if (u2_log()) fprintf(stdout, "driver.chicago: C736 f%u CopSay(%d, %d) %s\n", (unsigned)psx_mod_read_word(0x800970D8u), phrase, dir, why);
+    c139_copsay(phrase, dir, why);
+}
+static void c736_frame(int32_t fel, int32_t ppk, int head) {   /* once per game frame, in Driver 2's order (ControlCops) */
+    uint32_t fc = psx_mod_read_word(0x800970D8u);
+    int seen = psx_mod_read_word(0x80097704u) != 0u;           /* CopsCanSeePlayer (Driver 1 FUN_800635C0) */
+    int ncops = c736_active_cops();
+    int playing = psx_mod_read_half(C139_CH9 + 0x42u) != 0u, qn = (int)psx_mod_read_word(C139_Q);
+    {   /* TimeSinceLastSpeech: ControlSpeech counts while the queue is empty, 0 at each phrase start (audible ones here) */
+        static uint32_t lastcur;
+        uint32_t cur = playing ? psx_mod_read_word(C139_CH9 + 0x1Cu) : 0u;
+        int ours = 0;
+        for (int k = 0; k < 7; k++) if (cur && cur == s139_base + K139_OFF(k) && s139_phr[k]) ours = 1;
+        if (ours && cur != lastcur) s736_tsls = 0;
+        else if (qn < 1) s736_tsls++;
+        lastcur = ours ? cur : 0u;
+    }
+    /* ControlCops: the heading phrases (LastHeading moves only inside the block) */
+    int heading = s736_lasthead;
+    if (!s139_first && seen && ncops) {
+        if (fel > 658 && s736_tsls > 720u && (int32_t)psx_mod_read_word(U2_CAR0 + 0x108u) > 20) {
+            heading = head;
+            if (heading != s736_lasthead) {
+                uint32_t mx = psx_mod_read_half(U2_MAXDMG), dmg = psx_mod_read_half(U2_CAR0 + 0x17Cu);
+                int rnd = c139_rand() & 0xFF;
+                int phrase = mx && dmg * 4u > mx * 3u ? rnd % 4 : rnd % 3;
+                if (s139_lastphr != phrase) {
+                    c736_copsay(phrase < 3 ? phrase + 15 : 6, heading, "heading changed");
+                    s139_lastphr = phrase;
+                }
+            }
+        }
+    }
+    s736_lasthead = heading;
+    /* ControlCopDetection: lost / position known again / picked up */
+    uint32_t oos = psx_mod_read_word(0x80097744u);              /* OutOfSightCount */
+    if (oos == 0x101u && s736_oos != 0x101u && !s139_first && fel <= 658)   /* Driver 1 says id 8 itself above 658 */
+        c736_copsay(12, 0, "lost (felony <= 658)");
+    if (oos == 0x101u && s736_oos != 0x101u && u2_log())
+        fprintf(stdout, "driver.chicago: C736 f%u lost (OutOfSightCount 256, felony %d, first %d)\n", (unsigned)fc, (int)fel, s139_first);
+    s736_oos = oos;
+    if (ppk == 1 && s139_ppk <= 0 && !s139_first) {
+        c736_copsay(10 + (c139_rand() % 2), head, "position known again");
+        s736_picked = 1; s736_lasthead = head;
+    }
+    if (!seen) s736_picked = 0;
+    else if (!s139_first && !s736_picked) {
+        int rnd = c139_rand() & 0xFFFF;
+        if (rnd % 5 == 0 && head != s736_lasthead) c736_copsay(rnd % 2 + 10, head, "picked up");
+        s736_picked = 1; s736_lasthead = head;
+    }
+    /* the pursuit starts (felony > 658 with the position known): CopSay(9) once (first_offence) */
+    if (ppk > 0 && fel > 658 && s139_first) {
+        c736_copsay(9, 0, "pursuit starts");
+        s139_first = 0; s736_picked = 1;
+    }
+    /* NoteFelony's speech gate for Driver 1's own callouts this frame (the dice of Driver 2's Random2(1)) */
+    int gate = !s139_first && ncops > 0, rnd = c139_rand() & 0xFF;
+    int n7 = gate && ((rnd % 3) & 1) == 0, n10 = gate && (rnd & 3) == 0, n8 = !s139_first;
+    if (u2_log() && (gate != (s736_say8 && ncops > 0)) && (fc % 60u) == 0u)
+        fprintf(stdout, "driver.chicago: C736 f%u gate: first %d cops %d seen %d felony %d known %d tsls %u\n", (unsigned)fc,
+                s139_first, ncops, seen, (int)fel, (int)ppk, (unsigned)s736_tsls);
+    s736_say7 = n7; s736_say10 = n10; s736_say8 = n8;
+    if (u2_log() && seen != s736_seen)
+        fprintf(stdout, "driver.chicago: C736 f%u cops %s (felony %d, known %d, cops %d)\n", (unsigned)fc, seen ? "see the player" : "lost sight",
+                (int)fel, (int)ppk, ncops);
+    s736_seen = seen;
+    c736_gate();
+    c644h_frame(fel, ppk);                             /* C644: Driver 2's DoPoliceLoudhailer (CHI_C644_HAIL) */
+    s139_ppk = ppk; s139_lasthead = head;
+}
 static void c139_leave(void) {                       /* Driver 1's bank-3 block + table back */
     c644h_stop("level left");
     if (!s139_active) return;
@@ -355,6 +472,7 @@ static void c139_vblank(void) {
         if (!on && s139_play[k] && k < 3 && !c139_queued(k139_id[k])) c139_load(k, c139_pick(k139_id[k]));
         s139_play[k] = on;
     }
+    c736_gate();                                       /* C736: slots 7 / 8 / 10 gated (a re-pick above wrote the rate back) */
     static uint32_t lastgf;
     if (fc == lastgf) return;                          /* the ported triggers: once per game frame */
     lastgf = fc;
@@ -382,6 +500,7 @@ static void c139_vblank(void) {
     int32_t fel = (int32_t)psx_mod_read_word(U2_FELONY), ppk = (int32_t)psx_mod_read_word(U2_PURSUIT);
     int head = c139_heading();
     int pursuit = ppk > 0 && fel > 658;
+    if (c736_on()) { c736_frame(fel, ppk, head); return; }    /* C736 (#276): Driver 2's order and gates */
     if (u2_log() && (fc % 900u) == 0u)                 /* (log: the cop state the triggers read, every 30 s) */
         fprintf(stdout, "driver.chicago: C139 state f%u felony %d known %d first %d queue %u since-speech %u cops-on %u ch9 %05X/%u\n", (unsigned)fc, (int)fel, (int)ppk,
                 s139_first, (unsigned)psx_mod_read_word(C139_Q), (unsigned)psx_mod_read_word(0x800974C0u), (unsigned)psx_mod_read_word(0x80096770u),

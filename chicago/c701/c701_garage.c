@@ -405,6 +405,7 @@ static int c701g_phone(int map, uint32_t row) {
         s_c701g_stop = 0; s_c701g_glide = 0; s_c701g_t = 0; s_c701g_exit = 0; s_c701g_have_y = 0; s_c701g_frames = 0;
         s_c701g_pulse = 50; s_c701g_pstep = 20;
         c701g_load_car(0);
+        { void c730_save(void); c730_save(); }      /* C730 (#275): the flat's CD volume before the garage level */
         fprintf(stdout, "driver.chicago: C701G garage requested (map %d, %d stops, %d keys)\n", map, s_c701g_n, s_c701g_nk);
     }
     return 1;
@@ -427,6 +428,45 @@ static void c701g_leave(int keep) {
     s_c701g_exit = 1;
     psx_mod_write_word(C701G_EXIT, 6u);
 }
+/* C730 (Infrastructure #275, 29.11., user probe 67: 'after the garage and selecting a car, there is a leftover audio playing ...
+ * it seems stuck'). Measured (runner c701_garage AFTERSND, Miami VK + LA GL, NEIGH on and off): in the flat before the garage the
+ * SPU output is silent and the CD input volume (SPU 0x1F801DB0 / DB2) is 0; the garage (IVIEW level, its XA music) turns it to
+ * 0x3FFF, and our way back (FUN_8006EEC4 reloads FRONTEND without ReInitFrontend, #257) never turns it down again: no SPU voice
+ * plays, but the CD input mix keeps the decoder's last buffer looping = a steady 70 / 85 Hz hum (rms ~260, 12 s unchanged,
+ * stays until a level starts). CHI_C730=1 (runtime, default OFF): the flat's SPU mix words (saved at the garage request: CD volume,
+ * reverb output volume, external volume, reverb-on mask) are put back when the garage returns to the answerphone, and (r2) the
+ * reverb work area is cleared: the garage's music voices 16-23 ran with reverb (EON, SPUCNT bit 7); the flat turns the work-area
+ * writes off but the reverb output keeps reading the frozen buffer = the garage music's last echo looping (197 / 233 / 292 Hz, the
+ * garage music's tones, no SPU voice keyed, CD volume 0) - the 'stuck' leftover (and held there for 180 vblanks: the FRONTEND reload's own writes come first).
+ * Guest-visible register only (SPU). M8: PS1 path = SpuSetCommonCDVolume(0, 0) in the return cave (2 guest calls). */
+static int c730_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C730"); v = e && *e == '1'; } return v; }
+static const uint32_t s730_reg[8] = { 0x1F801DB0u, 0x1F801DB2u, 0x1F801D84u, 0x1F801D86u, 0x1F801DB4u, 0x1F801DB6u, 0x1F801D98u, 0x1F801D9Au };
+static uint32_t s730_v[8], s730_hold; static int s730_have;   /* CD vol L / R, reverb out L / R, external L / R, reverb on (EON) */
+void c730_save(void) {
+    if (!c730_on()) return;
+    for (int i = 0; i < 8; i++) s730_v[i] = spu_read(s730_reg[i]) & 0xFFFFu;
+    s730_have = 1;
+}
+uint8_t* spu_get_ram_ptr(void);
+uint32_t spu_get_ram_bytes(void);
+static void c730_vblank(void) {
+    if (!s730_hold) return;
+    s730_hold--;
+    if (s730_hold == 170u || s730_hold == 60u) {      /* r2: the reverb work area the garage's music left (frozen echo loop) */
+        uint32_t mb = (spu_read(0x1F801DA2u) & 0xFFFFu) * 8u, n = spu_get_ram_bytes();
+        uint8_t* ram = spu_get_ram_ptr();
+        int any = 0;
+        if (ram && mb >= 0x1000u && mb < n) { for (uint32_t a = mb; a < n; a++) if (ram[a]) { any = 1; ram[a] = 0; } }
+        if (any) { fprintf(stdout, "driver.chicago: C730 flat: reverb work area 0x%05X..0x%05X cleared (SPU control %04X)\n", (unsigned)mb, (unsigned)n, (unsigned)(spu_read(0x1F801DAAu) & 0xFFFFu)); fflush(stdout); }
+    }
+    for (int i = 0; i < 8; i++) {
+        uint32_t now = spu_read(s730_reg[i]) & 0xFFFFu;
+        if (now == s730_v[i]) continue;
+        spu_write(s730_reg[i], s730_v[i]);
+        fprintf(stdout, "driver.chicago: C730 flat SPU mix word %08X back %04X (garage left %04X)\n", (unsigned)s730_reg[i], (unsigned)s730_v[i], (unsigned)now);
+        fflush(stdout);
+    }
+}
 /* post-physics (each game frame): car, camera, pad */
 static void c726n_end(void);                          /* #274 C726 NEIGH (c726_neigh.c) */
 static void c701g_back(void) {                      /* back at the answerphone (FUN_8006EEC4 reloads FRONTEND, no ReInitFrontend) */
@@ -439,6 +479,7 @@ static void c701g_back(void) {                      /* back at the answerphone (
     psx_mod_write_word(0x80096854u, 0u);
     s_c701_live_m = 0;
     c701_pack_sync(s_c701_code >= 13 ? c701_beta_idx(s_c701_code) : -1, s_c701_map);
+    if (c730_on() && s730_have) s730_hold = 180u;     /* C730 (#275): the flat's CD volume back */
     fprintf(stdout, "driver.chicago: C701G back at the answerphone (choice code %d)\n", s_c701_code);
 }
 /* C726 (Infrastructure #271, 29.11., user probe 65: 'car engine noises playing which isn't right'): the held car 0 runs
@@ -528,6 +569,14 @@ static void c701_garage_frame(void) {
         s_c701g_arm = 0; psx_mod_write_word(s_c701g_cave_p, 1u);
     }
     s_c701g_swapped_now = 0;
+    {   /* C729R (#275, user probe 67 'garage glide not correct'; CHI_C729R=1, runtime, default OFF): the held car 0 still gets
+         * Driver 1's player controls, so the LEFT / RIGHT press that starts a glide steers it (car +0xF4 past +-200 at standstill)
+         * and PlayerCarFX 0x8003B994 lights its turn indicator (AddIndicatorLight; brake / reverse light on a thrust sign change)
+         * for 1-3 frames (measured: red lamp at fc 84 / 87 / 95 of the first glide, with C715 / C678 / C500 off too). ON: car 0's
+         * thrust / steering words are zero after physics, every garage frame (a parked show car). Guest data words (PS1-native). */
+        static int c729r = -1; if (c729r < 0) { const char* e = getenv("CHI_C729R"); c729r = e && *e == '1'; }
+        if (c729r) { psx_mod_write_word(C701G_CAR0 + 0xF0u, 0u); psx_mod_write_word(C701G_CAR0 + 0xF4u, 0u); }
+    }
     if (c726n_active()) c726n_frame(step);            /* #274: the 4-car window (reloads off-screen, all 4 cars held) */
     if (!c726n_active()) c701g_hold_car(s_c701g_hold);
     c701g_track(1);

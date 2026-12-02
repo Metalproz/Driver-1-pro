@@ -243,7 +243,7 @@ extern int (*c129_ric_fn)(int x, int z);     // [C261] Driver 2's RoadInCell (pl
 extern int c129_cop_ping;
 extern int c129_xd_mult, c129_xd_fx, c129_xd_fz, c129_xd_cos;   // C300 (#96): Extra-draw forward ping ring
 extern int c129_ping_cookie;   // [C353 #115] a stored chase ping's cookie (-1 = none)
-extern int c129_limo_ping, c129_player_siren;   // [C268 #87] M33: PingInCivCar(666) / the player's police car (Driver 1 cop mode)                     // [C261] PingIn as Driver 2's requestCopCar
+extern int c129_limo_ping, c129_player_siren, c129_c769;   // [C769 #291] c129_c769: the limo on Driver 2's ring only; [C268 #87] M33: PingInCivCar(666) / the player's police car (Driver 1 cop mode)                     // [C261] PingIn as Driver 2's requestCopCar
 extern int (*c129_ric_y_fn)(int x, int z, int* vy);   // [C285] RoadInCell + the road plane's level (pos->vy)
 int c129_pingin_place(CAR_DATA* newCar, int baseX, int baseY, int baseZ, EXTRA_CIV_DATA* civDatOut, int* pos, int* dirOut, int* laneOut);
 

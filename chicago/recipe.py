@@ -261,6 +261,9 @@ def gen(probe: str, out: str | None = None, log_dir: str | None = None, pkg_dir:
     env = {}
     for k, v in pr.get("env", {}).items():
         v = str(v)
+        if k == "CHI_PATCHED_EXE":   # #293 (probe 69+): the probe's private recompiler input, not a package input; the
+            rec["exe_input_md5"] = _md5(v)   # player's = disc/SLUS_008.42 from exe_patches + install/exe_env.txt
+            continue
         env[k] = token(v) if re.match(r"^[A-Za-z]:[/\\]|^work/", v) else v
     pk = {"chicago": token(pr["lev"]), "env": env, "slot": bool(pr.get("slot")), "menu": pr.get("menu")}
     if pr.get("night"):
@@ -685,7 +688,15 @@ def ensure_exe_files():
     pat = os.path.join(d, "SLUS_008.42")
     if not os.path.exists(pat):
         os.makedirs(LOGS, exist_ok=True)
-        _run([sys.executable, "exe_patches.py", inputs.path("d1_SLUS_008.42"), "--apply", pat], HERE, _env({}),
+        xenv = {}                # #293: the released probe's exe switches (install/exe_env.txt, = backend build-game's)
+        xfile = os.path.join(DP, "install", "exe_env.txt")
+        if os.path.isfile(xfile):
+            for line in open(xfile, encoding="utf-8-sig"):
+                line = line.strip()
+                if line and not line.startswith("#") and "=" in line:
+                    k, v = line.split("=", 1)
+                    xenv[k.strip()] = v.strip()
+        _run([sys.executable, "exe_patches.py", inputs.path("d1_SLUS_008.42"), "--apply", pat], HERE, _env(xenv),
              os.path.join(LOGS, "%s-recipe-exe.log" % time.strftime("%m%d-%H%M%S")), "exe patches")
 
 

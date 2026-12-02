@@ -595,6 +595,9 @@ static uint32_t s2_story_end(void) {
  * ladder position, check) */
 #define S2_SAVE_OFF 0x100u
 #define S2_SAVE_MAGIC 0x56533255u   /* 'U2SV' */
+static void c756_d2_save(int next, int finished);   /* C756 (#275, chicago/c756/c756_save.c, included at the end) */
+static void c756_d2_load(int ok, int next, int fin);
+static int c756_load_find(int* next, int* fin);
 static void s2_savebuf_fill(int next, int finished) {
     for (uint32_t k = 0; k < 0x1E00u; k += 4u) psx_mod_write_word(s2_savebuf + k, psx_mod_read_word(0x800868DCu + k));
     psx_mod_write_word(s2_savebuf + 0u, psx_mod_read_word(0x800967E0u));
@@ -604,6 +607,7 @@ static void s2_savebuf_fill(int next, int finished) {
     uint32_t w[6] = { S2_SAVE_MAGIC, 1u, (uint32_t)next, (uint32_t)finished, (uint32_t)(lp < 0 ? 0 : lp), 0u };
     w[5] = (w[0] ^ w[1] ^ w[2] ^ w[3] ^ w[4]) + 0x114u;
     for (int i = 0; i < 6; i++) psx_mod_write_word(s2_savebuf + S2_SAVE_OFF + 4u * (uint32_t)i, w[i]);
+    c756_d2_save(next, finished);   /* C756 (#275): both progresses (CHI_C756, default OFF) */
 }
 
 /* the Load stub asked: a Driver 2 story block in Driver 1's load buffer (0x800A083C, 0x1E00 bytes; where MCARD puts the file's
@@ -619,6 +623,7 @@ static void s2_load_answer(void) {
             for (int i = 0; i < 6; i++) w[i] = psx_mod_read_word(0x800A083Cu + k + 4u * (uint32_t)i);
             if (w[1] == 1u && w[5] == (w[0] ^ w[1] ^ w[2] ^ w[3] ^ w[4]) + 0x114u && s2_ladder_of((int)w[2]) >= 0) { ok = 1; next = (int)w[2]; fin = (int)w[3]; }
         }
+    if (!ok && c756_load_find(&next, &fin) && s2_ladder_of(next) >= 0) ok = 1;   /* C756 (#275): the D2 part in the file's tail */
     if (ok) {
         s_uc_save = next;
         u2_arm(next);
@@ -629,6 +634,7 @@ static void s2_load_answer(void) {
     fprintf(stdout, "driver.chicago: U2 C351 Load Saved Game (Driver 2) from the card: %s", ok ? "Driver 2 story" : "no Driver 2 story save");
     if (ok) fprintf(stdout, ", next mission %d%s", next, fin ? " (story finished)" : "");
     fprintf(stdout, "\n"); fflush(stdout);
+    c756_d2_load(ok, next, fin);   /* C756 (#275, CHI_C756, default OFF) */
     psx_mod_write_word(S2_CB + CB_LANS, ok ? 1u : 2u);
 }
 
@@ -668,3 +674,4 @@ static void c619e_end(void) { if (c619e_on() && !s_u2_story) c619e_title(s_u2.ov
 static void c619e_vblank(void) { if (s619e_on && psx_mod_read_word(IN_FRONTEND) != 0u) c619e_title(0); }
 /* a new level (u2_level_start): no stale menu patch */
 static void s2_level_start(void) { if (s2_menu_kind) s2_menu_patch(0); if (s619e_on) c619e_title(0); }
+#include "../c756/c756_save.c"   /* C756 (#275): every save keeps both Driver 1 and Driver 2 progress (CHI_C756, default OFF) */

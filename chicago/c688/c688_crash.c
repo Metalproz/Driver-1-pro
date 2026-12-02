@@ -46,7 +46,7 @@ static void c688c_key(uint32_t v, uint32_t d, uint32_t fc) {
     if (vv < 0) vv = 0; else if (vv > 10000) vv = 10000;
     uint32_t out = (uint32_t)(((vv + (vv >> 7) + (vv >> 3) + (vv >> 1)) * (int32_t)psx_mod_read_word(0x80096C7Cu)) >> 14);
     if (out > 0x3FFFu) out = 0x3FFFu;
-    uint32_t pitch = 3584u + (((fc * 2654435761u) >> 9) & 1023u), p = rate * pitch / 44100u, per = (rate * pitch >> 12) / 60u;
+    uint32_t pitch = c731_pitch(3584u + (((fc * 2654435761u) >> 9) & 1023u)), p = rate * pitch / 44100u, per = (rate * pitch >> 12) / 60u;   /* C731 */
     if (p > 0x3FFFu) p = 0x3FFFu;
     spu_write(v < 16u ? 0x1F801D8Cu : 0x1F801D8Eu, 1u << (v & 15u));
     psx_mod_write_word(C581_CH2 + 0x1Cu, addr);

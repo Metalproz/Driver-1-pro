@@ -1,0 +1,153 @@
+--- psxrecomp/runtime/src/gpu_vk_renderer.c.before-c761
++++ psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -515,6 +515,8 @@
+     return (uint64_t)s_c647_to_ms * 1000000u;
+ }
+ 
++static int c761_logging(void);      /* C761 (#289), defined below */
++static void c761_log_tick(void);
+ static void perf_snapshot_present(void) {
+     gpu_hires_verify(s_vram);   /* C334 test aid (PSX_HIRES_VERIFY=1) */
+     s_perf_cur.present_idx = s_present_idx++;
+@@ -522,6 +524,7 @@
+     s_perf_ring[s_perf_head % VK_PERF_RING] = s_perf_cur;
+     s_perf_head++;
+     memset(&s_perf_cur, 0, sizeof s_perf_cur);
++    if (c761_logging()) c761_log_tick();   /* C761 (#289) */
+ }
+ 
+ /* Pipeline layouts (one per program family). */
+@@ -735,6 +738,77 @@
+ 
+ static void vk_gpu_sync_internal(void);   /* drain queue + reclaim work pool/staging */
+ 
++/* driver_personal C761 (Infrastructure #289, 30.11.; host-only): reuse the work command buffers. vkResetCommandPool returns a
++ * pool's buffers to the initial state but never frees the buffer objects (only vkFreeCommandBuffers / vkDestroyCommandPool
++ * do), and begin_oneshot_raw allocated a new one for every work submit, so their number grew without a bound.
++ * CHI_C761=1 (default OFF): each epoch pool keeps a list of the buffers it allocated; the cursor goes back to 0 only where
++ * that pool is reset (= after its present fence was waited, or with the queue idle), so a buffer is never begun again while
++ * pending. No locks needed: the pools are used by one thread at a time (the GPU worker, or the main thread after GR_FENCE),
++ * exactly like the vkAllocateCommandBuffers / vkResetCommandPool calls this replaces. At most C761_MAX buffers per pool: if
++ * neither a present nor a sync closes the epoch before they are used up, the queue is drained and this pool alone is reset
++ * (no ring / staging cursor moves: callers in the middle of a batch keep their offsets). */
++#define C761_MAX 64
++static VkCommandBuffer s_c761_cb[2][C761_MAX];
++static uint32_t s_c761_have[2], s_c761_cur[2];
++static struct { uint32_t alloc, begin, reset, full, hi; uint64_t total, t; } s_c761;   /* CHI_C761_LOG=1: one line per second */
++static int c761_on(void) {
++    static int on = -1;
++    if (on < 0) {
++        const char *e = getenv("CHI_C761");
++        on = (e && *e == '1') ? 1 : 0;
++        if (on) fprintf(stdout, "vulkan: C761 work command buffers reused\n");
++    }
++    return on;
++}
++static int c761_logging(void) {
++    static int on = -1;
++    if (on < 0) { const char *e = getenv("CHI_C761_LOG"); on = (e && *e == '1') ? 1 : 0; }
++    return on;
++}
++static void c761_reset_pool(int i) {   /* pool i's buffers are all finished (the caller waited) */
++    p_vkResetCommandPool(s_dev, s_work_pools[i], VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
++    if (s_c761_cur[i] > s_c761.hi) s_c761.hi = s_c761_cur[i];
++    s_c761_cur[i] = 0;
++    s_c761.reset++;
++}
++static void c761_forget(void) {        /* the pools are new / destroyed (their buffers went with them) */
++    s_c761_have[0] = s_c761_have[1] = s_c761_cur[0] = s_c761_cur[1] = 0;
++}
++static VkCommandBuffer c761_take(void) {
++    const int i = s_wp;
++    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
++    ai.commandPool = s_work_pool;
++    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
++    ai.commandBufferCount = 1;
++    VkCommandBuffer cb;
++    s_c761.begin++;
++    if (c761_on()) {
++        if (s_c761_cur[i] >= C761_MAX) {     /* every one of them is submitted (s_work_cb is empty here) */
++            s_c761.full++;
++            p_vkQueueWaitIdle(s_queue);
++            c761_reset_pool(i);
++        }
++        if (s_c761_cur[i] < s_c761_have[i]) return s_c761_cb[i][s_c761_cur[i]++];
++    }
++    if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
++    s_c761.alloc++; s_c761.total++;
++    if (c761_on()) { s_c761_cb[i][s_c761_have[i]++] = cb; s_c761_cur[i] = s_c761_have[i]; }
++    return cb;
++}
++static void c761_log_tick(void) {
++    const uint64_t now = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
++    if (!s_c761.t) s_c761.t = now;
++    if (now - s_c761.t < f) return;
++    int cached = 0;
++    for (int i = 0; i < STAGING_CACHE_CAP; ++i) cached += s_staging_cache[i].buf != VK_NULL_HANDLE;
++    fprintf(stdout, "C761 vk: %u begins/s %u new cb/s (%llu allocated, lists %u + %u) %u pool resets, most in an epoch %u, "
++            "drained %u, presents %u, staging cached %d pending %d\n",
++            s_c761.begin, s_c761.alloc, (unsigned long long)s_c761.total, s_c761_have[0], s_c761_have[1], s_c761.reset, s_c761.hi,
++            s_c761.full, s_present_idx, cached, s_pending_n);
++    fflush(stdout);
++    s_c761.begin = s_c761.alloc = s_c761.reset = 0; s_c761.t = now;
++}
++
+ /* Coalesce work operations into one command buffer per sync interval. This
+  * preserves recording order while removing a queue submission per small GPU
+  * operation. */
+@@ -773,12 +847,8 @@
+ static VkCommandBuffer begin_oneshot_raw(void) {
+     s_perf_cur.oneshots++;
+     if (s_work_cb) return s_work_cb;
+-    VkCommandBufferAllocateInfo ai = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO };
+-    ai.commandPool = s_work_pool;
+-    ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+-    ai.commandBufferCount = 1;
+-    VkCommandBuffer cb;
+-    if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
++    VkCommandBuffer cb = c761_take();   /* C761 (#289): off = a new buffer, as before */
++    if (!cb) return VK_NULL_HANDLE;
+     s_wp_used[s_wp] = 1;
+     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
+     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+@@ -826,12 +896,11 @@
+         p_vkQueueWaitIdle(s_queue);
+         s_perf_cur.wait_us += perf_elapsed_us(wait_start);
+         c647_note(C647_K_WAIT, perf_elapsed_us(wait_start));   /* C647 (#220) */
+-        /* RELEASE_RESOURCES so the per-op command buffers allocated since the
+-         * last sync are actually freed (a plain reset only recycles them, and
+-         * begin_oneshot always allocates fresh -> unbounded growth). */
++        /* RELEASE_RESOURCES returns the pool's memory; the buffer OBJECTS stay
++         * allocated after any reset (C761: begin_oneshot reuses them). */
+         for (int i = 0; i < 2; i++)   /* C205 item 3: both epoch pools (queue idle) */
+             if (s_work_pools[i] && (s_wp_used[i] || i == s_wp))
+-                p_vkResetCommandPool(s_dev, s_work_pools[i], VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
++                c761_reset_pool(i);
+         s_wp_used[0] = s_wp_used[1] = 0;
+         s_wp_busy[0] = s_wp_busy[1] = 0;
+         s_work_pending = 0;
+@@ -874,7 +943,7 @@
+         if (s_wp_seq_end[i] > s_seq_done) s_seq_done = s_wp_seq_end[i];   /* C205 item 6 */
+     }
+     if (s_wp_used[i]) {
+-        p_vkResetCommandPool(s_dev, s_work_pools[i], VK_COMMAND_POOL_RESET_RELEASE_RESOURCES_BIT);
++        c761_reset_pool(i);
+         s_wp_used[i] = 0;
+     }
+     int n = 0;
+@@ -1878,6 +1947,7 @@
+         p_vkCreateCommandPool(s_dev, &pi, NULL, &s_work_pools[1]) != VK_SUCCESS)
+         return vk_die("vkCreateCommandPool(work) failed");
+     s_wp = 0; s_work_pool = s_work_pools[0];   /* C205 item 3: one pool per epoch */
++    c761_forget();   /* C761 (#289) */
+     (void)c205_nowait();
+ 
+     if (!create_swapchain()) return 0;
+@@ -1977,6 +2047,7 @@
+     for (int i = 0; i < 2; i++)
+         if (s_work_pools[i]) { p_vkDestroyCommandPool(s_dev, s_work_pools[i], NULL); s_work_pools[i] = VK_NULL_HANDLE; }
+     s_work_pool = VK_NULL_HANDLE;
++    c761_forget();   /* C761 (#289): freed with their pools */
+     s_wp_used[0] = s_wp_used[1] = s_wp_busy[0] = s_wp_busy[1] = 0; s_prev_live = 0; s_pending_n = 0;
+     if (s_cmd_pool) p_vkDestroyCommandPool(s_dev, s_cmd_pool, NULL);
+     vk_pcache_save();   /* C205 item 2 */

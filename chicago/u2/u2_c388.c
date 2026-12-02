@@ -181,6 +181,15 @@ static void u2_c388_frame(void) {
  * slot, u2_resident_of) and a Driver 2 palette. Driver 1 draws the light bar (FUN_80014A8C -> FUN_80046000) and keys the
  * siren (FUN_8004CA5C channels 5 / 6) only for model 1: the gang cars chase without siren / bar, as in Driver 2. Runs at the
  * mission frame (GlobalTimeStep entry: after Driver 1's spawns, before the frame is drawn). Guest words only (PS1-native). */
+/* C732 (Infrastructure #276, user probe 67 29.11. M40: 'the chasers cars are bugged ... until they take damage'). Cause (user RAM
+ * 20261129-143811, car 12 = the pursuing gang car, model 4, damage 0): its dent copy (0x800B09BC + car x 0x400) holds model 1's
+ * vertices, 0 of 128 equal to model 4's - Driver 1's spawn FUN_800154A8 -> FUN_8003EB0C built it for the police model, C518 then
+ * switched the model (C699's case, #239): model 4's polygons drawn on the police car's vertices until a hit makes DentCar rebuild
+ * the copy from the current model. Driver 2 picks the model before InitCar (civ_ai.c PingInCivCar -> InitCar(.., model)).
+ * CHI_C732=1 (runtime, default OFF): C518's switch also does FUN_8003EB0C's work for the new model (c682_dent_reset: clean
+ * vertices + polygon damage bytes 0). Guest data only (M8: a guest call at the switch). */
+static void c682_dent_reset(uint32_t c, uint32_t m);      /* chicago/c682/c682_parkcop.c (C699) */
+static int c732_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C732"); v = e && *e == '1'; } return v; }
 static int c518_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C518"); v = e && *e == '1'; } return v; }
 static void u2_c518_frame(void) {
     if (!c518_on() || s_u2.magic != U2_MAGIC || !s_u2.active || s_u2.over) return;
@@ -199,6 +208,7 @@ static void u2_c518_frame(void) {
         h ^= h >> 15;
         uint8_t pal = (uint8_t)u2_d1_palette(res, (int)(h % 5u));
         psx_mod_write_byte(rec + 0x10u, (uint8_t)res); psx_mod_write_byte(rec + 0x11u, pal); psx_mod_write_byte(car + 2u, (uint8_t)res);
+        if (c732_on()) c682_dent_reset((uint32_t)k, (uint32_t)res);   /* C732: the new model's vertices in the dent copy */
         if (u2_log()) fprintf(stdout, "driver.chicago: C518 U2 f%d M%d cop car %d (slot %u, state %u) -> resident model %d palette %u (D2 residentModels[3] = %d: requestCopCar pings in model slot 3)\n",
                               (int)s_u2.frame, s_u2.mission, k, (unsigned)psx_mod_read_byte(rec + 5u), (unsigned)psx_mod_read_byte(rec + 1u), res, (unsigned)pal, r3);
     }

@@ -393,7 +393,7 @@
    "upstream_sha256": null
   },
   "psxrecomp/runtime/src/gpu_vk_renderer.c": {
-   "sha256": "e110eb34ed3742c45370b39b121da4a86f59b5b387c2e7c5790bfba3f62cf0d8",
+   "sha256": "bc4a4e64049bd32965e858d956737e5492b6962e00f3b9908133c3a890bbf368",
    "upstream_sha256": "373e792719571a84e6faea67e3cb7808b077818011bbf4fc77e9eed9b982cd06"
   },
   "psxrecomp/runtime/src/host_c201.c": {
@@ -417,7 +417,7 @@
    "upstream_sha256": "f8827b47f49a2f66a634bdceb94e2a0fdcb68fc27dc7be3e1d90422d54a612bc"
   },
   "psxrecomp/runtime/src/main.cpp": {
-   "sha256": "bc21922b0f98f5115b6c8411ccab6ed2b24b9eb0793f098b3d17a3e32dba76c8",
+   "sha256": "32a2eecf60001fd957d56f97b31454a1abfc8f7125fce31721784c53cf49a227",
    "upstream_sha256": "6fbc646292fc8d0c1e98f7eb5969fbf3af412e418ae540acbf17b9a10fbd4d5a"
   },
   "psxrecomp/runtime/src/memory.c": {
@@ -549,7 +549,7 @@
    "upstream_sha256": "cf0522b74a15cf7443ace4b66c629f75a182500c4998e5f514c4d99d7e2abdb5"
   },
   "recomp-ui/src/common/backends/imgui/launcher_c653.inl": {
-   "sha256": "8929fe301918df1c1b498203310063fcf58d178085c7b51858533d94a8e96355",
+   "sha256": "354533c5733cd6de10c437046f35a2cd363bda3bd2ab1866be688d6653073cc4",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/backends/imgui/launcher_c653_discs.h": {
@@ -564,8 +564,12 @@
    "sha256": "6c86007ed256dd654a2e48b9e6f27f5424b765d55994f389ac07ce418a463c1d",
    "upstream_sha256": null
   },
+  "recomp-ui/src/common/backends/imgui/launcher_c762.inl": {
+   "sha256": "4d32e3c676555c12b72b2ec1751459d5f2e60f14a01e0ddee790bc8e472485b1",
+   "upstream_sha256": null
+  },
   "recomp-ui/src/common/backends/imgui/launcher_imgui.cpp": {
-   "sha256": "f553bcb7f42cacf901593c0456ad203632eea0d1620f8d0dfed4838d00d6cde9",
+   "sha256": "39fd715f95ad9e02ac6fe035917ba600ca11d61d323aaf5a054ad6a1357f1a67",
    "upstream_sha256": "1c7b79e1c188541350a5d596323ce5c73a6501ec0287ec090a641746afe218cd"
   },
   "recomp-ui/src/common/launcher_binds.c": {
@@ -577,19 +581,19 @@
    "upstream_sha256": "bf450b399e6f0c89cc1ecf33ddc9b9b2b3af9abf2797258ea8138b00861a796b"
   },
   "recomp-ui/src/common/launcher_c653_core.cpp": {
-   "sha256": "daf1ec1ab6425ab4d69c038d496aee5753ea1cf52a900c28f07d43d8c5238766",
+   "sha256": "e1de89ef63c38faf48605c9e17be5aa3e079381a9b51cce5bed03791962accb6",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/launcher_c653_core.h": {
-   "sha256": "42a727f357b8711859aa79de19473334f843dd59bcfc8c48211028391db9b744",
+   "sha256": "6589546a35311bb071a874eae72eab1988d202421065de0e333e94c7217d0107",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/launcher_debug.c": {
-   "sha256": "0ffe164d28fb3c0171bfbc4643712c7c0ede4c393e395e03d703abda0f528c03",
+   "sha256": "09c445059ffa585bf45a359569394a044eb7face0a718d6847cf714debc1e6a5",
    "upstream_sha256": "e97c27ce88981fac21a4f8eb032e6e38d6e043b0af315c73092bcd7cbc15973b"
   },
   "recomp-ui/src/common/launcher_debug.h": {
-   "sha256": "4311bcc15f04ae943448e04c7c9267df4be43b62b69fcb63e4092dc72f92b63d",
+   "sha256": "a45ee1f6d23faf914c34a1172d1fac1f7d577ba8663f02ff7c053cc11fa4c896",
    "upstream_sha256": "d983e0f556baee057a7dd879bee5032b0817f7c8571abd6eb35e68a0317c8725"
   },
   "recomp-ui/src/common/launcher_input.c": {
@@ -637,7 +641,7 @@
    "upstream_sha256": null
   },
   "seeds/ghidra_funcs.txt": {
-   "sha256": "be9e15d1aae52e05b4d19b54d17b384a1ce273b8f4cbfa5e3dd7aaab23ced50b",
+   "sha256": "e98c11ab75a5c7eee9b7f67e5a409fe402e2ac1492dccc1173d349337e3d1747",
    "upstream_sha256": "acfea13964d28165899537ebcda6f60867d251ecd229612a35ae64f58aba806e"
   }
  },

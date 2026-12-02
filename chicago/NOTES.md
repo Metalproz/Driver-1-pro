@@ -1,4 +1,4 @@
-# Chicago → Driver 1 port
+﻿# Chicago → Driver 1 port
 
 Driver 2's Chicago replaces Los Angeles
 in Driver 1 (USA v1.1, SLUS-00842). Decisions (user, 2026-10-09): replace a D1
@@ -25711,3 +25711,1192 @@ c691_frame (post-physics hook 0x8004C15C, after c204). Test aids CHI_C691_FORCE=
 - **Deviations / limits:** spots 3-4 behind the current stop stay empty at stops 4-6 (6 spots in view, 4 cars resident: the
   6 freed pages are all the VRAM there is); neighbour cars use Driver 1's AI-car shading (non-player group), the centre car
   only becomes the player-path car when it is car 0. Not in a probe (no probe built / synced by #274).
+
+## #277 Las Vegas probe-67 visuals C742-C748 (+ C751 / C754 triage) (Infrastructure #277, 29.11.; user probe 67 snapshots 151149-152202 (READ ONLY, copies devtest/infra277/snaps); devtest/infra277: env77.py / run.sh / pre.py / lane.sh / mkbuild.sh (= #274's harness, port 4465, copy infra277c), tests/i277_spot.py (= i222_spot, probe 67), tests/i277_light.py (= i235_light, probe 67), tools/snapinfo.py, slots.py, cycarea.py, cycvictims.py, sheet.py, r2all.sh (REDRIVER2 one spot per run), lev/ (DriverLevelTool export of the D2 Vegas night LEV + lev-analyst scripts); private build devtest/infra277/build 4ce77dd4 = the tree + these edits; one hidden silent instance, pad ignored, IDLE slots)
+- **User state:** every Vegas snapshot runs the Extra-draw night level (XWRAP 0xFFFFFFFF = xd_night variant); areas 0 (Yahoo), 7 (Fremont),
+  6 (151512 canopy), 2 (blue wall), 1 (palace + 151812 cop), 3 (152028 siren, shop windows).
+- **C742 (question): authentic Driver 2.** The banner = textures HORIZO~2 (128 x 32, D2 night page 22) and VERTIC~1 (64 x 128, page 16)
+  in the user's own Driver 2 disc LEV (LVEGAS day and night; not in Chicago / Havana / Rio); REDRIVER2 has no asset of its own and
+  no reference in its source, it loads the disc data and shows the same purple banner at the spot (r2/yahoo.png). The colour
+  flips the user saw (151149 yellow / 151150 purple) were C746 (SYNSLOT's cycle hitting HORIZO~2 in the xd area 0).
+- **C746 / C748 cause (proven offline + in game):** C147's cycle table (polish_cycle.entries) takes each cycling texture's
+  (page, index) from the converted TEXINFO, but texrepack packs area pages per area (CHI_PER_AREA default, polish_pages: 'a page
+  index holds different textures in different areas'): the position is right only in the areas TEXINFO was named from (night:
+  areas 6 / 8; xd night: 6 / 7). Elsewhere C147 rotated ANOTHER texture's CLUT every other frame = the flashing / posterised tiles:
+  xd night area 1 COLA (the palace casino's round sign) + MCMBTP2, area 3 WINDR2 (the shop windows) + AIRPOR~2 + CHFWING, area 0
+  HORIZO~2 (Yahoo) + SANDSTON, area 2 SANDSTON + HORIZO~2; night: area 1 C7B / EXC03 / HOTBOT1 / NUGSHOP2 / MCBAYSN, area 0
+  CHURCH3 / 5, TRUK2, L-HSE07, L-WALL01 ... (tools/cycvictims.py: our per-area CLUT at the table position matched against every
+  Driver 2 palette). The real neon in those areas (other positions) did not cycle. C381's guard cannot see it (the row is stable
+  inside one area). Our palettes = Driver 2's byte for byte (all 8 Vegas names checked).
+- **Fix CHI_C746=1 (package: build_package writes colcycle_<tag>.c746 'CYP1' = name + the 6 cycle words + Driver 2's 16-entry
+  palette from the city's D2 LEV (polish_cycle.d2_palettes / write_c746, disc-derived package asset); runtime: driver_chicago.c
+  c746_cycle, default OFF):** Driver 2's rule (REDRIVER2 objanim.c InitCyclingPals / ColourCycle: the NAMED texture's
+  texture_cluts row): at phase 0 (level start, every area load, a changed row) every CLUT row of the loaded pages (slot table
+  0x800BE4F8 + CLUT words 0x80087030) is compared with each name's palette; only matching rows (or our own last rotation) cycle,
+  up to 4 copies per name; rotation / timing / night-only (C508) as C147. All 12 Driver 2 Vegas names now (C147 had 8; ENT1B,
+  FLAMINGO, DTSYN03, CYCLE-02 cycle where present, as in Driver 2). Chicago (REDRVR / NAVPIR34) is covered the same way.
+  Log 'C746 cycle NAME -> CLUT xxxx (page p tex t, area a)'. Host-only (M8: the same 32-byte compare as guest code after the area
+  load, StoreImage like Driver 2).
+- **C747 cause + fix:** Driver 2 Las Vegas AddCopCarLight (cosmetic.c, GameLevel 2): light x = cog.vx + (xpos1[pos] +
+  policeLight.vx) x sign, xpos1 {48,32,16,0,0,16,32,48} cycling = Driver 1's FUN_80046000 over the table 0x8008A8D8; C162 had
+  filled the table with the measured roof half-width (<= 50) at every step -> a still pair at +-50. The Vegas cop (LCF model 3,
+  all four cities' cops: policeLight (34, 0, 0), cog.vx 0) -> (34 + xpos1) x 1.32 = 108 87 66 45 45 66 87 108. CHI_C747=1
+  (runtime, default OFF; driver_chicago.c + c335_coplight.c's C504 restore path): Las Vegas only; y / z stay C162's.
+  PS1-native (8 RAM bytes; M8: the level-load code writes them).
+- **C745 cause + fix:** 151812: police car 6 771 BEHIND the chase camera, same heading; its head-beam pool (FUN_80040BAC, 4 G4 quads
+  at car z -550 .. -2250 ahead) crosses the camera plane; Driver 1's clipper FUN_8002B560 cuts them and the parts in front show
+  as hard-edged grey wedges from the screen's lower corners (REDRIVER2's sQuad has the same quads, its PC build skips the clip).
+  (The two red triangles at the bottom = Driver 1 / Driver 2's cop indicators, FUN_80055820 = DrawCopIndicators: by design.)
+  Existing switch CHI_C678_FRONT=1 (#235, runtime, default OFF) fades the head-beam pool by its near edge's camera depth -> no
+  wedges; replay i277_light SNAP=151812 (car 6 posed 150..1400 behind / beside): OFF wedges at 300 / 500 / 600 / 300-side, ON
+  none (log 'near head-beam pools faded'). Remaining at 150-300: the cop's own near-clipped hood (C70_NEAR family, not light).
+
+## #279 C711 Driver 1 Pro 0.2.0 = probe 'd2 cities 67' on GitHub (Infrastructure #279, 29.11.; user 29.11. 'push this probe 67 to our release in github'; devtest/infra279 (frozen/ = the frozen source state, recon/, ir/ cc.py + dis.py, packs_test.py, private_re.txt, scan.py / scan2.py, qt.py / play.py = #261's harness on port 4469, bare.cmd, mkshell*.cmd, prep.cmd, rel/ = the two assets, builder/ = fresh release root, instnew/ + inst011/ = installed test copies, release_notes.md), port 4469, hidden + silent, slot.py for every heavy step)
+- **Release:** https://github.com/Metalproz/Driver-1-pro/releases/tag/v0.2.0 (tag v0.2.0 = 8b5d171 = scrubbed copy of driver_personal
+  5b15368 'Driver 1 Pro 0.2.0 (probe d2 cities 67)'), marked Latest. Assets:
+  'Driver 1 Pro Installer.zip' (GitHub file name Driver.1.Pro.Installer.zip, label kept) 18 311 664 B sha256
+  d2f465a1f96253fb52ab1968e2d44beae5986c55556319eeff34ab5486d83d3c; 'Driver-1-Pro-0.2.0-windows-x64.zip' (Quiver / portable, replaces
+  the Portable zip, user 28.11.) 18 363 534 B sha256 c2771b3ad4ab880d3ea96f37228d92c51ea529012529916ad7f327b8d34df433.
+  Quiver catalog submission NOT done (the user's step; texts devtest/infra261/quiver_submission.md).
+- **Freeze (probe 67 = devtest/infra274/build 39d903ab; its last compile started 07:28:29, exe 07:29:03):** #275-#278 started editing
+  the tree at 15:30. Snapshot devtest/infra279/frozen: driver_personal tracked + untracked-not-ignored files at 15:32:04 (tar, mtimes
+  kept), psxrecomp / recomp-ui (no generated / build) + CMakeLists / game.toml / seeds / driver.personal manifest at 15:38. Files newer
+  than 07:28 in the snapshot: c726_neigh.c 07:28:29 (proven in the build: its BLAKE3 = the ccache manifest entry of probe 67's
+  driver_chicago.c compile), docs (NOTES / probes.json / ROADMAP / OPEN_FOR_USER / WORKLOG) and chicago/c722/c722_card.c 15:31:21 =
+  #275's C728 edit (no backup anywhere). Reconstruction = the file without the C728 comment, c728_on() and '|| c728_on()'
+  (recon/c722_card.c; #275's version kept as recon/c722_card.c.live_c728_1531). It is 9 bytes longer than probe 67's (ccache
+  manifest: 6277 B, hash d589eef2), so not byte-exact, but **the whole driver_chicago.c translation unit compiled from the frozen tree
+  with probe 67's exact flags gives IR identical to probe 67's driver_chicago.c.obj except the module path lines** (ir/cc.py + dis.py:
+  clang -x ir -S -emit-llvm; 10 diff lines, all paths). The probe-67 exe has no 'CHI_C728' string. No other code file changed after
+  07:28 (mtime check of both snapshots).
+- **Shipped defaults:** install/defaults.env = probes.json 'd2 cities 67' run_env (243 keys incl. CHI_C634=1; no test aids: no _LOG /
+  _DIAG / _TEST / _FOLLOW / C726N_ key in run_env or env; quick-city-select default_enabled = false). gen_defaults DEFAULT_PROBE = 67.
+  First-run Vulkan + geometry correction + perspective texturing = C711 main.cpp (kit). Beta discs optional; no disc / beta data shipped.
+- **Player recipe 67 (new):** install/recipe.txt = 'd2 cities 67', chicago/recipes/d2_cities_67.json (recipe.py gen on the frozen
+  tree, logs + package from the live devtest; cost table = recipe 62's; same 16 levels / envs / md5s as 62). New recipe.py
+  PRODUCT_RULE ^var_infra251_carpacks$ 'carpacks_c701': the var_infra244 steps (+ lows), then polish_carpack with CHI_POLISH_IV68=1
+  CHI_C701_BUICK=1 into {tmp} and copy only d1_interview_m06 / m08 / m09 (#251 added them without a make_lowpoly pass): **77 / 77
+  files identical** to work/var_infra251_carpacks (a first rule with lowpoly over all gave 74 / 77: the three beta cars got MLOW chunks).
+- **Kit:** make_kit.py (frozen tree, upstream = pinned 0.3.6 zip, shaders from devtest/infra274/build) refreshed 6 files (main.cpp
+  C711, launcher_c653 core .cpp / .h, launcher_c653.inl, launcher_c653_discs.h, seeds/ghidra_funcs.txt) + overlay.json; --check clean.
+- **README:** Install step 2 = Installer + 'Driver-1-Pro-<version>-windows-x64.zip' (portable) + the Quiver section (no time
+  estimate); Updating covers Quiver; optional beta discs listed; technical 'How updates keep your files'; 'eight-city' wording removed.
+- **Commit without touching the live tree:** git --git-dir=driver_personal/.git --work-tree=devtest/infra279/frozen/driver_personal
+  with a temporary GIT_INDEX_FILE (read-tree HEAD, add -A, commit), then `git reset -q` in driver_personal (index only, no files).
+  The live tree was NOT synced (a 'git checkout HEAD -- ...' was denied; Strategy: do not retry).
+- **OPEN for the next committer from the live tree:** these paths still hold their pre-0.2.0 content there and would revert the
+  release if committed as they are: README.md, chicago/recipe.py, chicago/recipes/d2_cities_67.json (missing in the tree),
+  install/recipe.txt, install/defaults.env, install/gen_defaults.py, install/kit/overlay.json,
+  install/kit/overlay/psxrecomp/runtime/src/main.cpp, install/kit/overlay/recomp-ui/src/common/launcher_c653_core.cpp,
+  install/kit/overlay/recomp-ui/src/common/launcher_c653_core.h,
+  install/kit/overlay/recomp-ui/src/common/backends/imgui/launcher_c653.inl,
+  install/kit/overlay/recomp-ui/src/common/backends/imgui/launcher_c653_discs.h, install/kit/overlay/seeds/ghidra_funcs.txt.
+  Command (from driver_personal; first check nobody edited them since 29.11. 15:32):
+  `git checkout HEAD -- README.md chicago/recipe.py chicago/recipes/d2_cities_67.json install/recipe.txt install/defaults.env install/gen_defaults.py install/kit`
+  chicago/c722/c722_card.c in the tree = #275's C728 work (correct there; the release carries the pre-C728 reconstruction).
+- **Publish:** dry run all checks PASS (identity noreply, 0 personal strings in files / messages, 0 images / binaries / disc data,
+  fast-forward), then push 38881cb..8b5d171.
+- **Release build:** fresh root devtest/infra279/builder = git clone of publish/Driver-1-pro 8b5d171 + bootstrap.ps1 (bare env, seeded
+  pinned downloads). `backend build-shell` FAILED in a truly fresh root: runtime.cmake stops at line 663 'No recompiled BIOS backend'
+  before its setup-host block (line 2051) sets PSXRECOMP_ALLOW_NO_BIOS; the 0.1.x shells were built in roots that already had a game
+  build (devtest/infra232/fresh). So `backend build-game` from the Driver disc first (fresh-root game build from disc PASS, OpenBIOS),
+  then build-shell PASS (16.7 MB, setup host, ALLOW_NO_BIOS ON in its cache). make_release.py (the publish copy's) with --private-re
+  (pattern outside the repo) --version 0.2.0 (Installer; its Portable zip not shipped) and --quiver --version 0.2.0.
+- **Scans (both zips):** build_clean pattern 0 hits; word-bounded user name / computer name / user paths (only the 'Users/USER'
+  placeholder) / e-mail addresses 0; no disc / level / audio / BIOS / beta / generated / work files (only assets/psxrecomp.png =
+  upstream launcher art, as in 0.1.x); one exe each = 'Driver 1 Pro.exe' setup host without SLUS_008.42_full / SCPH1001_full; no
+  Driver_Recompiled.exe game binary.
+- **Tests (bare env, hidden + silent, DualSense ignored for game starts, own PIDs only):**
+  - Update from 0.1.1 (installer path): v0.1.1 Installer.zip from GitHub (sha256 = the published one) -Quiet -TestShortcuts -> discs
+    registered -> 0.1.1 game built -> test player state (game/settings.toml, game/mods/state.toml, cards) -> 0.2.0 Installer over it:
+    exit 0; disc roster, BIOS, settings, Mods state, cards unchanged; stale 0.1.1 game exe moved aside (new kit) -> Prepare: check 10
+    (due), game rebuild, cities recipe 67 from scratch (2969 s, convert slot, 2 jobs) -> 'Your game is ready', check 0. Package 418 /
+    509 files = probe 67's (no beta discs there: 23 beta files + the Euro Demo 43 Buick missing, sky.bin / sky_map.bin / manifest.toml
+    differ = beta skies / rows; the rest = the known externals: c206 pictures, REDRIVER2 cutped / cutcar / attract tracks, zero-byte
+    CUT files). Headless start: shell -> forward to ROOT/game -> PLAY -> game running (intro FMV frame shots/u011_game.png; the
+    leftover game PID 5472 stopped by PID: play.py's own-PID filter missed it (slash form), fixed). After PLAY: renderer opengl, 2x,
+    1600 px, AA off kept; my hand-made mixed PGXP pair (gc false / pt true) became both on = C225's one 'PGXP precision' switch
+    (launcher-written settings always hold an equal pair), not an update effect. The game's cards live in ROOT/saves (log) -> a second
+    installer run and a Quiver extract with seeded ROOT/saves: 466 / 466 and 42 / 42 entries unchanged.
+  - Fresh install: 0.2.0 Installer -Quiet (tools 52 s seeded) -> first start = setup guide (shots/new_first.png), settings vulkan + PGXP
+    -> discs incl. the three optional beta discs -> game build -> cities (setup cache copied from the update test) 42 s: **447 / 509
+    files = probe 67's, 0 differing** (beta cars / skies / music / RENDER14 identical); missing only the externals.
+  - Quiver (Quiver 3.5.1's own extract code via qhost): fresh -> first start seeds game.toml + empty bios.cfg, settings vulkan +
+    geometry correction + perspective texturing, launcher first; over a 0.1.1 install copy: 35 / 35 player entries unchanged, launcher
+    'needs to be built once (Prepare)' with discs + BIOS kept (shots/q011_after_update.png).
+- **Open:** (1) icon B (devtest/design_icon) is NOT in the exe (Strategy 29.11.: ship as is; icon B = Quiver catalog artwork at the
+  user's submission); wiring it into 'Driver 1 Pro.exe' reproducibly = follow-up for the next release (an .ico in git meets the 'no
+  images' publish rule -> needs a decision or an icon generated at build time). (2) build-shell in a fresh root needs
+  -DPSXRECOMP_ALLOW_NO_BIOS=ON (backend.py, behind a switch) so a release root needs no game build. (3) the live-tree sync above.
+  (4) Quiver catalog submission (user).
+- **M8:** host-only (installer / release packaging); nothing on the PS1 path.
+
+## #280 build-dev = d2 cities 67 (ship, Infrastructure #280 29.11., user approval of probe 67, standing go)
+- **Installed (pinned artifacts only, nothing rebuilt from the live tree with #275-#278's edits):** exe 39d903ab (=
+  devtest/infra274/build, probes.json exe_md5); driver.chicago = devtest/_probe_pkgs/probe_d2_cities_67/driver.chicago (510
+  files incl. probe_env.json, 3622 [[patch]]); driver.personal + psx.enhancement.fast-loading = the probe build's. game.toml =
+  build-dev's with the probe build's `discs` (6: D1, D2 x2, Euro Demo 43, V4.11 beta, Euro Demo 44), `disc_serials` and the
+  31-entry `mod_function_entry_funcs` lines; the only diff to the probe build's game.toml is build-dev's `multitap_analog = true`.
+  Script devtest/infra280/ship280.py (rmdir of build-dev/mods/packages/driver.chicago gives Access denied, so it empties the dir
+  and copies into it).
+- **Marker:** chicago_exe.json binds exe 39d903ab to an 'unbound' code key on purpose: the prelaunch `--auto --check` logs
+  'skipped, package left as is' and exits 0 (checked), so build-dev never rebuilds its package from a later tree. (Marking with
+  today's code_key would match, find no setup stamp and REBUILD from the live tree.)
+- **Runtime switches:** 'Driver (dev client).bat' = the 243 run_env lines of probes.json 'd2 cities 67' (`set "K=V"`, sorted;
+  CHI_C459 now comes from there; parse_bat_sets == run_env checked), PSX_FAST_FORWARD_SPEED line and start line kept. CHI_C210 /
+  CHI_U2_FMV / CHI_C715 are read by the exe but not in the probe's run_env: left unset as in the probe bats.
+- **Not changed:** settings.toml (OpenGL 2x, user's), input / keybinds / bios.cfg / disc.cfg, app/saves, mods/state.toml
+  (`--migrate-state` on a scratch copy: nothing to migrate; no quick-city-select). Disc exe = app disc/SLUS_008.42 2016dfac, the
+  same file the probe copies use (_disc), so no text-guard drift today; it moves with others' later groups as before.
+- **md5:** build-dev vs the published probe folder: 533 files, 532 identical; the chicago manifest differs only by CRLF (the
+  probe's spot.ps1 'default' rewrite); byte-identical to the pinned _probe_pkgs package.
+- **Pre-check (exact copy devtest/infra280/devcopy = build-dev minus prelaunch / [memcard], own cards, runner --reuse, port
+  4469, headless + silent, slot.py IDLE, probe run_env in the shell, package env only for names the exe does not read):**
+  tests/i280_drive.py: Havana Take a Ride, boot 4.9 s, drive 15 s, 65,621 units PASS (screenshot fine); Miami 192,540 units PASS.
+  Copy deleted.
+- **Backup:** devtest/infra280/dev_backup (probe 45: exe a4721b0c, chicago_exe.json, game.toml, settings / cfg / ini, assets,
+  mods incl. state.toml, old dev bat). playable copy not republished (Strategy runs publish_playable.py).
+- **C743 (Fremont 'parts not rendering at angles') - not reproduced with the user's own settings:** the user runs Extra draw +
+  'Full-quality city textures' (hires-tex) + Vulkan x4 (probe folder mods/state.toml; copy devtest/infra277/state_user67.toml for
+  RUNNER_STATE_FILE). Sweep at the user's two poses + 3 distances x 3-6 headings (VK, XD, hires, C746): the arch (Driver 2 model 488 =
+  ONE quad 2560 x 2047, placed at y +1795 with vertices -4767..-2720, bs 1280), canopy 71 and the casino fronts = REDRIVER2 at the
+  same spots (devtest/infra277/frem_hires.png). Without hires the arch texture is Driver 1's halved copy (blocky); one non-hires
+  frame (h15, 1.5k nearer) showed the arch's right half dark once (frem_xd.png p0_h0), not repeated with hires (GPU capture
+  frames/g0_h0.json of run 20261129-180339 at that pose: arch complete). Xd area 7 has no C746 victims. Open: the user's exact angle.
+- **C744 (blue wall at distances / angles) - not reproduced statically:** 7 distances (behind 8000 .. in front 2000) + 3 headings at
+  151652, VK, XD, with and without hires: the wall / its neon strip = REDRIVER2 at 1.5k / 3k / 5k / 8k (blue_dist.png; the strip's
+  red / blue / white = Driver 2's CYCLE neon phase). The user's area 2 (xd) had C746 victims SANDSTON and HORIZO~2 (palette
+  rotated every other frame) -> most likely the same class, fixed by C746; user check needed.
+- **C751 (Chicago D2 mission 1 start, 'ground tile in front of the view') - reproduced, cause localised, NOT fixed:** replay of the
+  user frame (i277_light SNAP=153358 CAR0OFF=1: user camera words, car 0 lifted away; VK, with AND without Extra draw = not the
+  XD far-tile wrap): the 'slope' = ONE ground FT4 (texture page 29 / CLUT 32588 = the alley tile texture) with clamped screen
+  corners (640, 426) (640, 193) (-128, 292) (413, 147), OT 4046 = a whole tile quad drawn across the camera plane instead of
+  being clipped / subdivided (frames/snap.json of runs 20261129-171908 / -174756). Offline (lev-analyst, devtest/infra277/lev/
+  d2near.py / q1_surface.py): no sloped or sunken tile there in Driver 2's data or ours (alley tiles 83 / 108, all flat at y 0;
+  Driver 2 surface 0); REDRIVER2 tile.c has no rule hiding them. Next: the writer trace (i277_spot GPU=1 at the pose: c344_trace)
+  to name the tile routine and the tile, then route tiles that reach the camera to the near 4 x 4 + clip path (C255N / C655
+  radius rule misses this one) - engine change, needs its own step.
+- **C754 (Chicago D2 M3 END cutscene: pillar over the red car) - offline verdict = draw order, not geometry / path:**
+  lev-analyst (devtest/infra277/lev/q2_pillars.py / q2_cutpath.py): the car passes under model 826 (3072-long, 256-thick arched
+  wall across the alley, posts at z -357376..-357248 and -355968..-355840), our path (D2 z -357046) is 71 D2 units clear of the
+  south post (Driver 2's own path, CUT4.R simulated: 30-70 nearer the middle); the post BEHIND the car is drawn over it = sort
+  (car OT vs 826's post faces). Repro: c357_cine KIND=end MISSION=3 reached 'Mission Complete' without the end cutscene
+  ('no state-2 rows for sub 1', run 20261129-165729): the functional finish does not trigger CUT4 sub 1 -> needs a finish that
+  ends like the user's tail (or a cutscene-start test aid) before a frame series / GPU attribution.
+- **Proof sheets (viewed):** devtest/infra277/c746_sheet.png (user | probe-67 state | CHI_C746 | REDRIVER2 at 151149 / 151844 /
+  151851 / 152202 / 152200, VK, Extra draw, 6-frame series c746_off.png / c746_on.png) + c746_gl_sheet.png (OpenGL frame series at the
+  same poses); c745_sheet.png (151812 replay, VK + GL, OFF wedges / C678_FRONT none); c747_sheet.png (posed cop, VK OFF / ON + GL ON);
+  frem_hires.png / frem_xd.png / blue_dist.png / blue_hires.png (C743 / C744 sweeps vs REDRIVER2); C751 replay
+  devtest/_out/runner/20261129-171908-i277_light/snap_hi.png (= the user's frame).
+- **Gates (private build 4ce77dd4, probe-67 env + CHI_C634=1 + CHI_C746=1 (package + runtime) + CHI_C747=1 + CHI_C678_FRONT=1, Extra
+  draw):** c190_replay exact 5 / 5 (Chicago 2096, Havana 1850, Las Vegas DRIVE=10 855, Rio DRIVE=6 787, Miami 2297 frames,
+  bit-exact); fan_city Las Vegas day + night PASS (fan_vegas.png: no new glitch; the night bot ends against a wall = bot); 0 dumps.
+  Test caveats: the first pose after a far teleport can show an unloaded region ('region 184 still not unpacked', GL run
+  20261129-184233 pose 0, re-run clean); posed AI cop body not drawn in i277_light (lights are) = test aid artefact.
+- **For a probe:** package env CHI_C746=1 + run_env CHI_C746=1, CHI_C747=1, CHI_C678_FRONT=1 (needs a build with this
+  driver_chicago.c / c335_coplight.c / build_package.py / polish_cycle.py).
+
+## #276 C732-C736 (Rio M40 / stolen police car / D2 police speech) + C753 (El trains) + C755 (M5 cops) (Infrastructure #276, 29.11.; user probe 67 snapshots 20261129-143811 / 144248 / 145731 / 153732 / 154528 (READ ONLY, copies in devtest/infra276/snaps, c755); devtest/infra276: env76.py (= probes.json 'd2 cities 67' env + run_env + CHI_C634=1), run.sh / lane.sh (copy infra276c, port 4463, build devtest/infra276/build, one instance, headless, pad off), tests/c753_train.py, c732_m40.py, c735_siren.py, c736_events.py, c755_cops.py, dentchk.py, eltrain_guard.py, sheet.py, res_b.txt / res_t.txt)
+All fixes runtime getenv, default OFF: CHI_C753 (c240_events.c), CHI_C732 (u2/u2_c388.c), CHI_C735 (c204/c204_plugin.c), CHI_C736
+(u2/u2_c139.c), CHI_C755 (driver_chicago.c). Private build devtest/infra276/build 785d7fc4 (tree + these).
+- **C753 El trains gone (regression since the var_m60 levels):** user RAM 153732 run through C240's guard (eltrain_guard.py): ELTRAIN
+  (model 1158) has 26 polygons on ELTRAIN (page 9) and 4 on 'UNDER' (page 6, tex 9). C651_UNDER (#217) dropped C240's _NDER copy and
+  points the train's bottom at the car set's UNDER; c240_textured accepted only ELTRAIN / _NDER -> all 24 El records model 0 / flags 0
+  = no carriages, no El rumble (C383 places it at the nearest train), no M3 mission train (C240 engine). CHI_C753=1: 'UNDER' accepted.
+  Proof (c753_train): OFF records 24 / model 0, rumble never on; ON 24 / 24 ELTRAIN (flags 0x01000400) + 'El rumble on' in free ride
+  Chicago VK + GL, M3 VK + GL ('Don't lose the witness, stay with the train', rumble train 0..4), M2 end VK + GL (cutscene 1: train 0
+  at D2 dist 2071, rumble vol 13026, 'Well done, but he's escaped onto the train.'). Note: Driver 2's own M2 ending never shows the train
+  on camera (#121 C382: it waits at the platform above the deck) - there the proof is the rumble WAV + records; the carriage model is
+  shown drawn by the CHI_C240_TESTPOS aid (carriage 0 4000 ahead) VK + GL. Guest data only.
+- **C732 M40 chasers garbled until damaged:** user RAM 143811 (dentchk.py): the pursuing gang car (car 12, model 4, damage 0) has model
+  1's vertices in its dent copy (0 / 128 equal to model 4, 128 / 128 to model 1); every traffic car = its own model. C518 switches the
+  Driver 1 cop (spawned as model 1: FUN_800154A8 -> FUN_8003EB0C builds the dent copy) to the mission's slot-3 model afterwards = C699's
+  case; DentCar rebuilds from the current model on the first hit (= 'until they take damage'). Driver 2 picks the model before InitCar.
+  CHI_C732=1: C518's switch also runs c682_dent_reset (C699's FUN_8003EB0C stand-in) for the new model. Proof (c732_m40, M40, #89 follow
+  aid, Extra draw): OFF undamaged pursuers dent == model 1 128 / 128, frame fwd_01 = a spiky polygon mess beside the player (run
+  20261129-171505); ON VK (170133) + GL (170807) every undamaged pursuer 128 / 128 own model, the chaser beside the player a clean grey
+  sedan. Guest data only. Applies to every gang-chaser mission (M7 / M9 / M11 / M20 / M40).
+- **C733 M40 timer:** Driver 2 has none: MISSIONS.BLK M40 header timer 0 / flags 0, its script has no TimerCounterOn / BombTimer
+  (d2_missions.py: SetPlayerFelony, ShowPlayerMessage, SetDoorsLocked, CompleteAllActiveTargets, SetMissionComplete, TriggerEvent).
+  Ours shows none = Driver 2. No change.
+- **C734 M40 'forgiving area':** Driver 2's only rule: mission.c MRProcessTarget Target_Event: Long2DDistance(helicopter, player) >
+  30000 -> loseMessage ('You've lost sight of the chopper. Mission failed.'), everywhere, no area exception, no warning stage;
+  StepHelicopter flies MISSIONS/PATH40 at a fixed timer step 400 (HelicopterData.speed, never changed). Ours = the same (u2_core.c
+  TGT_EVENT 388-402, u2_events2.c u2e2_step_heli). User spot 143811 = D2 (-82558, -391223), the beach road 10.7k beside path points
+  22-24 (x -71817). Anything more forgiving is beyond Driver 2 -> decision (options in the hand-back); not built.
+- **C735 stolen police car honks:** Driver 2 gamesnd.c CarHasSiren(model) (resident model 0 = police) -> the level's cop siren on the
+  player's 3rd channel, handling.c: for a siren car the horn button toggles horn.on (^= 8). Driver 1 has the same for its player police
+  car (FUN_8001FF24: horn edge toggles 0x80097080 ^= 8 when 0x80096840; FUN_8004CF50 holds channel 4 on bank-0 entry 4 at 1000 /
+  -10000; FUN_800230B0 plays the horn only without the flag). A taken car never got the flag (C204 (n) gives it back to the own car
+  only). CHI_C735=1: a taken police-model car (model 1) in a Driver 2 city gets the flag while driven (siren off at entry, channel 4
+  keyed on the siren loop), flag 0 again at the get-out without touching the own car's saved flag; level restart clears it. Driver 1
+  cities: no police car can be taken there (C682 / C699 are Driver 2 cities only; Driver 1 has no on-foot) -> nothing to change. The
+  Driver 1 light bar shows with the siren on (as the player's own police pack, C157b / C575); Driver 2 draws no bar on the player's car.
+- **C736 police speech audit (REDRIVER2 gamesnd.c CopSay / ControlSpeech, cop_ai.c ControlCops / ControlCopDetection, felony.c
+  NoteFelony vs C139 / C644):**
+
+  | event | Driver 2 | ours before (C139) | CHI_C736 |
+  |---|---|---|---|
+  | felony callout red light (type 3) | CopSay(5) if first_offence 0, numActiveCops, (rnd & 3) == 0 | Driver 1 id 10 on EVERY noted type 3 (cops seeing), before any pursuit | slot 10 speaks only under Driver 2's gate + dice (per game frame) |
+  | callout hit a car (type 4) | CopSay(7 / 8) same gate, '(rnd % 3) & 0xff != 0' = (rnd % 3) & 1 as compiled -> 2 of 3 | Driver 1 id 7 every time | gated as Driver 2 |
+  | other felony types | nothing (default branch dead as written) | nothing | nothing |
+  | lost (OutOfSightCount 256) | CopSay(12) if first_offence 0 | id 8 only with felony > 658 | id 8 gated by first_offence + CopSay(12) when felony <= 658 |
+  | position known again | CopSay(10 / 11, heading) | same | same + said_picked_up |
+  | picked up (re-seen within 256 frames) | 1 in 5, heading changed -> CopSay(10 / 11) | missing | ported |
+  | heading phrases in a pursuit | CopsCanSeePlayer, numActiveCops, felony > 658, TimeSinceLastSpeech > 720, speed > 20; LastHeading only updated inside | none of the sight / cop / speed gates; LastHeading every frame; Driver 1's TimeSinceLastSpeech (reset by its silent chatter) | Driver 2's gates; TimeSinceLastSpeech = frames since the last audible phrase |
+  | pursuit start | CopSay(9) once (first_offence) | same | same |
+  | loudhailer | DoPoliceLoudhailer | C644_HAIL | unchanged |
+  | roadblock / wrecked cop / arrest / gang missions | none / none / message only / gDoCopSpeech 0 | none / none / none / C540 + no bank | unchanged |
+  Proof (c736_events, Take a Ride, felony held, bot): ON Havana (run 20261129-190016): f481 CopSay(9) pursuit start -> loudhailer
+  (C644) f488 / f766 -> f1044 lost: id 8 = phrase 12 (first_offence 0) -> f1873 position known again CopSay(10) -> phrase 10 on
+  channel 9; no felony callout without an active pursuer. OFF Rio / Havana: only the pursuit start in the same time (the bot's chases
+  are short; the callout difference is by construction of the gate). The runner's 'lost' pose stops the frame counter (phases
+  after it empty): event table from the log frames. Longer real chases = the user's ear.
+- **C755 M5 cops stuck behind (sub-investigation devtest/infra276/c755, offline, then runs):** user RAM 154528 frame 611: 3 cops, mission
+  cap 2; the two chasers on the player's street desire speed 34 = speed table 277 x cut-off power 0x800C4C94 (512 = Driver 1's value)
+  >> 12, because the cut-off distance 0x800C4C98 is 0: Driver 1's ControlNumberOfCops FUN_80064A64 (0x80064BF0..0x80064C40) ranks the
+  distance (+0x10) of all 4 cop slots (table *0x800933D8 + k x 0x7A8), free ones (+0x78C 0, distance 0) included. C237 pathing fine
+  (targets ~1150 ahead toward the player), C294 words as expected, nothing physically stuck. Driver 2: ControlNumberOfCops ranks live
+  pursuers only (cop_ai.c 1043-1063), CopControl1 634-639 beyond the cut-off x cutOffPowerScale = 2048 (gCopData, cop_ai.c 36-46).
+  CHI_C755=1 (driver_chicago.c c755_frame after c294_frame, Driver 2 cities): power 2048 (Driver 1's word saved / restored outside),
+  free slots' distance 0x7FFFFFFF. Proof (c755_cops M5, test aid CAPAID=2 = felony held at 739 so 1 cop is wanted while 2 chase =
+  the user's 'more cops than wanted' state): OFF (192441) the far cop desires 34 / 22 / 21 (crawls), ON (191919) 138 (Driver 2's half
+  speed) / 154..214, the nearest 277; without the aid (172158 / 172624) cops <= wanted: both 277, identical. Host-only (M8: 12-word
+  guest rewrite of 0x80064C04..0x80064C34 + the data word).
+- **Gates (private build 785d7fc4, probe-67 env + CHI_C634=1, all five switches ON, Extra draw):** c190_replay exact Chicago /
+  Havana / Las Vegas / Rio / Miami 5/5 PASS; M40 VK + GL with Extra draw (c732_m40, chasers drawn, cars around) PASS; Driver 1 city
+  police chase (c643_police Miami chase 40 s): ON = OFF = Driver 1's radio at its own addresses / 11025 Hz + Driver 1 sirens (C736 /
+  C755 act in Driver 2 cities only); 0 dumps.
+
+## #275 C728 flat TV after a save (r3) + C729 garage glides + C730 garage leftover audio + C731 wall-hit crash pitch + C752 D2 FMV watchdog + C756 combined save (Infrastructure #275, 29.11.; user probe 67 snapshots 20261129-141755 / 142820 (copies devtest/infra275/snaps) + log driver-20261129-140706 + stall dumps 153326 / 154344 (read in place); devtest/infra275: run.sh (SS=4 supersampling knob) / lane.sh (CARDIN / CARDRESET) / q.sh / pre.py / env75.py (probe 'd2 cities 67' env + run_env + CHI_C634=1), tests/c722_phone.py, c701_garage.py (+ REPEAT=n visits, AFTERSND=1 voices / taps / spu_status before + after), c731_hit.py, c731_spu.py, c752_fmv.py, c756_save.py, tools/ (words.py, objsnd.py, nfmv.py, c731_ana.py, c731_wav.py, card.py, sheet.py); private build devtest/infra275/build (exe 5cf7b2bf = tree + all of this); copy infra275c, port 4461, headless + silent, IDLE slot)
+- **C728 cause (user RAM 142820 + log):** the second Save Game of the session came after Driver 1 ladder missions: in the flat the
+  mission word 0x80096808 = 0x35 (the last mission) and C722 r2's flat test refused 'a ladder mission 1..64' -> no 'C722 flat CLUT
+  rows copied' before that card screen (log line 867: card screen with no copy; the first save at 141755 had mission word 0xAE and
+  was restored). Not the card path, not the restore rule. The other 34 user level snapshots never match FRONTEND's answerphone code
+  word 0x30620008, so the mission term is not needed. **Fix CHI_C728=1 (runtime, default OFF, chicago/c722/c722_card.c, needs
+  CHI_C722_CARD):** the mission word is not asked. Proof (runner c722_phone SAVE=visit MISSIONWORD=0x35, GL): OFF (probe 67 build
+  39d903ab) = no copy, TV / VCR / arrows / phone icons gone = the user's frame; ON = copied / paused / restored, all back.
+- **C731 measured (runner c731_hit: Take a Ride, music muted, throttle into the buildings beside the road 20 s, every SPU KEYON +
+  Driver 1's 16 channel records; c731_spu: bank-0 bytes per city):** the samples are Driver 1's in every city: crash = bank 0 s0
+  (0x1010, 14096 B, 11025 Hz, md5 54966c38 Miami = Chicago = Havana) and the wall thump = s11 (0x24340, 2976 B, 22050 Hz, md5
+  3be00aba); the thump keys at Driver 1's own pitch 0xC8 (StepOneCar 0x8001E514, arg 400) with the Pro switches on and off (Miami
+  bare 36 / probe 67 56 key-ons, all 0xC8; one 0x190 = a smashable's table entry 0x8008AE8C arg 800). Driver 1 keys the crash for a
+  wall hit (StepOneCar 0x8001DCB8, impact > 30000) at the fixed pitch arg 0x1000; bare Miami channel 2 arg 4096 (with Driver 1's
+  doppler word +0x52: pitch register 0x3D8..0x41C). Probe 67: C669 / C688 / C581 re-pitch every crash to Driver 2's CollisionSound
+  rule impact % 1024 + 3584 (Chicago measured args 3750 / 4393, up to x1.125) = the only difference of a wall crash vs Driver 1
+  (sample, rate, volume curve, thump unchanged). Driver 1 has no separate wall sample, so 'not cars' = the user's ear for the
+  re-pitched crash on walls. Ruled out: SPU sample bytes (identical), D2 sound banks, C587 / C723 (s0 intact), the s11 thump.
+- **Fix CHI_C731=1 (runtime, default OFF; chicago/c731/c731_pitch.c, included before C581; c731_pitch() in c581_keyon,
+  c669_step, c688c_key = 3 one-line changes):** a crash of the PLAYER's car that is not a car-car hit (channel 2's position within
+  2000 units of the player car, no other car within 1600 units) keeps Driver 1's arg 0x1000; car-car crashes keep Driver 2's rule;
+  C669's 2-frame timer / C688's hold stay (full-length crash). Driver 2 basis: REDRIVER2 gamesnd.c CollisionSound (one rule for
+  both) - deviation by the user's rule (walls as Driver 1). Proof (private build, same test): Chicago ON 8 crash key-ons, channel 2
+  arg 4096, pitch register 0x403..0x41D (Driver 1's + doppler) with 'C731 wall / object crash' x6 and 2 car crashes left on
+  Driver 2's rule; Miami ON arg 4096, 0x3EA..0x417 = bare Miami's range. Rendered A/B of the SPU's own s0 bytes at the measured
+  pitches: devtest/infra275/c731/c731_crash_ab.wav + .png (Driver 1 1.0 | probe 67 x0.92 / x1.07 / x1.02 | C731 1.0).
+  M8: host-only like C669 / C688 (PS1: the same distance test in the channel-2 path, ~20 guest words).
+- **C752 (user stall dumps 20261129-153326 (D2 M1 intro, FMV batch 1 2) and 154344 (batch 5 after M4), both '-hang' renamed
+  '-stall', game ran on):** a FALSE watchdog alarm. Both dumps: a PS-X EXE at 0x800FF800 with pc0 0x801274E4, t_addr 0x80100000,
+  size 0x2A000 = Driver 2's FMV.EXE (U2 C355 batch), PC inside it (0x80102374 / 0x8011B714); C703_WD only knows Driver 1's NFMV
+  (its main words differ), so the game's VSync counter stood still for the whole batch. Rewind plays no part: the 'state restore
+  seen' lines are the batch's own return (both cases), the 153326 batch ran 1104 vblanks, 154344 545. Reproduced without rewind
+  (runner c752_fmv, New Game (Driver 2): '-hang' dump 20261129-155608 in batch 1 2). FMV.EXE's counters (4 s of RAM in the batch):
+  0x801299F8 / 0x80129C0C = movie frames (29.8 / s), 0x801299DC = vblanks (60 / s). **Fix CHI_C752=1 (runtime, default OFF,
+  driver_personal.c c752_d2fmv_frames):** while that FMV.EXE header is resident its two frame counters count as progress (C703's
+  rule). Host-only (PC watchdog). Proof: c752_fmv ON (private build, GL): the whole batch 1 2 (13470 vblanks) with no watchdog line,
+  0 dumps (OFF on probe 67's build: '-hang' dump in the same batch). Rewind title bug ('rewind re-shows the mission title in the end cutscene'): no ROADMAP row covers
+  it specifically (C616 = rewind unloads memory, C466 = slot / rewind state audit); not fixed (report only).
+- **C729 garage glides, paths #274 did not test (probe 67's build 39d903ab, NEIGH on; runner c701_garage PLAYER=1 = 'Hear Next:
+  Choose Car', SYNC frame series of every game frame, REPEAT=2 = the garage entered twice like the user; sheets
+  devtest/infra275/c729_glides_v1.png (Miami VK supersampling 4 = the user's settings), c729_glides_la_gl.png (LA GL),
+  c729_stop0.png, c729_glow.png, c729_la_vk.png):** what is wrong, exactly:
+  1. **Los Angeles, OpenGL: the stop-0 car comes back with garbled (noise) textures** after gliding to the end and back (slot 0 =
+     car 0 reloaded with stop 0's pack 17 '1972 Chrysler Newport' at fc 1242). The same path on Vulkan (VRAMDUMP run
+     20261129-171351): car 0's pair pages (832,0) / (896,0) and its 30 CLUTs are bit-identical to the garage start after the
+     return and the car looks right -> the guest data is right, OpenGL shows a stale / mis-cached texture for pages re-uploaded by
+     the NEIGH cave (its GP0 A0 data contains 0xC0000000 words: 'C117 C0 header eaten?' x40 in every NEIGH run, the user's log too,
+     a probe heuristic only). Miami / SF on OpenGL (#274) did not show it. Renderer-side, not fixed here.
+  2. **A red tail-light glow flashes on car 0 for 1-3 frames at the start of every glide** (fc 82 / 675 / 1102 / 1689 LA, fc 797 /
+     1379 Miami): the LEFT / RIGHT press reaches Driver 1's player car (car 0 is held in place, its brake / reverse lamp still
+     lights). Every city / renderer.
+  3. Far spots 3-4 behind the current stop stay empty at stops 4-6 (#274's known limit: 4 cars resident, up to 6 spots in view).
+  Not wrong: no car appears or vanishes in view on any glide (Miami VK ss4 x2 visits, LA GL, LA VK, SF GL; 9 / 6 reloads per
+  visit, all with both spots out of the picture), fast presses (input is ignored while a glide runs, edge-triggered), the second
+  visit re-initialises the same way (same reload frames), both directions.
+- **C756 facts (Step 1):** Driver 1's game save = 1 card block (0x200 header + 0x1E00 data); Driver 1 uses data 0..0x5E3 only:
+  the block 0x800868DC..0x80086EBB (16-byte ladder header {progress, step, city, counter} + the four score tables, Survival
+  0x800868EC / Trailblazer 0x800869DC / Cones 0x80086BBC / Dirt 0x80086D9C) + its byte-sum checksum at +0x5E0. MCARD.BIN's save
+  copy (0x800E85F0 'addiu t0, s3, 0x5E0', resident in the user's RAM 142820) copies those 0x5E4 bytes into its buffer *0x800ED86C
+  (0x8010C600) and writes the whole 0x1E00: bytes 0x5E4..0x1DFF are whatever was in the buffer (the user's 14:28 save: 5282
+  non-zero garbage bytes there; the buffer head = the saved block {4, 24, 0, 0} with a valid checksum). Driver 1's load uses the
+  ladder header (Undercover start 0x80024C88) + the checksummed block. -> **the tail 0x5E4..0x1DFF is unused by Driver 1.**
+  The user's own card (read only, 'd2 cities 67'/saves/card1.mcd): block 2 'BASLUS-00842@1301' = a D2 save, ladder (4, 32, 0) +
+  U2SV next 7 at +0x100 (over the Trailblazer row 0); block 1 '@1419' = a later Driver 1 save, ladder (4, 32, 0), NO U2SV (the
+  0x5E4 copy wrote the live block over +0x100) = case (c) lost. A D2 save keeps Driver 1's progress only when the session's live
+  ladder words still hold it (a D2 New Game after Driver 1 play in the same session: yes; a fresh start or a D2-only session: the
+  New Game header).
+- **Fix CHI_C756=1 (runtime, default OFF; chicago/c756/c756_save.c, #included at the end of u2_story2.c; u2_story2.c 2 forward
+  declarations + c756_d2_save() at the end of s2_savebuf_fill + c756_d2_load() in s2_load_answer; c722_card.c: c756_vsync(ra) at
+  the top of its VSync hook):** the D2 part 'U2SV' {magic, 1, next, finished, ladder, check} = 24 bytes at data +0x600 (inside the
+  unused tail; the file stays 1 block = Driver 1's size, +0x100 keeps Driver 1's score row, checksum recomputed = a valid Driver 1
+  save); a Driver 2 save writes the session's Driver 1 ladder header (from the last file loaded / the Driver 1 flat of this session)
+  when there is one; a Driver 1 save (the flat's card screen: frame word still >= 10 VSyncs + MCARD's copy code resident) gets the
+  session's D2 position written into MCARD's buffer tail (+0x600), which MCARD writes as it is; any load (Driver 1 or 2) records
+  both parts (the loader scans the block for U2SV, so old +0x100 files still load). Limits: the overwritten file is not read back
+  (a part the session never saw is written as the session has it). M8: card data only (same block); the 40-byte session copy is
+  host memory now -> a guest RAM word area + ~10 guest words in the card-screen path.
+- **C730 cause (runner c701_garage AFTERSND=1: SPU out / CD-in taps + spu_status + every voice, before the garage and three times
+  at the answerphone after it; Miami VK, LA GL, SF GL, NEIGH on and off):** before the garage the flat's SPU output is silent;
+  after it a steady sound plays (rms 90-315, unchanged over 12 s, until the next level) with the garage music's own tones (197 /
+  233 / 292 Hz = garage_out's peaks), while NO SPU voice is keyed (all 24 voices envelope 0). Two leftovers of the garage level
+  (IVIEW, its XM music on voices 16-23 with reverb, EON 0xFF0000): (a) the CD input volume 0x1F801DB0 / DB2 left at 0x3FFF
+  (0 in the flat before); (b) the reverb work area 0x75220..0x7FFFF still holding the music's echo: the flat turns the work-area
+  writes off (SPUCNT bit 7) but the reverb output keeps reading the frozen buffer (spu.c reverb_step runs with wren 0, like the
+  hardware) = the garage music's last echo looping = 'stuck'. Not the engine mute (C726), not NEIGH (same with it off), not a
+  voice never keyed off. Our way back (FUN_8006EEC4 reloads FRONTEND without ReInitFrontend, #257) skips the frontend's sound reset.
+- **Fix CHI_C730=1 (runtime, default OFF; chicago/c701/c701_garage.c c730_save at the garage request, c730_vblank from
+  c701_vblank (c701_pick.c 2 lines), held 180 vblanks after c701g_back):** the flat's SPU mix words (CD volume, reverb output
+  volume, external volume, EON) saved at the garage request are put back, and the reverb work area (mBASE x 8 .. 0x7FFFF) is
+  cleared once the frontend has stopped its writes. Proof: Miami VK supersampling 4 (user flow, 5 glides, pick, then the mission):
+  log 'CD volume back 0000 (garage left 3FFF)' + 'reverb work area 0x75220..0x80000 cleared'; flat output rms 0.0 x3 (= before);
+  OFF same build rms 93-315; the mission starts normally (PASS 6/6). Waveforms devtest/infra275/c730_wave.png.
+  M8 (PS1 path): SpuSetCommonCDVolume(0, 0) + SpuClearReverbWorkArea in the return cave (libspu calls already in the exe).
+- **Gates (private build devtest/infra275/build, exe fc57be0c; the final exe 0c784f00 differs only in C756's save / load path; probe 67 env + run_env 243 + CHI_C634=1
+  + CHI_C728 / C730 / C731 / C752 / C756 = 1; devtest/infra275/res_h.txt, res_j.txt; 0 dumps):**
+
+  | gate | result |
+  |---|---|
+  | c190_replay exact x5 (Chicago / Havana / Vegas / Rio / Miami, Extra draw) | PASS 5/5 (final build, lane j); also 5/5 on the earlier build (lane h) |
+  | c722 flat flow (SAVE=visit) Vulkan mission word 0x35 + OpenGL 0xAE | PASS 5/5 each: 'copied / restored', TV / VCR / arrows / icons back |
+  | garage player flow Miami m4 (Hear Next -> Choose Car -> garage -> pick -> mission) | PASS 7/7 (+ C730 log, mission in the pick) |
+  | C730 proof garage Miami VK ss4 (5 glides, mission after) + SF GL | PASS 6/6 + 6/6, flat output rms 0 after the garage |
+  | c723 Havana wall scrape, Beta Cutlass | PASS: 7 crashes 115-135 frames (full ~134), 0 cut, 0 stall releases, key-ons 0x400 (C731: walls = Driver 1) |
+  | c752_fmv New Game (Driver 2) FMV batch 1 2 | PASS: 0 watchdog lines, 0 dumps |
+- **C756 proof so far (runner c756_save STAGE=d2save: a Driver 1 file 'loaded' in the session = FRONTEND's load words {14, 54, 1}
+  (SF step 54) + the flag edge, then New Game (Driver 2) -> M1 (logic tier) -> Save Game on a blank formatted card; GL):**
+
+  | case | OFF (probe-67 rule) | ON (CHI_C756) |
+  |---|---|---|
+  | (a)/(b) D2 save after Driver 1 progress in the session | file ladder (4, 0, 0) = Driver 2's New Game header: Driver 1 progress LOST; U2SV at +0x100 over the Trailblazer row | file ladder (14, 54, 1) kept, +0x100 = Driver 1's row, checksum valid |
+  | D2 part on the card | U2SV next 2 at +0x100 | U2SV next 2 at +0x600 (MCARD buffer tail, see below) |
+  | (c) Driver 1 save after a D2 save / load | U2SV gone (user's own card: the later Driver 1 save '@1419' has none) | the flat's card screen writes the D2 part into MCARD's buffer tail (shared path) |
+  | file size | 1 block | 1 block (D2 part = 24 bytes at data +0x600..+0x617, Driver 1 uses +0x000..+0x5E3) |
+
+  First ON run: Driver 1 part right but the D2 part missing on the card = MCARD copies only 0x5E4 bytes from the save source for
+  Driver 2's Save Game too -> the D2 part now goes into MCARD's buffer tail during the D2 save's card screen (Driver 2's 'Mission
+  Complete' menu with its cursor on 'Save Game'; Save Replay = row 5 never matches); log of the final build: 'C756 Driver 2 save:
+  U2SV next 2 into the card buffer 0010C600 +0x600'. Harness: MCARD's name entry (red 'Accept' search) fails in ~half of the
+  hidden runs (no file written then; 4 runs lost to it). **Final ON card (run 20261129-193924, card devtest/infra275/card_d2save_on5.mcd):
+  block 1 'BASLUS-00842@1283', 1 block, ladder (14, 54, 1), checksum valid, 'U2SV' next 2 at data +0x600, +0x100 = Driver 1's row.**
+  (d) Load Saved Game (Driver 1) of that file (run 20261129-194554): the flat at SF step 54 (globals 14 / 54 / 1) = Driver 1's
+  progress restored. Found there: FRONTEND's load copies only Driver 1's 0x5E4 bytes into 0x800A0CF0 too, so the tail is read
+  from MCARD's buffer (same header check) for Driver 1 AND Driver 2 loads (s2_load_answer: 1 line, c756_load_find). Final build
+  598f684a, run 20261129-195349 PASS: Load (Driver 1) of the ON file -> flat at 14 / 54 / 1 + 'Driver 2 position: next mission 2
+  (file loaded, its U2SV)'; then the flat's own Save Game card screen: MCARD's buffer tail = U2SV next 2 ('C756 Driver 1 save:
+  U2SV next 2 into the card buffer') = case (c) carries both.
+  Load Saved Game (Driver 2) of the same file (final exe 0c784f00, run 20261129-200700, PASS): 'Driver 2 story, next mission 2' ->
+  mission 2 starts (the D2 load stub's buffer is 0x800A083C: c756_load_find matches either load buffer's header against MCARD's).
+  Switch / files: CHI_C756; chicago/c756/c756_save.c (new), u2_story2.c (+3 declarations, 2 calls, 1 load line, include),
+  c722_card.c (1 call).
+- **#277 round 2 (Strategy 29.11. ~19:40: C751 fix + C754 repro / fix; private build devtest/infra277/build a288c480 = the tree + C751):**
+  - **C751 cause (write trace, i277_light GPU=2 = i222's grab_traced on the user-frame replay):** the slope = FT4 (640,682)
+    (640,449) (-128,548) (413,403) written at pc 0x80029434 / ra 0x80028FE4 = FUN_80028FA4 (+ FUN_80028AF8): Driver 1's SCREEN-space
+    guard-band clipper (x -128 / 640) of the near tile routine. Its caller FUN_80027E08 (4 x 4 / C655 2 x 2 piece emitter) draws a
+    piece when the SUM of its corner SZ is non-zero (C344's per-piece slot words 0x80027F08..0x80027F28); a corner behind the camera
+    (SZ 0, mirrored SXY) passes, and the 2D clipper stretches it into the 'slope'. Driver 2 (tile.c drawMesh) draws a piece only
+    when its average SZ > 5 and it faces the camera; no 2D clipper.
+  - **Fix CHI_C751=1 (runtime, default OFF, chicago/c335/c335_coplight.c c751_frame, Driver 2 cities):** the same 9 words test each
+    corner (any SZ 0 -> skip the piece), then the sum / OT slot as before (no cave; guarded: only Driver 1's / C344's words or ours).
+    Proof: user-frame replay VK OFF slope / ON gone, the alley's crates behind it visible, no hole at the screen bottom
+    (devtest/infra277/c751_vk.png); GL + c190 in lane g. PS1-native as an exe word group (M8).
+  - **C754 reproduced:** i277_cine (= c357_cine + traced GPU frames at SHOTS_END holds) KIND=end MISSION=4 (the user's red-car alley
+    cut is Driver 2's CUT4 = mission 4 'Tailing the drop' END; our MISSION=3 has no end cutscene in the functional finish): frames
+    265-285 the gate's far post over the car (devtest/infra277/c754_repro.png). Attribution (f269): post face FT4 OT 3906 written by
+    the object renderer 0x8002D678 vs car GT4 OT 3866-3894 (0x8003AFC8); depths: car ~2875, post face ~3221, wall ORIGIN ~2541 ->
+    Driver 1 sorts the gate's plain / light polygons at the object's origin depth (NOTES '#149 OT facts'), Driver 2 per polygon.
+  - **C754 tried and ruled out: converter 'gate' flag** (polygons of models >= 3000 long / <= 400 thick -> full near flag 0x20,
+    ~5900 Chicago polygons): the car is no longer overdrawn but the post is NOT DRAWN AT ALL (c754_ab.png, i277_cine run
+    20261129-210554) -> removed from the tree, test levels deleted. A blanket SUBDIV_TALL is C67's 4.3 % cost.
+  - **C751 gates (CHI_C751=1, build a288c480, probe-67 env + CHI_C634 + Extra draw):** c190 exact 5 / 5 (Chicago 1882, Havana 2192,
+    Las Vegas 823, Rio 718, Miami 2502 frames); user frame VK + GL fixed (c751_sheet.png); 8 Chicago street / alley poses clean
+    (c751_spots.png); 0 dumps. For a probe: run_env CHI_C751=1 (build with this c335_coplight.c).
+  - **C754 next (needs a decision):** Driver 2's rule = per-polygon OT for object polygons (REDRIVER2 draw.c plotNewObject) in the
+    hand-written object path (writer 0x8002D678; the C375 class, ~1 cave + exe window), or a narrower runtime / converter rule
+    that keeps the post drawn (e.g. split such gate models into separate objects in the converter).
+- **C735 proof (tests/c735_bring.py, Rio Take a Ride: Tanner out, every live traffic car made the police model as C682 converts it
+  (test aid) + C204's BRING aid sets one beside him, TRIANGLE = the real take path; c735_siren.py with C682_EVERY is too flaky: the
+  parked police cars pull out while he walks):** OFF (20261129-201514): copflag 0, R1 tap = one horn hit on channel 4 (0x0C0E0), R1
+  held = the horn (peak 2295 Hz) = the user's honk. ON VK (202611): 'C735 f240 taken police car: player-cop flag 1', R1 tap -> siren
+  word 8, channel 4 on bank-0 entry 4 0x1E4D0 (Rio's Driver 2 siren) at volume 30078, 600-1600 Hz energy 5013 vs 1401 with it off,
+  peak 508-630 Hz (the wail); 2nd tap -> off (1431); R1 held -> toggles on (press edge, Driver 2's ^= 8, no hold horn). ON GL
+  (202047) same (one 4-frame tap missed the edge, the next toggled). The get-out reset (c735_leave in exit_fx_done) not reached in
+  the runs (the brought car kept rolling; Tanner gets out only of a standing car) - code path = C204 (n)'s own-car one.
+- **Files changed (#276, all switch-gated, default OFF):** chicago/c240/c240_events.c (CHI_C753), chicago/u2/u2_c388.c (CHI_C732),
+  chicago/c204/c204_plugin.c (CHI_C735), chicago/u2/u2_c139.c (CHI_C736), driver_chicago.c (CHI_C755). Originals of each in
+  devtest/infra276/*.orig. Probe use: run_env CHI_C753=1 CHI_C732=1 CHI_C735=1 CHI_C736=1 CHI_C755=1 (runtime, getenv: run_env).
+- **C735 r2 get-out reset (Strategy review; tests/c735_exit.py, Rio, VK, 3 runs 20261129-203615 / 204420 / 205047, all 8/8 PASS, 0 dumps):**
+  taken police car (c735_bring's aid) -> R1: flag 1, word 8, channel 4 on 0x1E4D0 at volume 30078 (WAV 600-1600 Hz 6010-6043, peak
+  631 Hz = the siren); stopped (C204 stop helper) + got out: flag 0, word 0, channel 4 volume 0, no AI siren voice 5 / 6 (on-foot WAV
+  302-576 = silent: the abandoned car keeps no siren); then a normal car (model 3) taken: R1 tap / held = the horn (flag 0, word 1
+  while held, 0 after, channel 4 on the horn 0x11880; WAV band 2415-2432, peak 316-740 Hz, no siren).
+
+## #278 C737 ferry deck / C738 monument spike / C739 truck rear lamps / C740 Extra draw far road / C741 D2 water sweep / C656 trench walls (Infrastructure #278, 29.11.; user probe 67 snaps 145503 / 150341 / 145508 / 145945 / 150102-03 / 150608-09 / 154639 (copies devtest/infra278/snaps); devtest/infra278: run.sh / env278.py / pre.py / lane.sh / mkbuild.sh / conv278.py, tests/i278_spot.py (copy of i222_spot), tools/ (snapmap, cars, lcf, near, crop, sheet, sweepsheet); helpers: c739/ (lev-analyst), c741/ (lev-analyst), render/ (chi-investigator: C738 / C740 / C656); private build devtest/infra278/build, copy infra278a, port 4467, one hidden silent instance; REDRIVER2 shots devtest/infra278/r2 (infra97_r2 r2shots, Havana day = mission 52, dir = h x 4096 / 360))
+- **Snap triage (ram.bin, snapmap.py):** 145503 Havana (462589, -344944) = water band across the harbour mouth; 150341 (575963, 120331) = ON
+  the Havana ferry 1 deck (LANCHA cabin = the FERRY model) = **C737's 'boat'** (145508 is a static D2 hull m1350 at the docks, not
+  animated in Driver 2 either); 145945 truck = traffic car 13, runtime row 5 = Havana D2 model 8 (Loadstar flatbed); 150608 = C738.
+- **C737 cause:** Driver 2 keeps ferry 1's car deck (1484) and its bow / stern ramps (1468 / 1469) in the ferry's level-0 cell
+  sub-list (d2cells.sublist_levels) and draws that list through the ferry's event camera (REDRIVER2 event.c DrawEvents ->
+  SetCamera(ev): rotation -data[1] about x through (cam x, 111, ev z), BoatOffset (0, -data[2], 0); draw.c cellLevel =
+  events.draw = 0) = the same pitch + lift as the FERRY event. Ours (C234_LEVEL100 keeps levels 0..15) drew them static while
+  C240 bobs the FERRY stand-in (lift 0..84 D1 units, period 256 frames). **Fix CHI_C737=1 (runtime, default OFF,
+  c240/c240_events.c c240_xform):** the three models within 4000 of ferry 1 get the FERRY's rigid transform about its pivot.
+  Draw only (collision unchanged, as the ferry). PS1: guest-side transform like C240 (host draw hook today = M8 list like C240).
+- **C739 cause (offline, c739/analyse.py, every model of the 4 cities):** Driver 1 draws the row point as stored, x mirrored
+  (0x80043D0C AddBrakeLight, 0x800439E4 AddIndicatorLight, 0x8004388C AddReverseLight, night tails 0x80046234); our rows =
+  1.32 x LCF + the LIGHTCOG body shift = Driver 2's drawn point relative to the body (REDRIVER2 cosmetic.c AddBrakeLight /
+  AddIndicatorLight / AddReverseLight / AddNightLights: point + cog). The flaw is Driver 2's own data: the Havana flatbed's
+  brake z 436 / backInd 426 = the bed end, 70 D2 units behind its lamp lenses (z 366) -> the glow hangs under the bed end
+  (Driver 2's floats too; Driver 1's glow is bigger, 25 vs 17). Same, smaller, on 11 more models (Chicago fire engine m8, both
+  buses, Rio Dodge Ram, Vegas K5 / Ranchero reverse, a few boot panels 15-26 inside). **Fix CHI_C739=1 (converter, level
+  cos rows; polish_cosmetics.d1_row -> new chicago/c739_lights.py, default OFF):** z of backInd / brake-tail / reverse onto the
+  lens surface + 6 (C715's convention) for those 12 models; x / y stay Driver 2's. Beyond Driver 2 (its glows float) = user
+  question. Double lamps (Driver 2 extraInfo 0x4000) need a runtime change: not done. Sheet c739/c739_sheet.png.
+- **C741 (offline sweep c741/, then in game):** see the c741 section below.
+- **C738 / C656 / C740:** see render/ (helper report).
+- **C741 (helper c741/, module chicago/c741_water.py, 5 hooks in convert.py, CHI_C741=1 master + _HOUSE/_SHORE/_FILL/_PVSFREE on, _DRY=RIO):**
+  far planes reach Euclidean (was x/z steps -> 0.7 diagonal) + mixed water/void blocks; road-cell-aligned tiles replace grid tiles
+  that reached into houses (Havana 137 / Chicago 312 / Rio 664 replaced); shore strips under quays; Rio Centro dry blocks (DRY=RIO,
+  1595 cells). OFF byte-identical (var_infra278_off_hav_day = var_m62_hav_day, 14/14 files). In game (VK, Extra draw): user pose
+  145503 grey band -> water to the far shore (c741/sweep_hav.png); Las Vegas lake regression identical; first-round house / hole poses
+  inconclusive (car in the sea) -> poses2.json lane sweep2 queued; OPEN: Las Vegas lake grey band between the near strip and the far
+  water (both before / after, sweep_vegas.png) -> helper analysing a CHI_C741_LAKE rule.
+- **C738 / C656 / C740 (helper render/, chicago/c656/c656_tiles.c, one #include in driver_chicago.c):** C738 = C657_NEAR far kerb
+  strips through Driver 1's 2-D clipper (FUN_80028FA4 / FUN_80028AF8: wrong overshoot ratio + u/v wrap) -> spike; CHI_C738=1 drops a
+  C655-band tile primitive with a vertex outside its tile outline + 96 px (alt: CHI_C657_NEAR off). C656 = street-level tiles seen
+  from below paint over the trench wall; Driver 2 back-face culls every tile polygon (REDRIVER2 tile.c Tile1x1 / drawMesh) ->
+  CHI_C656=1 per-polygon world-plane cull (also Havana tunnel ramp). C740: no defect vs REDRIVER2 at the user's pose (sea-wall steps =
+  Driver 2's models 866-868); CHI_C740=1 experimental (own OT slot per far tile polygon, no visible change), keep out of probes.
+  Host-only (M8: NCLIP + slots in the tile emitters, an exe group). Sheet render/sheet_render.png (VK + GL viewed).
+- **Build:** devtest/infra278/build 85de2e65 (C737 + C738 + C740 + C656). Levels: work/var_infra278_<city>_<variant>_v1.lev (CHI_C741=1
+  + CHI_C739=1; rename to var_infra278_v1_<city>_<variant>.lev with rename_v1.sh for the xd pairing rule); test set var_infra278_t_*.
+- **#277 round 3 (Strategy go: C754 = Driver 2's per-polygon sort, REDRIVER2 draw.c plotNewObject per-polygon addPrim(ot + (Z >> 1))):**
+  - world_renderer facts (dt.py dis): the polygon handler is picked from a scratch table 0x1F800080 + (type & 7) x 4 (+ 0x10 light
+    quad / + 0x20 near when the object's near level 0x44(v1) != 0; dispatch 0x80030B08..B54). Only the NEAR / light-quad handlers
+    (0x80030C20 quads, clip path 0x80031550) compute a per-polygon slot (s1 = sum of corner SZ from the scratch vertex table
+    +0xE4 / +0xE8) and use it when the group is 'sorted' (s5 & 0xF: 0x80030E60 / 0x800315D4 -> 0x1F8001AC + s1, C95 cave clamp);
+    the PLAIN handlers (around 0x80030380..0x80030520: sorted -> one pointer 0x78(v1), else the object list s5) have no
+    per-polygon depth at all. OT index = 4224 - depth / 8 (higher = nearer; checked: gate origin 2541 -> 3906 = the post face's slot).
+  - Tried: CHI_C754 runtime = the two 'sorted?' branches 0x80030E4C / 0x800315C0 made unconditional. Traced frame f269 OFF vs ON:
+    the post face keeps OT 3906 (it is drawn by a PLAIN handler) -> no effect on C754; removed from the tree (build
+    devtest/infra277/build 4de8eb29 = tree with C746 / C747 / C751, without it).
+  - Needed for C754 (exe window): the plain FT3 / FT4 / GT3 / GT4 handlers compute mean SZ from the same scratch table (+0xE8 per
+    corner) and link at 0x1F8001AC + slot instead of the object list, in Driver 2 cities (a word at gp); ~10-14 words per handler in
+    a cave (no free cave found yet beyond the C94 / C95 zero run). PS1-native as an exe group (M8). Cost: per-polygon OT inserts
+    (Driver 2 does the same).
+- **#277 round 4 (Strategy: build C754 = per-polygon sort in the plain handlers, exe window, for probe 69) - design mapped, NOT built
+  (session budget; hand to a fresh agent):**
+  - Plain link sites in world_renderer (scan of every 0x78(v1) / 0x1AC(v1) access): flat F3 0x80030380 and F4 0x800303E8 (link at
+    0x78(v1) = the object's origin OT entry, saved at 0x800309F0 from a2), and the shared textured helper 0x80030474 (called by FT3
+    0x80030520, FT4 0x8003056C, ...): 0x8003049C 'andi at, s5, 0xF' -> sorted group: 0x800304A8 lw s3, 0x78(v1); else the scratch
+    group list (s5 = 0x1F800000 + 4 x group). The near / light-quad handlers (0x80030E60 / 0x800315D4) are the only per-polygon users
+    (0x1F8001AC + s1, s1 = sum of corner values from the near vertex table +0xE8, C95 cave clamp 0x80094890 / 0x800948A8).
+  - The plain path keeps only SXY per vertex: transform loop 0x80031074..0x8003108C stores SXY0-2 (swc2 $12-$14) to the scratch table
+    0x1F8001F0 + 4 x idx (scratch full at ~132 vertices); no SZ is kept. A per-polygon slot therefore needs (1) a per-vertex SZ table
+    in main RAM (the loop also stores SZ1-3, swc2 $17-$19, at T + 4 x idx: a cave copy of the 6-word loop + ~4 words; T = 1 KB of
+    proven-free RAM) and (2) at the 3 link sites: sum the polygon's corner SZ from T (indices from t1 / t2 as the SXY loads), slot =
+    [0x1F8001AC] + (sum & 0x3FFC) like the near handlers (triangles: one corner twice), gated by a Driver 2 city gp word (zero block)
+    = CHI_C754. Open before coding: (a) prove the scale of the near table +0xE8 values (raw SZ vs SZ / 2) so plain and near
+    polygons share one depth scale; (b) the OT index direction of base 0x1AC vs the origin slot (origin: index = 4224 - depth / 8,
+    higher = nearer); (c) cave space (C94 / C95 zero run 0x800947CC..0x800949CE is mostly used); (d) GT3 / GT4 / other plain
+    types: confirm they all go through 0x80030474. Proof list as Strategy's (cine M4 f265-285 VK + GL, dense street poses in 4 D2
+    cities, a D1-city pose bit-exact, frame time at one heavy spot, c190 x5).
+- **C741 r2 (Las Vegas lake grey band, helper):** the lake middle has far planes, the 4-10-cell ring around it only 723 tiles, and
+  in game the tiles do not show in the mid band (~4-10k from the camera: near strip, grey band, far water; cause of the drop-out =
+  unproven guess: the mid-band tile sort slot behind the sky band -> an engine look would be the cleaner cure). **CHI_C741_LAKE=1
+  (default OFF, untested in game):** planes at any road-cell offset from 2 road cells off the shore (CHI_C741_LAKE_M), greedy with
+  overlap when a plane adds >= CHI_C741_LAKE_GAIN (8) new cells. Vegas xd_day v2 (gain 4): planes 47 -> 105; simulated Havana /
+  Chicago / Rio +1160 / +1926 / +1208 planes (Chicago object memory to check). Needs in-game proof, then all 16 levels reconverted.
+- **C737 r2:** proven VK + GL (c737_vk_on.png / c737_gl.png: deck + ramps level with the cabin all frames; OFF = water gap opens). Finding: a car parked on the deck dips into it at the lift peak (up to 84); Driver 2 lifts cars on the boat (event.c carsOnBoat / EventCollisions hd.where += boatOffset). Strategy (A): lift them too = follow-up worker; CHI_C737 out of probe 68 until then.
+
+## #281 C754 Driver 2 per-polygon sort for the PLAIN object polygons (Infrastructure #281, 29.11.; Strategy brief after #277 r4; devtest/infra281: tools/ (wl.py WORKLOG, notes_add.py, zfree.py zero-block words, bscan.py inbound refs in the current exe), private exe devtest/infra281/exe/SLUS_008.42, private generate devtest/infra281/gen (+ gen/build), copy infra281c, port 4465, one hidden silent instance)
+- **Open points of '#277 round 4' settled (static: dt.py dis, ghq.py decomp / xrefs, refscan --live, RAM dumps):**
+  - (a) depth scale: the near / light-quad handlers sum the 4 corner SZ of the near vertex table (+0xE8, raw GTE SZ: RTPT sf=1,
+    TRZ = the object's MAC3 depth v0) and the shared C-cave 0x8005FECC (called at 0x80030CC4) does `sra s1, s1, 3` first, so the
+    near slot = [0x1F8001AC] + ((sum4 >> 3) & 0x3FFC) bytes = avg SZ / 2; the origin slot = a2 + ((depth >> 1) & 0xFFFC) (min 0x80,
+    max OTCS 0x80093B5C = 0x3FFC). Same scale: a plain polygon's slot from its corner SZ uses exactly the near formula.
+  - (b) direction: FUN_8002D0F4 writes [0x1F8001AC] = draw_buffer[1] (+200 bytes in SF / NY only) once per frame and passes
+    a2 = draw_buffer[1] to world_renderer (0x80030F04 lw s2, 4(a2)): one base, offsets grow with depth; higher address = farther =
+    drawn first (the GPU trace numbers entries in draw order: index 4224 - depth / 8). C481 adds its zBias to both bases.
+  - (d) handler table (FUN_8002D0F4 fills scratch 0x1F800080..AC each frame): plain 0x80 F3 0x80030380, 0x84 F4 0x800303E8,
+    0x88 FT3 0x80030520, 0x8C FT4 0x8003056C; +0x10 / +0x20 (flag 0x40 / near level): 0x98 0x80030464 and 0xA8 0x800307E8 = FT3
+    with a colour into 0x80030520, 0x9C 0x80030718 (3 x 3) / 0xAC 0x80030F60 (5 x 5) = near FT4 (per polygon already),
+    0x90 / 0x94 / 0xA0 / 0xA4 = 0x80031048 (skip). No GT3 / GT4 handler exists in this path. Every textured plain polygon
+    (FT3 incl. both colour variants, FT4) links through the helper 0x80030474 (callers 0x80030524 / 0x80030570 only). Flat F3 / F4
+    (types 8 / 9 / 16 / 17) are rare in the converted Driver 2 cities (census var_m62: Chicago 1, Havana 0, Las Vegas 9 + 2,
+    Rio 6 model polygons) and NOT covered (no cave space; they keep the origin slot).
+  - Groups: polygons before a model's first 'sorted' group go to the per-object unsorted list (scratch 0, linked at origin +
+    0x1000 = 1024 slots farther; the converter puts C70 low walls / C408 zBias floors there ON PURPOSE) -> unchanged; only the
+    sorted groups' plain polygons (helper branch s5 & 0xF != 0, which linked at 0x78(v1) = the origin entry) get per-polygon slots.
+  - (c) caves (refscan --live 0x80010000..0x80088000 + bscan.py of the current exe + Ghidra 0 xrefs): C679 r2's CV2 0x800340EC..
+    0x80034138 (19 nops after the area-switch rewrite's 'b'), CV5 0x8003BD8C..0x8003BDC8 (15 nops after the C42M group builder's
+    jr ra), CV4 0x80078618..0x8007865C (17 dead words after C255BIL's BUV 'j' in the dead function 0x800785A4..). Free since r3
+    replaced r2 (r3 uses only CV1 / CV3); C754 refuses to build with CHI_C679_EXE=1 (r2). Not usable: 0x80026894 (branched to),
+    the world_renderer 'dead' runs of refscan (reached by bgezal / handler table), the old libmcrd places (live callbacks, C306).
+  - RAM: SZ table T = 0x800A1400..0x800A160F (528 B = 132 words, one per scratch screen-point entry 0..131) in the old model-table
+    area (free since the model table moved; between C42M's LOWUV rows + their read slack (..0x800A1376) and car set 4's cosmetics
+    rows 0x800A16A0): zero in the 150 newest devtest RAM dumps, no reference in the current exe (bscan: only instruction words
+    that equal 0x000A14xx) or in any source; runtime write watch: see the proof. Gate word G754 = 0x800935F0 (gp - 0x3180; zero
+    block inside the boot / FMV clear, plugin-written every vblank; zfree.py: no source / exe reference, zero in 60 dumps).
+- **Design (exe group CHI_C754_EXE=1, default OFF; runtime CHI_C754=1 = the plugin's gate, default OFF; Driver 2 cities only):**
+  - TS (CV4, 12 words): the transform store 0x80031074 'addi t7, t7, -3' -> j TS (delay = Driver 1's swc2 SXY0). TS stores SXY1 /
+    SXY2 as Driver 1, and while G754 != 0 and the screen-point pointer s0 < 0x1F800400 also SZ1..SZ3 (swc2 $17..$19) at
+    T + (s0 - 0x1F8001F0); back at 0x80031084 with t7 -= 3 in the delay slot. Uses only $at (dead there).
+  - HC (CV2 + CV5, 33 words): the helper's sorted branch 0x800304A8 'lw s3, 0x78(v1)' -> j HC (delay = Driver 1's lw t2, 8(a1)).
+    HC loads Driver 1's origin entry; G754 == 0 -> back with it (s3 + 0). Else sum = SZ[c0] + SZ[c1] + SZ[c2] + SZ[c3 or c2 again]
+    (index bytes of t1, mask 0x3FC as Driver 1; FT3 / FT4 from t0 = 0x07 / 0x09 << 24: shift (t0 >> 22) - 14 = 14 / 22 picks c2
+    twice for a triangle = Driver 2's quad-with-a-repeated-corner AVSZ4), slot = (sum >> 3) & 0x3FFC (clamped to 0x3FFC from
+    0x4000 as C95), s3 = [0x1F8001AC] + slot; back at 0x800304B0 (Driver 1's lw t3 / lw at, (s3) / sw v0, (s3)). Uses $at, s2,
+    s3, s4 (all rewritten by Driver 1 before their next read).
+  - = REDRIVER2 draw.c PlotBuildingModel 'gte_avsz4(); addPrim(pc->ot + (Z >> 1), prims)' (every building polygon at its own
+    average depth) on Driver 1's OT scale. Gate 0 = Driver 1 bit for bit (same words / branches, only dead $at / s4 touched).
+  - Plugin (c335/c335_coplight.c c754_frame, vblank): G754 = 1 while CHI_C754=1 and d2_city() >= 0, else 0 (rewritten after the
+    boot / FMV clear). PS1-native: guest code in exe caves + a 528-byte guest RAM table; M8 host-only item = the gate writer (the
+    level load would set G754 for a Driver 2 city).
+- **#275 r2 (Strategy review: C728 / C730 / C731 / C752 accepted for probe 68; C756 to prove first):**
+  - **C729(2) cause + fix CHI_C729R=1 (runtime, default OFF; c701_garage.c, in c701_garage_frame):** the red lamp at a glide start
+    is Driver 1's own PlayerCarFX 0x8003B994 on the held car 0: the LEFT / RIGHT press that starts the glide steers it (car 0 trace
+    at the first glide: +0xF4 steering -292 at fc 86-88 with the pad's LEFT bit, thrust / speed 0) and PlayerCarFX lights the
+    turn indicator (AddIndicatorLight: |steering| > 200 at standstill; brake / reverse lamps on a thrust / speed sign mismatch).
+    Ruled out: C715 (CHI_C715=0: same flash), C678 + C500 (off: same). ON: car 0's thrust and steering words are zeroed after
+    physics every garage frame (a parked show car). Guest data words (PS1-native). Proof (sheet devtest/infra275/c729r_sheet.png, red-lamp detector tools/redglow.py over every
+    game frame): OFF Miami VK 2 flash frames at the first glide, LA GL 1; ON Miami VK 0, LA GL 0.
+  - **C729(1) OpenGL garbled stop-0 car (investigation):** not reproduced in a second LA OpenGL run with a VRAM dump per stop
+    (20261129-201729): car 0's pair pages (832,0) / (896,0) after the return glide are bit-identical to the garage start AND to the
+    Vulkan run, read back through OpenGL's own mirror (glb readback = flush uploads + pack + glReadPixels of the raw mirror), and
+    the car draws right. The cave's uploads reach the renderer as one gr_vram_transfer_in per GP0 A0 payload (gpu.c
+    gp0_commit_cpu_to_vram), the GL renderer stages them in s_up_rects and flushes before the next textured draw. A readback per
+    stop also forces that flush, so a lazy-flush ordering fault would be masked there; the exact first repro (probe 67's build, SYNC, no
+    dumps, 20261129-224009) drew the car right too -> intermittent (1 of 3 OpenGL LA runs), not reproducible on demand; not
+    fixed (renderer owner).
+  - **C756 r2 (Vulkan, runner c756_save rewritten: STAGE d1save / d2save / d1resave / garbage / d2load, card flows state-driven:
+    the name grid's char-code word on the stack (0x801FFC14) is found by its rise under RIGHT and walked to Accept (0x81) one
+    verified press at a time, X until card1.mcd's mtime changes; c351's red-pixel search and findacc2's poke are not reliable
+    in hidden Vulkan - in a level the poke only moves the drawing, the real cursor is MCARD's register):**
+
+    | case (Vulkan, CHI_C756=1, test cards only) | result |
+    |---|---|
+    | D1 save on a blank card (SF 54) | PASS 5 / 6 (1 harness miss): 1 block, ladder (14, 54, 1), checksum valid, no U2SV |
+    | D2 save after Driver 1 progress, new file | PASS 12/12: 1 block, ladder (14, 54, 1), checksum valid, U2SV next 2 @+0x600 |
+    | Load (Driver 1) of that D2 file -> the flat -> Save Game OVER it | PASS 8/8: D1 progress + D2 position taken from the file, written back: ladder (14, 54, 1) + U2SV next 2 @+0x600, checksum valid, 1 block |
+    | D2 save OVER an existing D1 file (in-level Save Game) | NOT POSSIBLE, OFF too: MCARD's name grid ignores X on Accept when the in-level save targets an occupied block (3 / 3 ON, 1 / 1 OFF control 20261129-2236xx; the flat's own overwrite works) = a pre-existing C351 / MCARD issue, new row |
+    | garbage past 0x5E3 (the MCARD-buffer pattern of a RAM snapshot, 6172 B, + a forged 'U2SV' with a bad check and one with version 2) | offline validator 0 hits; Load (Driver 1): progress read, no Driver 2 position taken; Load (Driver 2): 'no Driver 2 story save' (PASS 3/3, 1/1) |
+
+## #284 probe 'd2 cities 68' = probe 67 + 16 accepted runtime fixes + the C746 package (Infrastructure #284, 29./30.11.; Strategy brief; devtest/infra284: env284.py (NEW68 / PKG68 = the switch list), run.sh / lane.sh / pre.py (= #277's harness, port 4464, copy infra284c, pre.py also refuses while a game exe outside devtest runs), mkbuild.sh, tools/ (srcsnap.py source md5 snapshot, mkpkg.py = publish_playable.probe_package's build, pkgdiff.py, cmp746.py, mkrecipe.py, addentry.py, what68.txt), list_gate / list_smoke, res_gate / res_smoke.txt)
+- **Tree check:** every accepted switch is in the shared tree (no port needed): CHI_C746 (build_package.py + driver_chicago.c), CHI_C747 / CHI_C678_FRONT / CHI_C755 (driver_chicago.c), CHI_C751 (c335_coplight.c), CHI_C728 (c722_card.c), CHI_C730 / CHI_C729R (c701_garage.c), CHI_C731 (c731_pitch.c), CHI_C752 (driver_personal.c), CHI_C753 (c240_events.c), CHI_C732 (u2_c388.c), CHI_C736 (u2_c139.c), CHI_C735 (c204_plugin.c), CHI_C738 / CHI_C656 (c656_tiles.c). Held switches stay OFF (in the exe, not in run_env): CHI_C756, CHI_C737, CHI_C739 / CHI_C741*, CHI_C754.
+- **Build:** devtest/infra284/build, exe **329e9db0fd0a9ef4792a2bc59be1aeee** (mkbuild.sh = #277's: cmake + ninja -j4 in the build slot) from the live tree incl. #281's default-OFF c754_frame (c335_coplight.c: writes G754 0x800935F0 only when it differs from the wanted value; 0 with CHI_C754 unset; no other reference to that word). Shared generated/ unchanged since 11-28 (= probe 67), no exe window. Source snapshot before / after: only exe_patches.py changed during the build (#281, group c754 default OFF; not compiled into the exe). PINNED build dir: do not delete while probe 68 exists.
+- **Package:** probe-67 env + CHI_C746=1 (publish_playable.probe_package's way, tools/mkpkg.py): 509 files byte-identical to devtest/_probe_pkgs/probe_d2_cities_67 (manifest incl. the [[patch]] list: #281's exe_patches edit changes no default output) + 16 new assets/[city/]colcycle_{day,night,xd_day,xd_night}.c746. The synced devtest/_probe_pkgs/probe_d2_cities_68 = mine (525/525 identical).
+- **Gates (VK, headless, one instance, probe-68 env + CHI_C634=1):** c190_replay exact 5/5 PASS (Chicago / Havana / Vegas DRIVE=10 / Rio DRIVE=6 / Miami, RUNNER_XDRAW=1, checks 3/3 each, 0 dumps; runs 20261129-233949 / 234340 / 234735 / 235048 / 235439).
+- **Owner smoke tests (same exe, same result as in their builds):** C746 i277_spot Vegas night PASS + the same 11 'C746 cycle NAME -> CLUT' mappings as #277's 20261129-214914 (tools/cmp746.py); C751 i277_light Chicago (user snap 153358) PASS, log 'C751 near tile pieces: ... (Driver 2 city)', slope gone + crates visible (c751_cmp.png vs #277's c751_vk.png); C729R c701_garage (PLAYER STEP=7 SYNC) PASS 6/6, redglow 0 flash frames in 278 (#275 ON: 0 in 282), C730 restore lines present; C753 c753_train MODE=ride PASS 2/2; C735 c735_exit PASS 8/8. 0 dumps.
+- **probes.json 'd2 cities 68':** = 'd2 cities 67' + env CHI_C746=1 + run_env +16 (CHI_C746 / C747 / C678_FRONT / C751 / C728 / C730 / C731 / C752 / C729R / C753 / C732 / C736 / C755 / C735 / C738 / C656 = 1); env 65, run_env 259; build devtest/infra284/build, exe_md5 pinned, settings_seed vulkan, extra_bats as 67; no test aids; probes.py verify PASS. Synced with `probes.py sync --only "d2 cities 68"` -> <OneDrive Desktop>/Driver Probe Tests/d2 cities 68: exe md5 = 329e9db0, all three bats carry the 259 run_env lines exactly (first-run bat + CHI_C653_FRESH), settings.toml renderer vulkan, quick-city-select absent (option removed from the manifest).
+- **Recipe:** devtest/infra284/d2_cities_68.json (tools/mkrecipe.py: HEAD 5b15368's recipes/d2_cities_67.json read with git show, NOT checked out into the live tree; probe / made / exe_md5, package env + CHI_C746=1, expect = the synced package, 525 files = 67's 509 unchanged + 16 .c746). Goes to chicago/recipes/ only with the user's OK for the live-tree sync (#279 warning).
+- **#281 r2 (first private runs -> two more paths, design amended; final private exe 07cb5627, private generate devtest/infra281/gen,
+  build gen/build 2fadf6fe):**
+  - **C67's light quads:** the gate's post faces (model 826: tri_verts 0, nv 32, all 28 polygons type 11 with flags 0x60) are NOT
+    projected by the plain transform loop: C67's light-quad cave 0x80011924 (table entry 0x9C) RTPTs / RTPSs the polygon's 4 corners
+    itself, writes their SXY into the screen-point cache and, for a small far quad, jumps to the plain FT4 handler 0x8003056C ->
+    helper -> HC. Their SZ were never in T (traced, i281_cine OTTRACE=1: T entries 12..24 held other objects' 15-20k depths ->
+    post faces at OT 1985 / 1809 = behind the far wall). Fix in the group: C67's delay slot 0x80011AC4 (nop) -> 'sw v0, W(gp)'
+    (W 0x800935F4 = the prim pointer of that polygon); HC0 (the dead libgpu getter 0x80073EEC, 6 words, refscan / Ghidra / bscan:
+    no reference) compares W with v0: equal -> HG / HGB take the corner SZ straight from the GTE (SZ0..SZ3 = c0..c3 after C67's
+    RTPT + RTPS; the FT4 handler and the helper touch no GTE register), else W is cleared and HC reads T.
+  - **C679 r3 half-scale objects:** with Extra draw, objects deeper than 16384 are projected at half scale (SZ = depth / 2) ->
+    their polygons sorted ~2x too near (traced: origin 25-33k -> 12-21k). HC2 now keeps Driver 1's origin slot when the origin
+    offset (origin entry - [0x1F8001AC]) >= 0x2000 bytes (= depth >= 16384, which covers every r3 half-scale object); the 0x4000
+    clamp became 'andi 0x3FFC' (sum >> 3 < 0x4000 for every object nearer than 16384).
+  - Words: TS 13 + HG 4 (CV4), HC0 6 (0x80073EEC), HC 17 (CV2), HC2 11 + HGB 4 (CV5), HB 13 (0x8003049C..CC in place),
+    0x80031074 (j TS), 0x80011AC4 (C67 marker) = 70 cave / patched words. RAM: T 528 B (0x800A1400..0x800A160F), G754 0x800935F0,
+    W 0x800935F4. Seeds (c754_seeds): 0x80078618 TS, 0x80073EEC HC0, 0x800340EC HC, 0x8003BD8C HC2, 0x8003BD90 HC2B, 0x8003BDB8
+    HGB, 0x8007864C HG (the generate compiles all natively: 'Forced entry' lines, func_800304C4 / func_80031084 split entries).
+    Default build unchanged: exe_patches.py without CHI_C754_EXE = 2016dfac (= disc/SLUS_008.42).
+- **Proof (private build 2fadf6fe + exe 07cb5627, probe-67 env + CHI_C634=1 + Extra draw, hidden + silent, one instance, port 4466;
+  CHI_C754=1 = ON, unset = OFF; sheets viewed):**
+  - **C754 M4 'Tailing the drop' END cutscene, frames 265 / 269 / 275 / 285** (tests/i281_cine.py KIND=end MISSION=4):
+    devtest/infra281/c754_vk.png (Vulkan: OFF = the brick post over the red car as devtest/infra277/c754_repro.png; ON = the car
+    whole, the post behind it, still drawn above the car) and c754_gl.png (OpenGL, same), crop c754_crop.png. Traced f269
+    (GPU=2): the post's two faces OT 3906 (origin) -> 3821 / 3830 (= depth 3224 / 3144, #277's 'post face ~3221'), the car
+    3866-3913 now drawn after them; 1274 of 1401 matched prims keep their OT, the rest move within +-350 slots. OFF on the new
+    build = the old OFF (1470 / 1472 same OT).
+  - **Dense poses OFF vs ON** (tests/i281_spot.py, sheets sheet_chi.png / sheet_chi2.png / sheet_alley.png (the M4 alley + gate
+    from the street side, 5 headings) / sheet_hav.png / sheet_veg.png (night) / sheet_rio.png, + 8 s drives sheet_drive_hav.png /
+    sheet_drive_veg.png / sheet_drive_rio.png): no polygon vanishes, no new z-fight, mean pixel diff 0.04-1.5 on matching poses
+    (traffic / smoke / debris); drive shots differ only by the drive's own timing. (Test caveats: 'centre' poses ignore the
+    heading, the first far teleport can show an unloaded region (alley p0, OFF vs ON swapped), posed cars can be stuck in
+    geometry the same way OFF and ON.)
+  - **Driver 1 city:** Miami start OFF vs ON with CHI_C754=1: G754 stays 0, T untouched, image identical (sheet_mia.png, diff 0.10 =
+    exhaust); c190 Miami exact (below).
+  - **T region free (runtime watch, wtrace 0x800A1400..0x800A1610):** gate OFF in Chicago (5 views, ~40 s) / Miami: 0 writes,
+    region all zero; gate ON: only TS's three swc2 pcs (0x80078638 / 3C / 40) write it.
+  - **c190_replay exact 5 / 5 with CHI_C754=1** (gate on logged in each D2 city): Chicago 2324, Havana 2401, Las Vegas DRIVE=10
+    1044, Rio DRIVE=6 908, Miami 2625 frames, 0 differ. 0 dumps in all 41 lane runs (res_e.txt / res_a.txt); one hoststall dump
+    20261129-224149 came from the OTTRACE debug run (wtrace over both OTs + T, test aid only).
+  - **Perf (Chicago fps_drop_2, Extra draw, host_prof guest ms per vblank, 12 s, another agent's game running in parallel):**
+    OFF 2.588 / 2.741, ON 2.581 / 2.507 (paced); with RUNNER_UNCAP=1000 OFF 2.519 / ON 2.623: no cost above the run-to-run noise
+    (~5 %). PS1 estimate: TS +7 instructions per transformed triple, HB +3 per sorted plain polygon, HC ~33 (+ 4 loads from RAM).
+- **Status:** exe group CHI_C754_EXE (default OFF) + runtime CHI_C754 (default OFF) proven in the private generate; nothing shared
+  regenerated (disc exe / generated / seeds untouched: default output 2016dfac). **For a probe:** an integration generate with
+  CHI_C754_EXE=1 + the 7 c754_seeds() lines appended to seeds/ghidra_funcs.txt (needs C67 on, C679 r3 (not r2)), a build with this
+  c335_coplight.c, run_env CHI_C754=1. M8: guest code + guest RAM; host-only = the G754 writer (level load would set it).
+  Not covered: flat F3 / F4 (rare), flagged FT3 via 0x80030464 / 0x800307E8 whose corners lie beyond tri_verts (stale in Driver 1
+  as well), objects deeper than 16384 (keep Driver 1's origin slot).
+
+
+## #283 C741 house-rule rework / C737 cars on the ferry deck / C739 in-game proof / probe-69 level set (Infrastructure #283, 30.11.; Strategy brief after the #278 chain review; devtest/infra283: run.sh / env278.py / pre.py (+ user-game guard) / lane.sh / mkbuild.sh / conv283.py, tests/i278_spot.py, tests/i283_ferry.py, tests/i283_take.py, tools/grid.py, c741/diag.py; private build devtest/infra283/build 4ef6ced1 (first 90678fe1), copy infra283a, port 4463, one hidden silent instance)
+- **C741 sweep2 regressions, causes (offline c741/diag.py: road-cell water coverage OFF / v1 / v2 in a forward view wedge per pose):**
+  Chicago (-120000,45000) / Havana (-319500,66000): house cells came from the ROTATED VERTEX BOX of standing buildings; a turned
+  building's box reaches over open river / void cells (Chicago 28 river cells under the boxes of models 711 / 719 / 720 at the
+  pose), and a removed grid tile's sibling cells were re-covered only when they had no D2 surface (D2 'land' cells without drawn
+  objects became holes = Havana's 'dark hole in void water'). Rio (19500,-153000): NOT the house rule - all 104 lost cells (incl.
+  the car's own) were CHI_C741_DRY=RIO dry blocks with no Driver 2 geometry -> nothing drawn -> smear.
+- **Fix (converter, c741_water.py, under CHI_C741=1):** CHI_C741_HOUSE=2 = house cells from the building's real xz footprint
+  (convex hull of its rotated vertices, cell centre >= CHI_C741_HOUSE_IN (0) inside), every non-house cell of a removed grid tile
+  re-covered by exact tiles, house cells drop no existing far plane; CHI_C741_DRYGEOM=1 = DRY only dries cells inside the hull of
+  a Driver 2 object (radius >= CHI_C741_BLD_R). Offline (xd_day): house cells Chicago 13944 -> 5343, Havana 12150 -> 3953, Rio
+  18648 -> 6068; Rio dry 1595 -> 216; cells lost vs OFF city-wide Chicago 815 -> 210, Havana 326 -> 60, Rio 2433 -> 283; every
+  sweep2 pose loses <= 3 cells (v1: 12-104). Conversion log Havana xd_day: grid tiles replaced 137 -> 43, far planes dropped 1 -> 0.
+- **CHI_C741_LAKE: DROP** (in game, #278's run 20261129-232726 viewed, sheet c741_vegas_lake.png): at the east lake pose the near
+  water strip vanished + white smear, the grey band stays; south pose unchanged. Stays default OFF, not in the level set.
+- **C737 r2 (Strategy (A)):** Driver 2 (REDRIVER2 event.c) lifts cars on the boat through the deck surface itself: EventSurface
+  (GameLevel 1, flags 0x800, surface 16 + 0) answers OnBoat points (853 x 2431 about the event) with a plane at
+  200 + tan(data[1]) x dist - data[2] - position.vy, and EventCollisions shifts the car by boatOffset (0, -data[2], 0) around the
+  event-object collision; StepEvents' carsOnBoat carry adds the boat's x / z step (zero for ferry 1 in free roam: it stays at its
+  first node). #89's mission port (u2_events2.c u2e2_plane / u2e2_carry) only runs with a mission boat (u2e2_city() = 0 in free
+  roam) -> the free-roam deck kept its static plane while C240 / C737 drew it lifted. **Fix (runtime, CHI_C737=1, default OFF;
+  CHI_C737_CARS=0 = deck draw only):** c240_events.c c737_plane = the same plane for ferry 1 (HavanaFerryData[3] / [4]) on the
+  C240 clock, outside a mission, surface 16 + OnBoat only (off the deck rectangle the static plane stays; Driver 2 would answer
+  the sea plane there - unchanged); c737_cars_frame keeps cars on the deck awake (Driver 1's rest flag +0x108, #89 r4). Hook: one
+  line in driver_chicago.c c235_event_plane (Havana). PS1: guest-side plane + wake flag (host d2sf hook today = M8 list like
+  C235 / C268).
+- **C737 r2 hold (in game):** with the plane alone the car rode the deck (|err| <= 9) but crept forward 1.2-3 units / frame while
+  the deck rose (1219 units in 3 bob cycles, stopped at the cabin): Driver 1's rest hold (GlobalTimeStep 0x8001BD40: speed 0 and
+  |linear velocity| < 1000 -> zeroed) never engages on a moving deck. c737_cars_frame now also zeroes x / z velocity (+0x40 /
+  +0x48) of a car on the deck with no thrust (+0xF0) and |v| < CHI_C737_HOLD (8192 = 2 units / frame; 0 = off) at the timestep
+  entry (the rest hold relative to the deck; beyond Driver 2's code, which has no such hold - its physics differ).
+  Proof tests/i283_ferry.py (pose 575963,120331,197 = #278's user deck pose, 900 frames = 3 bob cycles): VK + GL 6/6 each:
+  car y follows Driver 2's deck height within 6 / 8 (range 112 / 113 vs 115), xz drift 69 (~0.07 / frame sideways: ~9000
+  frames to the deck edge), a driven car moves 2999 / 1143 in 45 frames, 0 dumps; build 4ef6ced1; sheet c737_sheet.png. With
+  CHI_C737_CARS=0 at that pose the car fell into the sea beside the ferry (the deck's surface-16 plane is meaningless without
+  EventSurface). Runner note: the pose hop (one region short first) can leave the chase camera on the bay side, looking back
+  across the deck edge -> car smear over undrawn water there (seen with every level set; not C737).
+- **C739 in-game proof:** #278's i278_take waited for a random traffic model 5; tests/i283_take.py uses the C245 test aid
+  (CHI_C245_TEST, as runner c245_door 'spc') to turn the nearest civilian into model WANT at Tanner's door spot. Havana's model 5
+  is the VW bus; C739's biggest row is cos row 3 (Havana model 3, a 50s sedan with fins: brake z 597 -> 511, backInd 583 -> 511,
+  D1 units; the 'flatbed' label of #278's triage was row 3's data). Live D2 rows (0x800A16A0 + 100 x model) read back the C739
+  values; VK + GL before / after 4/4 PASS, 0 dumps; sheet c739_sheet.png (rear crops: tail at rest, braking).
+- **C741 in-game sweep (VK, Extra draw, build 4ef6ced1, frame f1 = 1.5 s after the pose; sheets c741_hav / _chi / _rio /
+  _vegas.png = before (m62) | #278 v1 | #283 v2):** Havana (-319500,66000): v1's dark hole gone (v2 = before); Rio
+  (19500,-153000): v1's water loss + smear gone (v2 = before); Chicago 8/8 and Vegas 2/2 v2 = before. #278's Chicago
+  'houses gone, car in grey' at (-120000,45000) shows with the m62 levels too = a pose / camera artefact, not C741. Two v2 vs before
+  differences (Havana 579000,21000; Rio 375000,72000) re-run with 2 headings x 3 frames: identical / reversed (whichever run gets
+  the post-teleport camera shows the smear) = camera, not level. Vegas lake poses: the car rolls down the bank into the lake (pitch
+  -13) in both columns on this build (#278's runs did not roll).
+- **OFF check:** recipe env only (no CHI_C741 / CHI_C739) with the current tree = var_m62_vegas_day 14/14 files identical.
+  Defaults now (CHI_C741=1): CHI_C741_HOUSE=2, CHI_C741_DRYGEOM=1; v1 = CHI_C741_HOUSE=1 CHI_C741_DRYGEOM=0.
+- **Probe-69 level set:** work/var_infra283_v2_{hav,chi,rio,vegas}_{day,night,xd_day,xd_night}.lev (16) = recipe 62 + CHI_C673
+  + CHI_C741 (HOUSE=2, DRYGEOM=1; Rio CHI_C741_DRY=RIO; LAKE off) + CHI_C739 (devtest/infra283/conv283.py). Gate c190 exact x5
+  (chicago / havana / vegas / rio / miami) with CHI_C634 + CHI_C737=1 + the 15 accepted probe-68 runtime switches (all but C746's
+  package part) on these levels: 5/5 PASS, 0 dumps (res_gates.txt).
+- **Deleted (no probes.json / recipe / spots / other-agent list reference):** work/var_infra278_t_* (16 levels), var_infra278_t2_vegas_*
+  (4), var_infra278_off_hav_day, var_infra278_vegas_xd_day_v2 (dropped LAKE test) + sidecars (312 files, ~350 MB). Kept: #278's
+  var_infra278_v1_* (16, superseded by v2; delete once Strategy accepts v2).
+## #282 C757 in-level Save Game over an existing card file + the C756 proof (Infrastructure #282, 29./30.11.; Strategy brief; devtest/infra282: build/ (exe b4c11a87 = tree incl. C757), copy infra282c, port 4468, run.sh / lane.sh / q.sh / pre.py / env82.py (= #275's, probe-67 env + CHI_C634=1), tests/c756_save.py (#275's + TYPECHAR / WALKHOLD / content-based write check / d1load / STEP2 / FLATCHECK), tools/ (isox.py ISO extract, mdis.py, refs.py, card.py, sum.py, mksheet.py), save_fn.s / grid_fn.s (MCARD disassembly), c757_sheet.png)
+- **C757 cause (static, MCARD.BIN read from disc/disc1.bin):** NOT specific to the Driver 2 path and not a port bug. MCARD has one save
+  routine 0x800E9CE0 and one name grid 0x800EB728 for every caller (flat Save Game = FRONTEND 0x801C962C, Driver 1's in-game Save
+  Game 0x8006C3A8 and our Driver 2 handler all call 0x800E7508(4, ..) = mode code 3 'Save game'). The grid starts from the caller's
+  title buffer (save routine sp+0x30, zeroed at entry); empty -> 'DRIVER (GAME)    - ' printed, length 18 (0x800EB8F0); the Accept
+  branch 0x800EBD0C ('slti v0, s4, 0x13') finishes only with >= 19 = at least ONE typed character, else X on Accept is ignored
+  silently. Overwriting a Driver file (0x800EA088 'Overwrite block?' -> Yes -> strncmp 'BASLUS-00842' 0x800EA0DC) keeps the old
+  FILE name (strcpy sp+0x18, 0x800EA118) but not the title -> the grid starts empty there too (retail behaviour). The new-file path
+  'worked' in #275's runs because its 'z:cross' typed a character; the overwrite path never typed one. #275's 'flat overwrite 8/8'
+  never wrote either: block 1 of card_in == card_out in all 8 runs (only libmcrd's test frame block 0 +0x1F80 changed), the checks
+  passed on the unchanged card. Proof: CHI_C757 OFF + one typed character (TYPECHAR=1) -> the in-level overwrite saves on the first X
+  (run 20261129-235112, ladder 14/54/1 + U2SV next 2). REDRIVER2: no PSX card UI to follow (pause.c SaveReplay '// CallMemoryCard(0x10,
+  1)', UNIMPLEMENTED); its PC branch pre-fills a replay name.
+- **CHI_C757=1 (runtime, default OFF; chicago/c757/c757_mcard.c, called from c722_card.c's VSync entry):** overwriting a Driver 1 GAME
+  save with a game save starts the grid with the old save's title (Accept works at once, the name is kept, Delete / typing still
+  edit). Guard: mode code 0x800EF144 == 3 and the old title's 9th byte == 'G' (replay / hi-score saves and other titles keep Driver
+  1's empty start; a replay over a game file must not take a game title). MCARD words, written every VSync while MCARD.BIN is
+  resident and only over Driver 1's own values: cave = mode 3's case block 0x800E7664..0x800E7697 (13 words; mode 3 'Save
+  configuration' has no caller: FRONTEND passes 0 / 1 / 2 / 4 / 6, the exe 4 / 5), jump-table entry 0x800E66EC 0x000E7664 ->
+  0x000E7774 (invalid mode), 0x800EA118 'jal strcpy' -> 'jal 0x800E7664' (strcpy file name as before, then strcpy(sp+0x30, rec+0x18),
+  rec = 0x800EE938 + card*0x404 + block*0x44; uses s6 / s7, dead there). Beyond Driver 1 (a convenience; retail needs a typed char).
+  **M8:** 15 MCARD.BIN words = a disc patch of MCARD.BIN (PS1-native); host-side only the VSync writer.
+- **Harness lessons (c756_save):** MCARD's grid auto-repeats after 8 frames: 0.4 s presses toggled Delete <-> Accept and DOWN on
+  Delete wraps to the top row -> walk presses 0.12 s (WALKHOLD), X only when the cursor reads 0x81 (X on Delete deletes a char);
+  'card written' = block 1..15 dir frames / data changed (mtime also moves with libmcrd's test frame). Ladder steps 50 / 55 are not
+  flat steps (aid step 50 never reaches the flat; Load of step 55 resumes into a mission -> FLATCHECK=0).
+- **C756 proof (Vulkan, CHI_C756=1 CHI_C757=1, exe b4c11a87, 0 dumps in all runs; sheet devtest/infra282/c757_sheet.png):**
+
+  | chain (each 3x) | result |
+  |---|---|
+  | (a) D1 new save -> New Game (Driver 2) M1 -> in-level Save Game OVER that file -> Load (Driver 1) -> Load (Driver 2) | 12/12: overwrite on the first X, 1 block, ladder 14/54/1, checksum valid, U2SV next 2 @+0x600, title kept; D1 load: progress + 'Driver 2 position (file loaded, its U2SV)'; D2 load: 'Driver 2 story, next mission 2' |
+  | (b) existing D1 file (step 50) -> D1 save OVER (14/54/1) -> in-level D2 save OVER -> Load (Driver 1) + flat save OVER with new progress (step 55) -> Load (Driver 1) -> Load (Driver 2) | 15/15: every step 1 file in -> 1 file out, 1 block, checksum valid; final file 14/55/1 + U2SV next 2; both loads read both parts |
+  | (c) garbage past 0x5E3 (#275's card_garbage.mcd) -> Load (Driver 1) / Load (Driver 2) | 6/6: progress read, no Driver 2 position; 'no Driver 2 story save'; offline card.py 0 U2SV |
+  | first tries (harness, not the fix) | lane b: walk / setup misses (6 fails), lane c: step-50 setup + step-55 flat check; reruns b2 / c2 above |
+- **Open (C756, #275's documented limit, confirmed):** a Driver 1 save made WITHOUT loading the combined file first drops its Driver 2
+  part (run lim: cc1_3 = 14/55/1 + U2SV -> D1 save over it -> 'no U2SV'): MCARD never reads the block it overwrites, C756 keeps only
+  what the session loaded. The brief's rule 'missing part kept from the overwritten file' needs the old block read before the write
+  (PS1: MCARD's own read routine into its buffer on the overwrite path) -> Strategy decision. Side note: after a flat resave the
+  stale MCARD buffer can hold a second identical U2SV at +0x800 (the scan reads +0x600 first).
+- **Gate:** runner c190_replay exact x5 (Chicago, Havana, Las Vegas, Rio, Miami) with CHI_C634=1 + CHI_C756=1 + CHI_C757=1 (probe-67
+  env): 5/5 PASS (15/15 checks), 0 dumps (devtest/infra282/res_e.txt).
+- **#282 r2 (Strategy review 30.11.: C757 accepted; C756: the second U2SV + 'missing part kept from the overwritten file'):**
+  - **Second U2SV (+0x800) cause:** MCARD's load reads the whole file (0x200 header + data) to its buffer *0x800ED86C = 0x8010C600
+    at offset 0 (MemCardReadFile 0x80078798, 0x800E9918); its save writes the header from 0x800EFA00 and the DATA from the buffer start
+    (MemCardWriteFile 0x800789B8 ofs 0x200, 0x800E8828) after copying only Driver 1's 0x5E4 bytes there. The buffer lies outside
+    MCARD's image and survives into the next card screen -> after a Load the next save carries the loaded file's data+0x600 at
+    data+0x800 (stale, identical then). r1's loads scanned the whole block and took the first valid one (+0x600 first, but a lone
+    stale copy would have been read). **Fix:** loads take the Driver 2 part ONLY at +0x600 (or #114's +0x100); every game-save card
+    screen clears every other 'U2SV' word in the buffer tail 0x5E4..0x1E00 (c756_mcard_tail) -> one D2 part per file.
+  - **Missing part from the overwritten file:** MCARD never reads the block it overwrites. Its globals name the target: port
+    0x800EF13C, block cursor 0x800EF140, record 0x800EE938 + port * 0x404 + block * 0x44 (+0x43 bit 0 occupied). c756_target_update
+    reads that Driver file from the host card file (cardN.mcd in the memory card folder = c288_save_path's dir) ONCE per card screen
+    (mark 'C756' in MCARD's dead 'Save configuration:' word 0x800E6650; MCARD is reloaded from the CD per screen). Each game save
+    (mode code 0x800EF144 == 3): D2 part = session's, else the target's, else none; a D2 save's D1 ladder header = session's, else
+    the target's (checksum redone), else live. Two traps found on the way (both fixed): a periodic re-read while MCARD wrote that
+    file saw it half-written; MCARD frees + recreates the overwritten record BEFORE its data write (the same block turning free in
+    the same screen = still the target). Also an out-of-bounds read in my first version (host stall dumps 043836 / 044126 / 044416).
+  - **M8 (host-only part):** the target read. PS1 path: libmcrd MemCardReadFile(port << 4, name, MCARD's verify buffer 0x8010E600
+    (free until MCARD's own read-back after its write), ofs 0x200, 0x800) + MemCardSync at the overwrite site 0x800EA118, as MCARD's
+    load does; ~40 guest words in MCARD.BIN (disc patch) + ~30 for the part choice. Expansion-1 mod memory cannot run guest code
+    (NOTES 'cave in mod memory 0x9F082000'), so no guest version in this build.
+  - **Proof (Vulkan, CHI_C756=1 CHI_C757=1, exe f5a1bba7, 0 dumps; sheet devtest/infra282/c757_sheet.png, res_f.txt / res_g.txt):**
+    limit (fresh session, D1 save over a combined 14/55/1 + U2SV file that also carries a stale +0x800): 3/3 -> 14/54/1 + U2SV next 2,
+    exactly one part; fresh boot D2 save (no Driver 1 load) over a D1-only 14/50/1 file: 3/3 -> 14/50/1 from the file (live {4, 0, 0}
+    replaced) + U2SV next 2; chain (a) 4/4, chain (b) 5/5 (resave now one part), (c) garbage 2/2 + a card whose only U2SV sits at
+    +0x800 (next 5): Load (Driver 1) no D2 position, Load (Driver 2) 'no Driver 2 story save' 2/2. Gate c190_replay exact x5 (CHI_C634
+    + C756 + C757) 5/5, 0 dumps.
+
+## #285 probe 'd2 cities 69' = probe 68 + the v2 levels + C737 + C754 + C756 r2 + C757 (Infrastructure #285, 30.11.; Strategy brief; devtest/infra285: env285.py (NEW69 / PKG69), run.sh / lane.sh (+ #282's CARDIN copy) / pre.py (= #284's, port 4462, copy infra285c), regen.sh, tools/ (mkpkg.py, mkrecipe.py, addentry.py, what69.txt, srcsnap.py, wl.py, docs.py), list_gate / list_smoke / list_extra, res_gate / res_smoke / res_extra.txt, c754_p69.png)
+- **Tree check:** every piece in the shared tree, no edits by others during the build (source snapshot of 1753 files before / after
+  the build: 0 changed): c741_water.py (HOUSE=2 / DRYGEOM=1 defaults under CHI_C741), c240_events.c c737_plane / c737_cars_frame
+  (+ the driver_chicago.c c235_event_plane hook), c757/c757_mcard.c (called from c722_card.c), c756/c756_save.c r2 (tail clear +
+  target read), exe_patches.py c754_apply / c754_seeds, c335_coplight.c c754_frame.
+- **C754 integration generate (PRIVATE, nothing shared touched):** exe_patches.py disc/SLUS_008.42.orig --apply devtest/infra285/exe/
+  SLUS_008.42 with CHI_C754_EXE=1 = **07cb5627** (= #281's private exe; without the switch = 2016dfac = the shared disc exe, so the
+  default groups are probe 68's); private output path -> c209_textref.inc untouched. devtest/infra285/gen = top-level project
+  files + junctions (assets / driver_personal / mods / psxrecomp / recomp-ui), game.toml exe -> my exe, seeds/ghidra_funcs.txt + the
+  7 c754_seeds (TS 0x80078618, HC0 0x80073EEC, HC 0x800340EC, HC2 0x8003BD8C, HC2B 0x8003BD90, HGB 0x8003BDB8, HG 0x8007864C).
+  Generated sources byte-identical to #281's gen (56 files). Build gen/build (build slot, ninja -j4): **exe 63908e5376648d4d75cebde98ba46462**.
+  PINNED: devtest/infra285/gen/build + devtest/infra285/exe/SLUS_008.42 (CHI_PATCHED_EXE of the probe entry) while probe 69 exists.
+- **Package:** probe-68 env with the 16 levels var_m62_* -> work/var_infra283_v2_* (lev / night / CHI_<CITY>_DAY|NIGHT; xd pairs by
+  name; sidecar sets equal) + CHI_C754_EXE=1 + CHI_PATCHED_EXE (as probes 54-58): 525 files = probe 68's 525, 52 differ (the level
+  assets + manifest.toml: 41 new + 30 merged C754 [[patch]] words, 16 level sha256; nothing else). The synced
+  devtest/_probe_pkgs/probe_d2_cities_69 = mine (525/525 identical).
+- **Recipe:** devtest/infra285/d2_cities_69.json (tools/mkrecipe.py from #284's d2_cities_68.json; NOT in chicago/recipes, live-tree
+  sync not OK'd): levels = the 16 v2 levels with conv283.py's env rule (recipe-62 level env + CHI_C673 + CHI_C741 / HOUSE=2 /
+  DRYGEOM=1 + CHI_C739, Rio + CHI_C741_DRY=RIO; conv283's logs carry no 'ENV' line, so recipe.gen's level_source cannot read them;
+  each log's 'wrote ... N bytes' checked against the file), md5 / size / log; package env + CHI_C754_EXE=1, a 'c754' block (exe
+  group, 7 seeds, generate-input md5 07cb5627: a player build needs the C754 generate, else build_package's stale-patch check stops);
+  pre / c557 recomputed with recipe.py's rules (c557 from v2 Rio day); expect = the synced package (525).
+- **Gates (VK, headless, one instance, port 4462, probe-69 env + CHI_C634=1):** c190_replay exact 5/5 PASS (Chicago / Havana / Vegas
+  DRIVE=10 / Rio DRIVE=6 / Miami, RUNNER_XDRAW=1, 3/3 checks each; runs 20261130-062111 / 062504 / 062858 / 063210 / 063517).
+- **Owner smoke tests (combined exe, same result as in the owners' builds), 0 dumps in all 21 runs:** C754 i281_cine M4 END VK (GPU=2)
+  + GL 5/5 each, 'C754 plain object polygons: per-polygon OT slot (Driver 2 city)' logged; sheet c754_p69.png (f265 / 269 / 275 / 285:
+  car whole, gate post behind it, VK + GL = #281's ON). C737 i283_ferry #283's proof line (SPAN=900 STEP=8 SHOTS=6, CHI_C737_LOG aid
+  in the test only) 6/6: car y range 110 vs deck 115, |err| 11 (tol 14; #283 6-8), drift 71 (#283 69), driven car moves 3105.
+  (#283's CAMFIX=1 line, a failed camera experiment in #283's own build too (3/6 at 00:56), also 3/6 here: not a regression.) C739
+  i283_take Havana VK 3/3. C756 chain (a) d1save blank -> d2save OVER -> Load (Driver 1) -> Load (Driver 2): 7/7, 14/14, 3/3, 1/1;
+  card: 1 block, ladder 14/54/1, checksum ok, ONE U2SV next 2 @+0x600 (first try: harness walk passed over Delete and erased the
+  typed char -> X on Accept ignored = MCARD retail rule, #282's harness lesson; rerun clean). Limit case (D1 save over cc1_3 =
+  14/55/1 + U2SV +0x600 + stale +0x800) 8/8 -> 14/54/1 + one U2SV next 2. C746 i277_spot Vegas night PASS, the same 11 'C746 cycle
+  -> CLUT' mappings as #277 (214914) and #284 (000118). C729R c701_garage PASS 6/6, redglow 0 flash frames in 277, C730 lines present.
+- **probes.json 'd2 cities 69':** = 'd2 cities 68' with the v2 levels (lev / night / env), env + CHI_C754_EXE=1 + CHI_PATCHED_EXE
+  (67), run_env + CHI_C737 / CHI_C754 / CHI_C756 / CHI_C757 = 1 (263; CHI_C737_CARS / HOLD at defaults), build
+  devtest/infra285/gen/build, exe_md5 pinned, settings_seed vulkan, extra_bats as 68, no test aids; 'what' with 3 checks (save /
+  load both, Havana ferry + waterfront water, Chicago M4 end cutscene + truck lamps). probes.py verify PASS; synced with
+  probes.py sync --only "d2 cities 69" -> <OneDrive Desktop>/Driver Probe Tests/d2 cities 69: exe md5 63908e53, all three bats carry
+  the 263 run_env lines exactly (first-run bat + CHI_C653_FRESH), 0 aids, settings.toml renderer vulkan, quick-city-select absent.
+- **Deleted:** work/var_infra278_v1_* (16 levels + sidecars, 228 files; only #278's finished list_final.txt named them; v2 accepted
+  03:06), my copy devtest/infra285c, devtest/infra285/pkg69 (= the synced package), temp exe / diff / snapshot / card outputs.
+- M8: unchanged vs the owners' notes (C754 gate writer host-side; C756 target read host-side; C757 MCARD words = disc patch; C737
+  host d2sf hook).
+
+## #286 memory ownership map, shadow write guard, caps, heap headroom, ASan / UBSan on probe 69 (Infrastructure #286, 30.11.; Strategy checkup 3011; devtest/infra286: tools/, guard/ (memguard.c, apply_guard.py, apply_vram.py, objects_v3.txt), mg/ (30 guard tables), asan/, tests/i286_tour.py / i286_pursuit.py, memmap.csv (626 ranges), memmap_tables.txt, caps_all.txt, gen/ (private probe-69 build tree: bguard, basan), gen758 (C758 generate); durable copy = chicago/devtools/memguard/ + README; copy infra286c, port 4461, one hidden silent instance)
+- **Base:** probe-69 sources / exe words / run_env / package; instrumented private builds (no LTO) are transparent: c190 exact on them
+  Chicago / Miami / Havana 3/3 each.
+- **Ownership map:** exe diff + manifest = 3,629 patched words (424 runs, 94 of >= 32 B; caves 12.6 KB, small patches 2.5 KB), 177 own RAM words /
+  tables, Driver 1 objects from a lui / ori / addiu / memory-op / gp scan of exe.orig + FRONTEND + MCARD + IVIEW + CRED (KUSEG, KSEG0, KSEG1,
+  low-form pointers). No Driver 1 data or call reference into any cave from live code (C183 / C306 class: 0; the only hits are printf / error
+  texts of dead or error-only code and stale-register false positives, each read). Project tables with their REAL extents vs every project
+  word (tools tables.py): exactly ONE table is entered by foreign words = SHD, see C758.
+- **C758 (found statically):** C102's per-car shadow offsets SHD = 25 x 16 B at 0x80093480..0x8009360F. C754 (new in probe 69) put its gate
+  G754 0x800935F0 and W 0x800935F4 there = SHD[23] corners 0 / 1; C679's G679 0x80093600 = SHD[24] (C721). W holds a polygon's prim
+  pointer between C67's delay slot (0x80011AC4) and HC0 (guard: 700,000+ writes per level in a D2 city). Car slot 23 = Driver 1's
+  Pursuit / mission target (AI record 22). Effect: D2 city with a car in slot 23 whose model has no C362 rect: corner 1 up to 30000 off (the C721
+  band); C362's own SHD[23] writes overwrite the gate mid-frame. NOT seen on screen: Miami Pursuit (slot 23 driven, 87 samples) W = 0, longest
+  shadow edge 68 px; no tested D2 mission uses slot 23. Fix: CHI_C758_EXE=1 (exe group, default OFF; OFF output = 07cb5627 byte for byte,
+  ON changes 5 words: G754 / W -> 0x80093944 / 48, free words after C237's ENA) + CHI_C758=1 (runtime, default OFF: the plugin takes the gate's address from
+  TS's first word). Tests on gen758: guard = writes only at 0x80093944 / 48, SHD[23] untouched; M4 END cutscene (C754's case) VK 5/5 before and after,
+  frames 265 / 269 / 275 / 285 mean diff 0.1-0.2 (c758_cmp.png); c190 Chicago 3/3. Needs the probe's generate (seeds unchanged). Not needed if
+  Strategy prefers to wait: low visibility, same class as C721.
+- **C759 (found by UBSan array-bounds + ASan):** c587_interact.c c587_snd_vblank: static told[2] indexed with k = 2 (Havana's C590 lift sample, every
+  Havana level, day and night): a 4-byte host write past the array. In probe 69's exe the next static is c590_foam_flip.flip (llvm-nm): the boat foam
+  stops flipping; in any other link it is another static (could be a pointer). Fix CHI_C759=1 (runtime, default OFF, 3-entry array): OFF =
+  ASan global-buffer-overflow READ + WRITE at c587_interact.c:507, ON = 0 reports (Havana night + Miami tour 3/3).
+- **Guard (memguard.c, -DPSX_MEMGUARD, private builds only):** every RAM / scratchpad / mod-memory write -> (writer, object) with count, span,
+  first / last frame, value, ra or host stack; writer classes D1 / our exe words / BIOS / host data / host code / DMA; VRAM rect log. Proof: 2 planted
+  violations (host write into a C67 cave word, fake Driver 1 store into 0x80093614) both reported; normal runs after frame 200 are judged
+  against the map. Runs (30, 459,300 vblanks = about 2 h 08 min game time): Take a Ride 4 D2 cities day + night with and without Extra draw, Driver 1
+  Miami / SF / LA / NY / Newtown day (XD + plain), Miami + SF night, NY night, interview, city switches; D1 save, D2 save over it, Load D1, Load D2;
+  garage (flat) with 4 cars; M9 end cutscene -> FMV -> next mission; M1; sweep M10 / 22 / 30 / 35 / 40; c190 Miami / Havana / Chicago; menu + 4
+  demos; Nightmare; rewind; on foot; Out of Tape; Pursuit x2. **Unexpected writers: 0.** Every flagged line was resolved: intr.c's clear at boot / after FMV
+  (known), runner TCP pokes (stale pc), patch re-application after a rewind (self-healed in the same vblank), c726n cave's PBUF / PCAP swap, f_80063C60's felony
+  table (C183 triage), FRONTEND words patched by the plugin. Not resident overlays: the plugin wrote 0 / Driver 1's own word into
+  FRONTEND's range for 2 vblanks right after leaving a level (car_menu_vblank: fe_mark() is true because stale FRONTEND words survive in unused heap;
+  FRONTEND is loaded over it next): benign, never inside a running level.
+- **Interrupt stack:** deepest write 0x800941C8 in all runs (caves / nodes end 0x80093F28: 672 B clear). CPU stack deepest 0x801FF260. Driver 1 itself writes one byte
+  to 0x801FE98E (RecordCamera 0x80058C94, camera record 127 = 'none'): free memory, authentic.
+- **Level heap (mallocptr 0x80097098 in play; next owner = DTx.BIN 0x801F8BBC, its 8 KB read ends exactly at the tape 0x801FABBC):** plain / Extra draw (headroom):
+  Chicago day 0x801D1AAC (156 KB) / 0x801D5AAC (140), night 1CEE7C (167) / 1D2E7C (151); Havana day 1EAD70 (55) / 1EDD70 (43), night 1E9C70 (59) /
+  1ECC70 (47); **Las Vegas day 1EA534 (57) / 1EFD34 (36), night 1E87D8 (65) / 1EDFD8 (42)**; Rio day 1D33F0 (150) / 1D5BF0 (139), night 1D5AD0 (140) /
+  1D82D0 (130). #163 (17.11.) had Vegas XD day 0x801E8534: + 30 KB since. Driver 1: Miami 1E7F50 (67), SF 1E48F4 (80) / night 1E5CF8, LA 1E4680 (81), Newtown
+  193178, interview 169AA0, **NY day 0x801F704C (7 KB, cell objects on the heap by S4; Driver 1's own NY had 15 KB: our 8 KB model table)**. In all D2 cities the cell objects are
+  in mod memory. Temporary loads above mallocptr stay below 0x801F6780 (NY). No write between heap end and DTx / tape. C760 = the missing assert.
+- **Caps (highest seen / cap; at the cap):** spool queue 38 / 48 (C374 guard drains from 24; Driver 1 unchecked); near-collision raw 256 / merge 512 entries in the
+  0x800 B list (checked, exe); tile list 640 (checked); OT 0x1080 (clamped, C95); prim buffers 2 x 0x1E000 or the XD aperture 2 x 0x50000 (tile / object limits
+  checked, nothing past the end); peds 20 / 20 (checked); car data / AI records 25 / 25 (Driver 1's own loops); near-car array 21 / 25 (max 24 cars);
+  C754 T 129 / 132 words (checked by the 0x400 test); SHD 25 rows; path table OVR 25; replay pad stream 9000 / 9000 B (Out of Tape: last byte 0x801FCEE3 = end - 1);
+  camera records 11 of 60 seen; mod memory 579 KB / 2 MB in level (alloc failure logged; 3 unchecked allocs: s_car_tables, u2_guest, uc_list, only reachable when the pool
+  is full); C297 top blocks 53,808 / 54,272 B in Rio (checked, 464 B left); GPU-DMA aperture 1 MB; C726 polygons 1,040 / 1,400. VRAM: no guest upload or fill after a
+  host rect's last write in any level (30 runs). CLUT budgets = converter (369-374 / 384-416), not re-measured. SPU RAM not covered.
+- **Host checkers found locally:** clang 22 (llvm-mingw) has ASan (libclang_rt.asan_dynamic-x86_64) and UBSan array-bounds (same DLL); 'bounds' = array-bounds +
+  local-bounds, the latter traps and cannot recover. The static analyser works (Windows command split via CommandLineToArgvW); MSVC's ASan not used. ASan +
+  array-bounds runs (generated shards excluded; plant proof: 1 planted overflow reported): c190 Chicago 3/3 bit-exact, M1 8/8, sweep M10 / 22 / 30 / 35 / 40 12/12, D1 save 7/7, D2 save over it 14/14, garage 6/6, menu + 4 demos 13/13, rewind 1/1, on foot 4/4, Nightmare (6/7: its own 'cap 12' check, same without ASan), tour Havana night / day, Vegas day, Rio day, Chicago night 9/9, Havana night + Miami: **1 defect = C759; 0 other reports** (14 runs; Load D1 run INVALID: wrong card given).
+- **Static analyser (core, unix, security.ArrayBound, cstring) on the plugins + 7 runtime files:** 46 warnings, 8 ArrayBound read by hand: no further defect
+  (gear tables c718 / c692 need a wheel speed past the last row = 9999; c701g_ki(-1) only with 0 keys). -Wunsequenced in two log lines (driver_chicago.c:11598,
+  c637_slots.c:144), one unused format argument (c204_plugin.c:4848).
+- **Not covered:** LA / NY night with Extra draw (harness stayed in SF), 2-player none, Desert / training levels, SPU RAM, CLUT rows, laptop, user session lengths (#287 soaks).
+
+## #290 C762 / C763 first setup: audit, ideas, mockups, defaults table (Infrastructure #290, 01.12.; devtest/infra290 (tools/ fresh.py, walk*.py, d1only.py, unit.py; spike/search.py; shots/; mock/ gen.py + a/ b/ + sheets; tables/), port 4468, hidden + silent; no shared source changed, no download, no perf run)
+- **Walk:** the published 0.2.0 Installer.zip (devtest/infra279/rel), install.ps1 -Quiet -TestShortcuts with the cached pinned downloads (37 s), shell hidden at
+  1280x720 / 1366x768 / 1920x1080 / 1024x600, real discs, Prepare from infra279's setup cache, then the built game's launcher on a fresh profile.
+  About 31 clicks from the release page to PLAY, 21 of them in the wizard (8 steps). Tables: tables/audit_table.html, ideas_package.html, defaults_table.html.
+- **Defects found (measured or read in the shipped code):**
+  - launcher_c653_core identify() checks only the boot exe: a 60 MB cut of the 747 MB D1 image = green 'correct disc'. Whole-image MD5 of the three discs takes about 1 s
+    each here and equals inputs.py image_md5.
+  - backend.fetch: every OSError = 'Please check your internet connection' (unit.py: errno 28 gives that text); no range resume of the 209 MB file.
+  - 'Install Driver 1 Pro.bat' opened inside the zip: setup\install.ps1 missing -> hidden PowerShell exits, the player sees nothing.
+  - Closing the wizard = immediate quit, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE ends the build, no question; no SetThreadExecutionState anywhere; no pause / time left.
+  - status_of(): PREP_CHECKING / PREP_IDLE fall through to a green 'Ready to play'; 'Next' stays yellow while Prepare is due.
+  - D1-only ('Skip'): prepare says 'Your game is ready', setup_chicago auto_recipe returns 0 without a package and without a stamp, so --check stays 10; no
+    driver.chicago although driver1pro_defaults.env sets 243 switches. The game started to the intro movie; driving not checked. 'Skip' also contradicts R27.
+  - driver1pro_defaults.env is only in ROOT/game, so the shell (wizard) runs without CHI_C674 / C702: old texts, no bonus-disc slots.
+  - Player 1 = keyboard on a fresh player profile with a pad connected (walk6: src=1; PSX_DEBUG_TOOLS is off in player builds -> 'keyboard').
+  - A right disc sorted into another step leaves the old red error on the page (w_swap.png).
+- **Facts for the ideas:** all three discs = ONE MODE2/2352 track, every sector with sync (no CD audio); libchdr is already linked into the shell; Windows tar.exe here
+  unpacks zip + 7z (bsdtar 3.8.9; older Windows 10 not checked); 2448-byte images recognised by the sync stride; a search of 25,665 files took 1.5 s, recognition by
+  volume id; the Desktop can be redirected (use known-folder paths), cloud-only files must not be opened. No CD drive on this PC: drive copy untested.
+- **Mockups (two directions, own drawings only, Lato / black / yellow as in C653, 1366x768 + 1920x1080, viewed):** A 'road map' (route with 4 stops, all three discs on one
+  page; new widgets: route bar, disc card, part bar) = mock/sheet_a.png; B 'cockpit' (one question per page, speedometer + warning lamps; new widgets: gauge, lamps,
+  procedural street) = mock/sheet_b.png. 6b = variant 'Play Driver now' (R27 question).
+- **Not checked:** SmartScreen / antivirus (no real download), real CD drive, real DPI scaling on a monitor (offscreen sizes only), sleep / power cut, full disk on a real volume,
+  keyboard / controller walk of the wizard, weak PC, what players really said.
+
+## #289 C761 Vulkan work command buffers reused (Infrastructure #289, 30.11.-01.12.; Strategy brief; devtest/infra289: tools/ (patch761.py, base.c, final.c, docs.py), gen/ (private build: probe 69's generated C, private psxrecomp copy; bdiag = object counters, bfinal bbf4a325 = tested, bcap = C761_MAX 2), chain2.sh / queue1-3.sh, samp.py + summ.py (sampler every 10 s), modes289x.py, cmp.py, out/, pix_sheet.png)
+
+- **Cause (proven by measurement):** gpu_vk_renderer.c begin_oneshot_raw called vkAllocateCommandBuffers for every work submit (1 per present that draws VRAM,
+  38-45 per s); vk_gpu_sync_internal / c205_pool_wait only vkResetCommandPool the epoch pool (RELEASE_RESOURCES returns the pool memory, the buffer objects stay
+  allocated; vkFreeCommandBuffers was loaded and never called; the C205 comment 'actually freed' was wrong). Private build with counters: OFF at the
+  menu +1.331 MB/s at 37.9 new buffers/s; +3 more allocations per buffer (CHI_C761_BURST=3, private build only) = +4.11 MB/s; ON = 0 new buffers.
+  Size: OFF 36-37 KB per buffer (menu 36.0, in game 36.9; 23.3 / 27.8 KB per present = #287's 21 KB per vblank); the two slopes agree, so the buffers explain
+  practically all of it (menu 1.33 -> 0.10 = 92 %, in game 1.60 -> 0.00 = 100 %). The rest at the menu is warm-up steps (flat for 60-100 s, then
+  +13 MB once, same as OpenGL's +0.06 over 400 s), not a slope: the 76 min run ends flat.
+- **Live object counters (private build, per second):** memory blocks 14, buffers 8, images 6, views 6, framebuffers 1, semaphores 4, fences 2, descriptor
+  pools 1, swapchains 1, descriptor sets 66 and staging cache are constant in OFF and ON: nothing else grows per frame.
+- **Fix (CHI_C761=1, runtime getenv, default OFF; CHI_C761_LOG=1 = one 'C761 vk' line per s, test aid, not in probes):** c761_take() hands out buffers of a list per
+  epoch pool (C761_MAX 64), a cursor per pool; c761_reset_pool() (both reset places) rewinds it; c761_forget() at pool creation and vk_renderer_shutdown.
+- **Lifetime / threads:** the cursor goes to 0 only where the pool itself is reset: after its present fence (c205_pool_wait) or with the queue idle
+  (vk_gpu_sync_internal), so a buffer is never begun while pending. All users run on one thread at a time (the C225 GPU worker, or the main thread behind
+  GR_FENCE), the same thread that called vkAllocateCommandBuffers before, so no lock; async present (PSX_C225_VK_ASYNC_PRESENT) is recorded by the worker
+  and ends the epoch there (c205_epoch_end -> c205_pool_wait(next pool)). If 64 buffers of one epoch are used up without a present / sync (skipped presents, PSX_C647_NOBLOCK),
+  c761_take drains the queue and resets THIS pool only: no ring cursor, staging or descriptor index is touched, so a caller in the middle of a batch keeps its
+  vertex offsets (vk_gpu_sync_internal may move them). Lists live and die with the pools: renderer restart / fallback cannot see stale handles. Device loss: unchanged
+  (waits return, pools are destroyed with the device; not forced in a test).
+- **Slopes, same exe bbf4a325, probe 69 package + run_env, 2x, Extra draw, VK unless named, hidden window (samp.py; MB/s, least squares after 60 s):**
+  menu OFF +1.329 / ON +0.100 (350 s); in game Chicago night standing OFF +1.598 / ON +0.000 (580 s; OFF 3059 -> 3988 MB); OpenGL in game OFF +0.060 / ON +0.064 (400 s);
+  ON long run 76 min, 8 cities day / night, 2906..2918 MB after warm-up, slope +0.001, 0 new buffers, lists 1 + 1 (OFF for comparison = #287's FA1 2923 -> 7706 MB in 66 min).
+  Validation layer park runs OFF +2.02 / ON +0.17 (warm-up), 180 s.
+- **Handles / GPU memory:** process handles 550 -> 541 (falls, not a leak) in OFF and ON, GDI 22, USER 34-36; GPU dedicated 46.7 MB constant (OFF and ON), shared 21-27 MB, OpenGL 59.6 -> 50.8. The
+  growth was host private bytes only; neither handles nor GPU memory grow.
+- **Safety runs:** Khronos validation layer (VulkanSDK 1.4.363.0, installed locally; park runs + 25 savestate loads, 2 OFF and 2 ON): OFF and ON the same 4 message kinds, none about command buffers or pools: VUID-VkImageMemoryBarrier-oldLayout-01213
+  and vkCmdClearDepthStencilImage-pRanges-02659 / 02660 (the depth-stencil image has no TRANSFER_DST usage, init clears) and vkQueueSubmit-pSignalSemaphores-00067 (present semaphore per frame slot, not per swapchain image).
+  Both old (OFF run shows them), not touched. bcap (C761_MAX 2) + PSX_C647_STALLTEST=2000:900 + NOBLOCK under the layer: 2,412 forced drains, lists 2 + 2, same messages.
+  Swapchain destroyed + created every 90 presents (private build; a hidden window cannot be resized: SetWindowPos is refused, RZon / VLrz are INVALID as resize tests): 156 times ON (layer) / 110 OFF, alive, no new message kinds
+  beyond 00067 (10 in OFF and ON alike). PSX_VK_TEST_INIT_FAIL=1 with ON (Vulkan init fails after the pools exist, the software renderer took over in the hidden copy): runs 100 s, fine. A renderer switch at run time does not exist (the option applies at start).
+- **c190 with CHI_C761=1:** chicago, havana, vegas, rio, miami VK exact + chicago GL exact (6/6, 3/3 checks each, 0 dumps).
+- **Frame times (OFF, ON, OFF, ON alternating, 4 windows each, same start spot; the other workers' soaks ran in the second slot):** paced 16.726 / 16.724 (OFF) and 16.726 / 16.733 ms (ON);
+  unpaced vblank 12.388 / 12.454 (OFF) and 12.474 / 12.399 ms (ON), worst 1 % 24.5 / 24.9 vs 25.2 / 24.7 ms, GPU worker 8.24 / 8.23 vs 8.13 / 8.10 ms: equal within the OFF-OFF spread. (The savestate load of those runs was refused by C466,
+  so it is the level's start spot, not the saved state.)
+- **Pixels:** Pixel check (present_shot, Chicago day, 2x, paused picture of one saved state, frames 99 / 101 / 102, dev overlay masked; world drawn, sheet pix_sheet.png viewed): OFF and ON show the same 2 pictures per frame (the two display buffers, identical hashes); 120 + 1,600 shots OFF and 120 + 1,600 ON: 1 and 3 odd shots, all the same native-resolution rectangle (17,537 px, x 0..479 y 0..412; one ON smaller), 3 of 4 on frames where the host stalled (overlay EMU 20-60 %); seen with the switch OFF too, so not from CHI_C761 (C764; 1 vs 3 in 1,720 each is no proof of an equal rate).
+- **Files:** shared psxrecomp/runtime/src/gpu_vk_renderer.c (default OFF, OFF path = the old allocation) + runtime_patches/c761-runtime.diff. The install-kit overlay copy is NOT edited: make_kit.py copies the tree at
+  release time, and the kit is already behind for main.cpp and the launcher files since 28.11. (gpu_vk_renderer.c was the only renderer file in step).
+- **Not covered:** AMD / Intel drivers, laptop, real window resize / fullscreen toggle, device loss, netplay (tears Vulkan down), Beetle (own device), sessions over 76 min.
+- **Ruled out (for C761):** descriptor pools, staging cache, semaphores, pipelines, images: constant counters. #287's env variants (worker / nowait / AA / async present / vsync / rewind) all keep the same begin_oneshot path.
+
+## #288 valid-frame method + C737 / C739 / C741 / C754 recheck + user-issue ledger + 8-city sweep (Infrastructure #288, 30.11.-02.12.; Strategy checkup 3011; devtest/infra288: lib288.py, run.sh / lane.sh / env288.py / pre.py (port 4466, copy infra288a), tests/ (i288_probe, i288_spots, i288_snaps, i288_drive, i288_ferry, i288_lamps, i288_trace, i288_mission, i288_sky), tools/ (recount.py, spotsheet.py, pairsheet.py, snapsheet.py, drivesheet.py, snapstate.py, snaplist.py, snapjobs.py, routes.py, cont.py, water_rev.py, ledger_base.py, make_ledger.py), out/, sheets s1_* .. s5_*, ledger.tsv; no game code changed)
+- **Why earlier test frames showed a smeared car and stale pixels (question 1, answered):** FUN_8003A270 (PVS decode) fills a zero
+  visibility row when regions_unpacked[slot] (0x800A8024) is not the region asked for or loading_region[slot] (0x8009728C) != -1 ->
+  no ground / buildings, Driver 1 never clears the frame -> old pixels + car ghost. CheckUnpackNewRegions 0x80039978 only unpacks the
+  NEIGHBOURS of the current region within 17 cells of its border (player 0; REDRIVER2 map.c the same, 18), the current region itself only at
+  a level start (ControlMap current_region == -1). A long teleport never loads the target; session.ensure_region's repair needs the removed
+  debug commands pause / continue (C767). Proof Chicago VK (s1_probe_chi.png): teleport 3 of 5 poses undrawn, walk-in 5 of 5 drawn; state
+  test and magenta count agree. Real play: the same state test on 338 in-level user snapshots (probes 50-67, ram.bin): 1 camera region
+  missing = probe 53 M6 cutscene (C453, fixed + ON); in #288's real drives (18.6 M units, 8 cities) 0 frames.
+- **Valid frame (rule after Strategy's check 01.12.):** VALID = region state clean for the camera cell and the view wedge (2 / 5 / 9 cells
+  ahead, +-0.55 rad at 4 / 8 cells), no area mismatch, camera within 6000 of the car, car on the pose, native undrawn pixels (magenta
+  DRAWENV clear, native raster) <= 20 / 1000 below and above the middle; HOLE = state clean but more undrawn (never a pass); INVALID =
+  anything else. Use the NATIVE magenta count: on Vulkan the clear can land after the sky (C768). Placement = walk-in (held hops of
+  <= 15000, each waiting for the engine's own neighbour unpack) or a level started at the spot. Minimap tiles are stale after hops (judge
+  the minimap only on continuous drives).
+- **C741 (m62 vs v2, same exe / env / pose / renderer):** VK valid m62 / v2: Chicago 14 / 15 of 16, Havana 16 / 16 of 18, Rio 9 / 9 of 16,
+  Las Vegas 1 / 1 of 4; GL samples the same. No visible gain except Rio (307500,-135000) roadside hole 206 -> 113 / 1000; regression C765
+  (Havana quay seam lines); unchanged holes Las Vegas lake trench (209 / 288), Rio (19500,-153000) / (232500,-285000) / inside blocks.
+  Reverse question: offline (c741 data) v2 adds water on D2 ground cells Rio 175 / Havana 91 / Chicago 158 (under the ground) and on void
+  map-land cells (mostly > 25k from roads); 17 road views towards the nearest clusters show no water on land; Rio (375000,72000) stays
+  sand, (76500,579000) pavement, Havana (579000,21000) = C765.
+- **C737:** free roam ferry 1, user's deck pose, walk-in: VK 40/40 + GL 39/39 valid over 2 bob cycles, car y range 112 / 109 vs deck 116 / 114,
+  err <= 6, drift <= 39, driven off; M16 ferry 2 crossing rides the deck (mission script, 1 run). No AI car on the deck tested.
+- **C739:** Havana docks special (runtime model 5 = flatbed; at the start area model 5 = VW bus): row 5 brake 597 / backInd 583 -> 511 / 511
+  (v2); night rear frames like for like show the lamps moved onto the chassis. The C245 aid swap draws the truck as shards for seconds
+  (aid artefact, not used). Packs + Las Vegas not fixed = C766.
+- **C754:** OFF / ON at 32 random street poses x 4 headings per D2 city: identical (124 / 128 valid; 4 HOLE = a closed Havana block at
+  (454876,360221): D2 has no surface there, REDRIVER2 draws nothing either, the drive-in stops at the hedge in both games - not reachable).
+- **User snapshot replay (step 4):** 251 user snapshot spots (probes 50-67, D2 cities + Miami, deduped) replayed at the snapshot's car
+  pose / camera heading: 245 VALID, 6 HOLE (Rio canyon / closed blocks / M1 stall alley), 0 INVALID; pairs s4_<city>_<tod>_<n>.png. Snapshot ->
+  C-row map snap2row.json (160 linked). Verdicts in ledger.tsv (PASS only where the user's view is reproduced).
+- **8-city sweep (step 5):** pad-only autopilot (u2/autopilot Pilot on Driver 2's road graph, 16 s per district, walk-in between) Chicago /
+  Havana / Rio / Las Vegas day + night, D1 cities exploring drives 260 s: 18.6 M units, 0 camera region missing while driving (a few
+  1-2 sample area switches in progress), 0 undrawn frames except 2 near-corner wedge frames (C255 / C241 class), 0 real single-frame
+  flicker in 700+ bursts of 13 native frames (flags = minimap flash, passing poles, HUD). Minimap white for 1 frame when a pursuit ends
+  (also in a user probe-64 snapshot) = Driver 1 behaviour, not checked against the disc.
+- **Nightmare 'cap 12 got 20' (#286 question):** intended: cap = NM_SLOTS 24 unless CHI_C88_NM_CAP (unset in probe 69); runner expectation stale.
+- **Not covered:** sounds (no WAV checks), on-foot views, pause map, rain, chase reliability counts, motion-only issues (popping, light
+  flicker), Driver 1 cities beyond the 260 s drives, OpenGL beyond samples.
+
+## #287 deep-checkup soak on probe 69 (Worker #287, 30.11.-02.12.; brief devtest/_strategy/checkup_3011_brief.md; devtest/infra287; no code changed)
+- **Base:** exe 63908e53 (devtest/infra285/gen/build, pinned) + package as synced + full probes.json 'd2 cities 69' env + run_env
+  (env287.py, nothing added); copy devtest/infra287s, port 4467, one instance, slot.py, headless hidden Vulkan / OpenGL (DT_HIDDENVK),
+  SDL dummy audio. Controls on probe 67 (devtest/infra274/build 39d903ab + its env). Test aids used and named per row: felony word
+  (cop chase), damage word = max (wreck), teleport (pose), D1 ladder words (flat / answerphone), CHI_U2_TEST_WIN=100 (story / saves),
+  rewind via the debug server, Select Mission.
+- **Harness:** soak287.py (#163's soak163 + mon287.py monitor + modes287.py modes: freeride / switch / mfail / story / d2saves / d1story /
+  abuse / idle / memshow / memreg / mempeek / seaspot / cardback / m33), chain.sh + all*.sh queues, memguard.py (Strategy cap 8 GB
+  private / 4 GB free RAM: never fired), runtab.py / mktable.py / codeown.py / memsum.py. Every 5 s one CSV row (out/TAG/soak.csv):
+  frame + vsync, heap end 0x80097098, primitive buffer use (0x80097530), spool queue, peds / cars / Extra-draw object list, replay tape
+  pointer bounds, host working set / private / handles / threads / CPU / free commit, SPU tap frames, XA sectors; every 2 min deep:
+  code words 0x80010000..0x8007FFFF, kernel 0x80000000..0x8000FFFF, VRAM 64x32 tile hashes, SPU voices, dispatch / audio stats; a
+  random-moment screenshot pair with a valid-frame test (stale tiles after a camera move / one colour = INVALID).
+- **Time (soak_table.csv, 360 rows):** 23.4 h of boot time in 35 boots: Vulkan 6.8 h, OpenGL 16.5 h (the Vulkan share is small on purpose:
+  C761 leak cap), software 0.1 h. By city / mode: D2 missions 8.6 h (story M1-M32 + M33 loop 6.0 h, 37 missions x3 fail / retry 1.8 h,
+  saves 0.8 h), Chicago 2.1, Rio 1.2, Vegas 1.1, Havana 1.1, Miami 0.6, LA 0.6, SF 0.5, NY 0.5 h free ride (day + night, Extra draw on,
+  plus 4 D2 cities Extra draw off 1.0 h), abuse 4.6 h, menu / attract demos 1.7 h, D1 Undercover 0.3 h.
+- **Replay exactness:** c190_replay all 8 cities (VK, Extra draw) exact 8 / 8, 0 dumps (res_c190.txt).
+- **(a) Crash / freeze / corruption:** 0 crashes, 0 FAIL-FAST / fatal / unknown dispatch, 0 hang dumps, memguard 0 stops. Every soak
+  anomaly has an owner (list below); 'stuck' / 'BAD' rows were harness faults, each traced and re-run.
+  - Code words: 625 unique changes over 15 runs, 0 unowned: 609 = exact address literal + value literal in the writing plugin's own
+    table (c204 rest / lock / flat blocks 0x8001BD40 / 0x8001E0C4 / 0x8001E698, c492 0x8003F658 x141, c565 0x80057BE8.., c604
+    0x800281C8 x42, C751 0x80027F08 x9, driver_chicago 0x80060AD4 C274 bitmap, 0x8004EDE0 sky immediate, c335, c364, u2_c448,
+    u2_cutplay), 12 = inside c492's 141-word function block, 4 = C603's computed slti immediate at 0x80042C08 (value = 50 - ground
+    height). IDg 410 vs ABg 0: IDg's baseline was the menu, never reset, and the attract demos load D1 and D2 levels (every plugin
+    group flips); abuse resets the baseline at each level start and samples only at the menu = no comparison made (coverage gap, not
+    a clean result).
+  - Kernel words: 0x8568..0x85D0 = the BIOS exception stack (handler at 0xDC8 loads sp from 0x6CF0 = 0x85D8); 0xE200..0xE280 = TCB 0's
+    register save area (TCB table 0xA000E1F4, 0x300 B, from 0x110); 0x867C = FCB table (0x8648..0x8908, from 0x140). OPEN: 0x7264
+    (0 <-> 1, 2 runs) and word 0x0 (C771).
+  - INVALID frames 24 of 202 shots (viewed as one sheet): 18 in level runs with a harness teleport before them (smeared / undrawn
+    world = #288's teleport effect, plus one Tanner-on-sea frame at Rio petrobras); 6 without a teleport: 4 Chicago night frames with
+    a static skyline (test false positives, the world is drawn), 1 all-black frame right after a rewind to game frame 0 (load fade, the
+    next sample drew at 30 fps), 1 Tanner on the open sea in Rio (C770). Plain shots without a teleport: 67 VALID, 0 smeared.
+  - Audio: 55 captures, 16 silent, all 16 at the end of a replay or on Game Over (state words); 0 silent in live play; SPU tap frames
+    advanced in every 5 s row of every run.
+  - FPS / decay: game fps 28-30 in the first and last 10 min of every run; vblanks 58.4-60.0 / s; OpenGL CPU flat (GL1 62 -> 64 %, 137
+    min), Vulkan CPU rose in 3 of 4 long runs (FA1 80 -> 97 %, LV1 93 -> 118 %) - with C761's growth, recheck on bbf4a325.
+  - Peaks: spool queue max 38 (D1 mission; guard 24 / overflow 48), peds 0..20, cars <= 22, Extra-draw object list <= 400 / 4096,
+    tape pointer inside 0x801FAB00..end in every row, handles flat (GL 445-457, VK 538-551). Primitive buffer: Extra draw <= 48 % of
+    0x50000; without Extra draw Las Vegas night 0x1C8AC = 95 % of 0x1E000 (random-moment sampling: real peak may be higher; risk).
+    Heap end: NY day Extra draw 0x1F704C = 7 KB under the DTM 0x1F8BBC (C760 class); D2 cities 0x1D1AAC..0x1EFD34.
+  - Host stalls: 46 'C473 host stall ended: no freeze dump' (100-400 ms) + 4 'C412 main thread away 7-8 s' at level loads while other
+    workers' builds / instances ran: no dump, game went on.
+- **(b) Memory growth = C761 (moved to #289, fixed there CHI_C761=1 exe bbf4a325; these numbers are the 'before'):** Vulkan private
+  bytes +1.18..+1.30 MB/s in every run (menu 1.3, game 1.2; FA1 2.9 -> 7.7 GB in 66 min, FB1 -> 7.85 GB, SWv -> 7.2, LV1 -> 7.0, AB1
+  -> 5.9, DSv -> 4.3); OpenGL +0.000..+0.013 MB/s over 40-182 min (GL1 2889 -> 2935 MB in 137 min, STg / STh 180 min each flat);
+  headless +0.06. Same with rewind off, PSX_C205_VK_NOWAIT=0, PSX_C225_VK_WORKER=0, antialiasing off, PSX_C647_NOBLOCK=0, PSX_VSYNC=0,
+  PSX_C225_VK_ASYNC_PRESENT=0, implicit Vulkan layers off, probe 67's exe + package, hidden or shown (off-screen, no taskbar).
+  VirtualQueryEx: one RW heap region grows ~20 KB per vblank; its content = driver objects (vtables in nvoglv64.dll, ~95 of each
+  kind per 2 MB = one set per vblank).
+- **(c) Saves:** DSv (Vulkan, one boot): 8 / 8 saves read back with BOTH parts (Driver 1 ladder {14, 54, 1} + U2SV next 2 / 3 / 4 / 5,
+  one U2SV, checksum valid), 5 / 5 loads continued (D1 flat with the ladder 3 / 3, D2 next mission 2 / 2). DS0-DSh: harness faults
+  (card held DS0's file -> Overwrite dialog; flat Quit asks 'Are You Sure?' with NO preselected; stale end-menu labels read as
+  'Mission Complete' after M2 failed; flat check used the mission word) - each viewed and fixed, never a game fault.
+- **D1 Undercover (D12, Vulkan):** ladder aid steps 1:0 / 7:0 / 54:1 -> flat 3 / 3, answerphone 3 / 3, beta garage every stop
+  (6 glides) 3 / 3, missions 1 / 4 / 15 started, fail -> Try Again 3 / 3; step 110:2 goes into an FMV (no flat: expected).
+- **D2 missions:** M1g (OpenGL) 37 missions x3, fail + retry; STh story M1 -> M32 (29 missions, FMV batches, city switches) in 25
+  min, then M33 never passes = C769. 170 / 170 'M1 failed -> Retry Mission' in STg (WIN=900 = M1's 30 s timer: harness).
+- **Abuse (AB1 VK 27, ABg / ABw2 / ABw67 GL 45 each):** pause mash, menu mash, quit during load, cutscene skip mash, Quick Replay
+  mash, rewind in the menu / on Game Over / across a level load (rewind -50 lands in the previous level's frontend, game recovers),
+  pad mash: 162 / 162 scenarios alive, rewind 126 / 126. ABw 'stuck' = harness: the mash picked Save Replay; the card screen answers
+  (CB1b / CB2vb probe 69 GL + VK 12 / 12 visits, CB67b probe 67 6 / 6: up at once, vblank running for 60 s of waiting, one TRIANGLE
+  leaves it in 3 s, C360 'snapshot held' released every time ('closed: heap + VRAM restored'), Exit to the menu 6 / 6); my recovery
+  pressed START, which confirmed Save Replay again (log: 5 open / 4 close, vblank 60 / s across the 4 dumps).
+- **Not covered:** take-a-car on foot (harness reached no car: 0 / 13 tries), El ride = pose onto a carriage only, ferry 2 rides,
+  D1 missions finished (only start / fail / retry), save / load on OpenGL, the Vulkan long run after C761's fix, laptop / paced timing.
+- **Harness lessons (runner):** wait for an outcome by the game log ('C351 mission N complete / failed'), not by end-menu labels
+  (they keep the old menu's text); the flat's Quit asks YES / NO with NO preselected; Q.apt_up's mission-word test fails after a Driver
+  2 session; Save Replay = card screen, leave with TRIANGLE (START re-confirms the row); test cards start empty for new-save flows;
+  Rio's package start ignores START2 (CHI_START_RIO); lane runs and chain runs on one port collide (pre.py retry).
+
+## #291 C769 Driver 2 M33 'Caine's Cash': the limo pinged in out of range with Extra draw (Infrastructure #291, 02.12.; Strategy brief; devtest/infra291: run.sh / pre.py / env291.py (probe-69 env + run_env, port 4468, copy infra291c), lane.sh / lane2.sh, list*.txt, tests/i291_m33.py (Select Mission 33, no cheat, no pose: ping-in facts + PHASE idle / drive / FINISH), tests/i291_sweep.py (u2_sweep with its JSON redirected to out/), out/ (res_*.jsonl, lane.txt, m33_lead.json, sweep_on / off.json), mkbuild.sh, gen/ (private build tree: probe 69's generated C + junctions to the live tree; b769 = 5c7c76e4))
+- **Cause (proven, same exe, only the Mods option differs):** not a code change between 26.11. and 29.11. Driver 1 Pro's Extra draw (Mods
+  'extra-draw'; XDD 0x80093408 = 1, XR 0x80093404 = 13) switches on C300's forward ping ring (driver_chicago.c c300_ping_frame ->
+  c129_set_xd_ping(14, ..): a cookie inside +-55 deg of the player's heading takes 14 x 2048 instead of Driver 2's 8 x 2048, default ON since
+  #96, 10.11.). The limo's PingInCivCar(666) (u2_plugin.c u2_limo_pingin -> c129_pingin) ran through the same ring: M33's start faces the
+  limo's cookie, so it pinged in at road 0x1a6 (194292, 222462) = 29958 D2 instead of road 0x102 (185086, 231742) = 17048 D2. KEEPCAR
+  (C356) lets a mission car go when Driver 1 despawns it beyond Driver 2's 24000 (civ_ai.c CheckPingOut) -> core f96 'car 8 pinged out
+  beyond D2's 24000' -> 'Failed, you let him get away.'. Probe 69 exe 63908e53, M33 idle: Extra draw ON 29958 / f96 fail, OFF 17048 / runs
+  on (f453). History (every runner game.log with a limo ping since 10.11.): 28 logs without Extra draw = 0x102, all 10 logs at 0x1a6 have
+  Extra draw (2 more with Extra draw at 0xef 15.2k: c315_hud, other heading). Test runs had Extra draw off until the probe packages started
+  carrying the user's settings (28.11.) / RUNNER_XDRAW=1 lanes; the user plays with it on, so probe 67 (0.2.0) and 69 fail too.
+- **Driver 2 (REDRIVER2 src_rebuild/Game/C):** mission.c MRCreateCar: car target type 2 -> PingInCivCar(666); civ_ai.c PingInCivCar: cookie
+  angle (cookieCount * 4096) / 44, ring RSIN / RCOS x PINGIN_DIST_MULT 8 x 2048 round the player (REDRIVER2's '[A] make limo ping in closer'
+  1024 is not Driver 2's: #87), lane 1; CheckPingOut 24000. Only M33 has a type-2 car target (u2_missions.blk, all 37 missions).
+- **Fix CHI_C769=1 (runtime getenv, default OFF):** u2_limo_pingin sets c129_set_c769(c769_on()) around its c129_pingin; c129 core
+  (d2civ_ctrl.cpp c129_pingin_place) skips C300's forward ring, C436's near ring and C436's cookie start while c129_c769 && c129_limo_ping
+  -> the limo pings in on Driver 2's own ring. Every other ping-in unchanged (the flag is only set inside the limo call). Files:
+  chicago/c129/d2civ_ctrl.cpp, c129_plugin.cpp (c129_set_c769), compat.h, chicago/u2/u2_plugin.c. Host-only like C129 (M8: the mipsel core
+  takes the same flag). Cosmetic trade-off (accepted by construction): with Extra draw the limo can appear at ~17k ahead in view (Driver 2's
+  own ring; any spot past 24000 is a fail).
+- **Tests (b769 5c7c76e4, probe-69 env + run_env, Extra draw ON, hidden, silent, one instance, port 4468; Select Mission 33, no cheat):**
+  A/B same exe: switch OFF 0x1a6 29958 D2, f96 'pinged out' + 'Failed, you let him get away.' (1 / 1, = the bug); ON 12 starts (9 VK + 3 GL):
+  limo at 0x102 (185086, 231742) = 17048 D2 in 12 / 12 (Driver 2's ring, = the no-Extra-draw spot), fail by itself 0 / 12. Idle to core
+  f907-917 (30 s): 7 / 7 running (limo 17k -> 10.7k -> drives away, 28k at f883; no ping-out). Pad-only drives (u2/autopilot Pilot +
+  an offroad.py lead-in out of the walled start yard, R1 siren, UP + TRIANGLE, Tanner walks to the door): 5 runs: 3 caught the limo + it
+  pulled over for the siren + Tanner took it (T0 done; the 1st without any aid at f3137, inside the real 120 s timer (f3600), two with the named
+  aid CHI_U2_TIMESCALE=2 at f5435 / f2464); 2 INVALID (harness: Pilot.drive waited behind a standing car until the timer ran out; one counted
+  the police car as 'got in' - both fixed in the test: unstick manoeuvre + T0-done check). Finish: 2 / 2 complete by the mission's own
+  logic (state 5; after the limo the fin_rio.m33 pose aids at T3 (cutscene 1, 'Get out of there.') and T6 = TRICKS.md, named in each
+  row). Screenshot viewed: limo_stopped.png (ON, VK, Extra draw: the black limo pulled over at the kerb ahead of the police car, siren on,
+  world drawn).
+- **Other Rio missions (only M33 has a PingInCivCar(666) car target; M31-M40 all use ordinary PingInCivCar traffic):** i291_sweep (u2_sweep,
+  Select Mission, 15 s each, Extra draw) M31 M32 M34 M35 M37 M38 M39 M40, ON vs OFF: 18 / 18 checks each, same start / heading / timer /
+  cops / weather / car / first messages (only the sampling frame and M38's C437 random chase stream 5 vs 6 differ; M38 / M40 fail idle in both).
+- **c190 with CHI_C769=1 (CHI_C634=1 from probe 69's env, Extra draw, VK):** chicago, havana, vegas (DRIVE=10), rio (DRIVE=6), miami 5 / 5 exact (3 / 3 checks each), 0 dumps.
+- **Not covered:** a human player's pace (the harness pilot is slower than a player: TIMESCALE named), the mansion / T6 legs by real
+  driving (pose aids as fin_rio), REDRIVER2 side-by-side run, laptop, Extra draw OFF with the switch ON (the ring is Driver 2's there
+  anyway: C300 inactive), D1 cities (no limo), M33 after a Retry (fresh starts only).
+
+## #292 probe 'd2 cities 70' = probe 69 minus C741 v2 (levels m62 + C739) + C758 / C759 / C761 / C769 (Infrastructure #292, 02.12.; Strategy brief; devtest/infra292: conv292.py (levels), cmp292.py / cmp292.txt (offline level check), mkexe.py (private exe_patches apply), regen.sh + gen/ (private generate + build; junctions to the live tree), build70/ (PINNED build copy), mkentry.py / entry70.json / what70.txt (probes.json entry), env292.py / pre.py / run.sh / lane.sh (port 4467, copy infra292c), chain.sh / one.sh / soak292.py / modes292*.py / mon289.py / samp.py / summ.py (= #289's soak + sampler, copy infra292s; FR_DRIVE_ONLY), fr2.sh, tests/ (i292_m33 = #291's, i292_spots = #288's, i292_start, i292_drive = #288's drive with NOSHOT), lib288.py, mksheet.py, p70_sheet.png, quay_crop.png, out/)
+- **Levels:** work/var_p70_{chi,hav,rio,vegas}_{day,night,xd_day,xd_night}.lev (16) = recipe-62 level env + CHI_C673=1 (byte-identical speed path)
+  + CHI_C739=1, no CHI_C741* (conv292.py; ENV292 line at the top of each devtest/_out/logs/*conv292* log). Offline (cmp292.txt): .lev byte-identical to
+  var_m62_* 16 / 16 (so every lump equal; C741 v2's water cells absent), sidecar sets equal, the only differing files are .cos.bin (Chicago 7 B,
+  Havana 10 B, Rio 2 B; Las Vegas none = C766) and .spc.bin (2-6 B) = the C739 lamp rows, and those two files equal probe 69's v2 files
+  16 / 16 (C739 separated cleanly from C741 v2: C741 lives in .lev / .hrt only).
+- **Exe:** exe_patches.py disc/SLUS_008.42.orig --apply devtest/infra292/exe/SLUS_008.42 with probe 69's package env + CHI_C758_EXE=1 =
+  **f259fb3e** (= #286's exe758; the same env without C758 = 07cb5627 = probe 69's input, so nothing else moved). Private generate
+  (seeds = probe 69's incl. the 7 c754_seeds) -> generated C = #286's gen758 56 / 56 identical; build (ninja -j4, build slot) from the live
+  tree (C761 gpu_vk_renderer.c, C769 c129 / u2_plugin.c; source snapshot before / after: 0 changed) = **exe 6f5fbe3609a8191cd14914e6e53b469f**,
+  run_env names CHI_C754 / C758 / C759 / C761 / C769 present. PINNED: devtest/infra292/build70 (exe, assets, bios, mods, shaders; mods/packages =
+  probe 69's) + devtest/infra292/exe/SLUS_008.42 (CHI_PATCHED_EXE) while probe 70 exists.
+- **probes.json 'd2 cities 70':** = 'd2 cities 69' with the 16 levels -> var_p70_*, env + CHI_C758_EXE=1, CHI_PATCHED_EXE -> infra292/exe,
+  run_env + CHI_C758 / C759 / C761 / C769 = 1 (C754 / C756 / C757 / C737 / C634 kept; 267 names), build devtest/infra292/build70, exe_md5 pinned,
+  settings_seed vulkan, slot / menu / extra_bats as 69, no test aids. probes.py verify PASS.
+- **Gate (build70, probe-70 env + run_env exactly, Extra draw on (RUNNER_XDRAW), hidden + silent, one instance, port 4467):** c190_replay exact
+  chicago / havana / vegas (DRIVE=10) / rio (DRIVE=6) / miami VK + chicago GL 6 / 6 PASS (3 / 3 checks each), 'vulkan: C761 work command buffers
+  reused' logged. M33 (i292_m33 = #291's, Select Mission 33, no cheat, no pose; log aids CHI_U2_LOG / C204_LOG of the u2_mission harness) idle to
+  core f906-918 VK 3 / 3 PASS: XDD 1 / XR 13 (Extra draw on), limo at road 0x102 = 17048 D2 from the start, state 1, no 'pinged out' / 'Failed'.
+  Day starts (Take a Ride, level started = no pose; #288 valid-frame method: region state of camera cell + wedge, native magenta, camera <= 6000,
+  3 held camera turns re-checked) Chicago / Havana / Rio / Las Vegas 4 / 4 VALID (native undrawn 0.0-1.4 / 1000). Havana quay (579000,21000)
+  h166 (walk-in, i292_spots): VALID, no blue seam line (n + r1-r3); same pose #288: m62 none, v2 = the C765 line (sheet p70_sheet.png row 2,
+  zoom quay_crop.png). 0 dumps in all 14 runs.
+- **Memory (VK, Extra draw, Chicago day, samp.py private bytes every 10 s):** run FR10 (soak292 freeride, FR_DRIVE_ONLY): the random-heading drive got
+  stuck at t 219 s (car stood the rest) = a standing in-game run: slope -0.001 MB/s (120..721 s, 2904 -> 2903 MB). Run FRD (i292_drive = #288's
+  pad-only u2/autopilot Pilot on Driver 2's road graph, 21 districts, walk-in between districts = pose aid, NOSHOT): 2.03 M units, 0 stucks, 2 core
+  region-state rows of 2773: slope -0.000 MB/s (120..711 s, 2903 -> 2903, max 2909), handles 549 -> 542, GPU dedicated 46.7 flat (probe 69 OFF:
+  +1.6 MB/s, #289).
+- **Sync:** probes.py sync --only "d2 cities 70" (build slot) -> <OneDrive Desktop>/Driver Probe Tests/d2 cities 70: exe md5 = pin, all three bats carry
+  the 267 run_env names exactly once with the entry's values (first-run bat + CHI_C653_FRESH), 0 aids, settings.toml renderer vulkan, quick-city-select
+  absent / not default. Package vs probe 69's: 526 / 526 files, 31 differ = 16 level assets (= var_p70_*), Havana / Rio .hrt (= probe 68's), 4 slot.bin
+  (= probe 68's), 4 city.json, manifest.toml (5 C754 [[patch]] words moved by C758: G754 / W 0x800935F0 / F4 -> 0x80093944 / 48 + level sha256).
+- **Kept:** probe 68's var_m62_* and probe 69's var_infra283_v2_* levels (user may still play 68 / 69), infra285's pinned build.
+- **Not covered:** M33 chase / finish on this build (#291's b769 did it), GL M33, Driver 1 cities beyond c190 Miami, night starts, laptop, sessions over
+  12 min on this exe (#289's 76 min ON run was on bbf4a325), C759 foam on screen, C758 has no visible case (as #286).
+
+## #293 C762 easier first setup: P1 honest basics + P2 guide look A + one-exe zip; release candidate kit 0.3.0 = probe 70 (Infrastructure #293, 02.12.; Strategy brief + 'release-bound' update; devtest/infra293: tools/ (mksnap.py, mkrel.py, mkdefaults.py, mkreadme.py, mkbuilder.cmd, pipeline.sh, walk293.py, sessions.py, sheets.py, unit293.py, zipsim.py, cmppkg.py, cmplev.py, livediff.py, cc_check.py), rel70/ (probe-70 release content, helper report.txt), relc762/, repo/ (private release snapshot, local commit only), builder/ (release builder root), kit/, shots/; port 4461, hidden + silent, no download, nothing pushed)
+- **Switches (runtime, read once, default OFF in the shared source; ON in the release kit through its defaults.env):**
+  - `CHI_C762_FIX=1` (P1, every guide): identify() refuses a cut-off copy (bin sectors more than 150 short of the ISO volume
+    size at PVD+80, or no sync bytes on the volume's last sector; complete copies: sectors = volume blocks, measured 3 / 3 discs)
+    'This copy of Driver is incomplete: the file holds only 59 MB, but a complete copy is 747 MB'; backend / bootstrap name a full
+    disk (errno 28, WinError 112 / 39, a failed child with < 1 GB free) 'The disk is full: drive D: has only X GB free ...'
+    instead of 'check your internet connection'; 'really close?' while tools / Prepare run (both SDL quit events ->
+    c6::c762_hold_close()); SetThreadExecutionState(ES_SYSTEM_REQUIRED) while building, not while paused, the thread's
+    previous state restored after (SDL keeps ES_DISPLAY_REQUIRED there: 0x80000002 -> 0x80000003 -> 0x80000002); status 'Checking
+    your game...' instead of a green 'Ready to play' while the check runs; 'Next' on Prepare not offered while it is due; the
+    shell's first setup (no ROOT/game exe yet) needs all three discs, no 'Skip (Driver's cities only)' (user decision 3; an install
+    that has a game keeps its old rule); a right disc sorted into another step clears the step's old red error; main.cpp sets
+    D1P_C762_P1_FRESH when settings.toml has no player-1 device -> the launcher gives player 1 the first plugged-in controller
+    (also hot-plugged later; a saved choice is never changed); tools-folder rename retried for 2 min on WinError 5 (measured once
+    on a fresh walk: 'Access is denied' right after unpacking 800 MB of build tools).
+  - `CHI_C762=1` (P2, the shell in install mode only): launcher_c762.inl = look A: header with the route bar (Start -> Discs ->
+    Build -> Drive, travelled road yellow, stops clickable when reachable), Start (3 steps + 'Your PC': Windows, free space,
+    internet need, Vulkan), Discs (three drawn disc cards, drop files or a folder anywhere, 'Choose files...', 'Look on this PC' =
+    Downloads / Desktop / Documents known folders + removable drives, cloud-only files skipped, reparse points not followed, 90 s
+    cap; 'What you need instead' card; help popups 'I only have the discs' / 'Where is the number'), Build (tools if missing ->
+    game -> cities; percent, part i of N, running time + time left from the city progress rate, 16-part bar, Pause = NtSuspend /
+    NtResume of every job process, 'Slower, quieter PC' = job priority limit IDLE, 'Close, go on later'; checklist Tools / Game /
+    4 cities / cars from the backend's new '@@PARTS' / '@@PARTDONE' lines; tools/state/c762_build.wanted = an unfinished build
+    goes on by itself at the next start), problem page (disk full / no internet / other; Try again; Copy report = clipboard,
+    install folder + user name replaced), Drive (PLAY, controller line, 'Good to know'). The BIOS step is gone (free BIOS; own BIOS
+    stays in Settings). No 'play Driver while it builds'.
+  - Test aids only: CHI_C762_SCAN_DIRS, D1P_TEST_DISKFULL=tools|prepare, LNG_SCRIPT c653:c762:* incl. until:ready|fail|tools|
+    game|cities|parts:K|scan|checked (launcher_debug_repeat()), D1P_STUB_TEST_OUT.
+- **Files (shared, all inert with the switches off):** recomp-ui launcher_c653_core.{h,cpp}, backends/imgui/launcher_c653.inl,
+  launcher_c762.inl (new), launcher_imgui.cpp (2 quit lines), launcher_debug.{c,h} (repeat hook); psxrecomp main.cpp (P1-fresh
+  flag, no log line: psxrecomp rule 3); driver_personal/install/backend.py (C762 texts, replace_dir, @@PARTS, exe_env.txt also in
+  game_code_key), bootstrap.ps1, make_release.py (--layout c762 --cc --installer), setup/Install Driver 1 Pro.bat (CRLF; 'please
+  unzip first' when setup\install.ps1 is missing), install/stub/d1p_start.c (new).
+- **Zip layout (user decision 4):** make_release --layout c762 -> `Driver-1-Pro-<v>.zip` = `Driver 1 Pro.exe` (17 KB stub, llvm-mingw
+  of the pinned tools, GUI, UCRT) + `README.txt` + `Driver 1 Pro files\` (the update-safe C711 content: no game.toml / bios.cfg /
+  version.txt, + driver1pro_defaults.env so the SHELL has the shipped switches (#290 defect: only ROOT/game had them) + the files
+  list). The stub starts 'Driver 1 Pro files\Driver 1 Pro.exe' (same arguments, that folder as working folder) and ends; the
+  launcher is unchanged and finds everything next to itself. Inside the zip (Temp1_*.zip / .zip\ / 7z path): 'Please unzip the
+  download first ...'; without its folder: 'The folder ... is missing'; unzipped over an older one-folder install with a built
+  game: starts that game with DRIVER_RECOMP_PROJECT_ROOT / _BUILD_DIR as the old shell did (that install is not updated). The
+  Quiver asset keeps the C711 one-wrapper layout (unchanged); the Installer zip only with --installer.
+- **Release content = probe 'd2 cities 70' (helper report rel70/report.txt):** defaults.env = probe 70 run_env 267 + CHI_C634 +
+  CHI_C762 + CHI_C762_FIX (269 keys; gen_defaults DEFAULT_PROBE 70, EXTRA); install/exe_env.txt CHI_C754_EXE=1 + CHI_C758_EXE=1
+  (only these two of the 16 exe keys change the output); recipe.txt 'd2 cities 70' + chicago/recipes/d2_cities_70.json (recipe.py =
+  HEAD + 12 lines: CHI_PATCHED_EXE kept out of the package env as exe_input_md5, ensure_exe_files reads exe_env.txt; #292's 16 logs
+  re-headed in rel70/logs292); kit refreshed from the dev tree with probe 70's shaders (infra292/gen/build) = 8 + 2 files vs 0.2.0
+  (C761 gpu_vk_renderer.c, main.cpp, launcher files, launcher_debug, seeds = root seeds + the 7 c754 seeds); no source drift since
+  probe 70's build except #293's files. Snapshot = live tracked files + git HEAD for #279's stale paths + rel70 + relc762 (+ README
+  for the one-program download and the four-stop guide) + the publish repl.txt scrub; private-string check of make_release PASS.
+- **Proof (fresh simulated first install, bare environment, only the pinned download cache seeded):** builder from the snapshot:
+  tools 34 s, game: exe input **f259fb3e = probe 70's**, generated C **55 / 55 identical** to #292's; kit zip unzipped = one exe +
+  README.txt + 'Driver 1 Pro files\' (shots/unzipped_listing.txt); shell loaded 269 switches from next to itself; full walk in the
+  new guide: discs by drop and by 'Look on this PC' (3 / 3), Build -> tools -> game -> 16 parts -> 'Your game is ready' in **39 min**
+  (15:21-16:00); player-built city levels **16 / 16 byte-identical** to work/var_p70_*; next start through the top exe -> shell ->
+  hand-over -> the game's main screen (g9). Pages shot at 1366x768 + 1920x1080: 16 x 2 (shots/sheet_guide_1366.png,
+  sheet_guide_1920.png), viewed. P1 #290 defects re-tested before / after: **10 / 10 fixed** (sheet_p1_before_after.png,
+  p1_diskfull_unit.txt, p1_zip_and_stub.txt, logs): cut-off green -> refused; disk full 'internet' -> 'disk is full'; .bat in zip
+  silent (#290) -> message, stub in zip -> message; close = instant quit -> question; keep-awake none -> ON / off with state
+  restored; 'Ready to play' while checking -> 'Checking your game...'; Skip -> none in the first setup; shell without switches ->
+  269 loaded; pad -> player 1 src 1 (keyboard) -> 2 (pad); stale red error -> cleared. OFF path: the same exe without the switches
+  file = the old guide unchanged, no C762 / C670 lines. Found + fixed by the walk: tools rename WinError 5, the close question
+  staying open after the build, the OFF call clearing SDL's display flag, the info line overlapping the bottom row.
+- **For the release (Strategy):** kit = devtest/infra293/kit/Driver-1-Pro-0.3.0.zip (+ Quiver asset Driver-1-Pro-0.3.0-windows-x64.zip;
+  version '0.3.0' is my placeholder: rebuild with the real one via tools/pipeline.sh / make_release); the live tree still has the
+  #279 stale release files: tools/livediff.py lists the 20 snapshot files that must land in driver_personal before /publish-github
+  (`--apply` copies them; docs never touched) and the project-root seeds/ghidra_funcs.txt needs the 7 c754 seeds for later
+  make_kit runs. Not done: signing (unsigned, SmartScreen 'More info' -> 'Run anyway' stays in README.txt), the upload / push,
+  a real SmartScreen / antivirus check on a downloaded zip, a real full disk, real controller (virtual Xbox pad only), DPI 125 /
+  150 % on a monitor, a weak PC, the update of an existing 0.2.0 install by this zip (C711 path unchanged, not re-run), CD drive
+  (P6), more image formats (P3), C763 defaults (P4).

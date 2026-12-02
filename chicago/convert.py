@@ -27,6 +27,7 @@ import inputs
 import pvs
 import worldscale as ws
 from cityprofile import P as CITY   # M3: per-city profile (CHI_CITY, default Chicago)
+import c741_water   # C741 (#278): D2 water sweep hooks, no-op unless CHI_C741=1
 from d2cells import CellObject
 
 # D1 lump ids
@@ -1059,6 +1060,9 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
                         obj_list.append(CellObject(x, wy, z, 0, WATER_MODEL))
         print("water tiles:", len(wc))
         _VIS["cells"] = {(2 * cx + i, rows - 1 - (2 * cz + j)) for cx, cz in wc for i in (0, 1) for j in (0, 1)}   # C514
+        for _x, _y, _z in c741_water.extra_tiles(sys.modules[__name__], across, down, wc):   # C741 (#278) road-cell-aligned tiles
+            obj_list.append(CellObject(_x, _y, _z, 0, WATER_MODEL))
+        _VIS["cells"] |= c741_water.exact_cells()
         if FAR_WATER:
             fw = far_water_blocks(across, down)
             lift = int(os.environ.get("CHI_FAR_LIFT", "0"))     # test: raise the planes into view
@@ -1154,6 +1158,8 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
                     col, row = (x + half_x + ROAD_UNIT // 2) // ROAD_UNIT, (half_z - z + ROAD_UNIT // 2) // ROAD_UNIT
                     if kinds and kinds.get((col, row)) is None and not _quay_low(col, row):
                         continue                    # real street / land cell: no water over it
+                    if c741_water.blocked(sys.modules[__name__], across, down, x, z):
+                        continue                    # C741 (#278): no quay-fill water inside a house
                     obj_list.append(CellObject(x, local_wy(x, z), z, 0, WATER_MODEL)); added += 1
         print("quay fill: %d sites, %d objects changed / dropped, %d water tiles added (y %d)" % (len(sites), sum(1 for o in obj_list if o.model >= quay_rail_index(chi)), added, wy))
     C545_SPLIT.clear()
@@ -1256,7 +1262,7 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
             # C257 (#66): an object listed in n cells (big models, Rio's water tiles in 49) counted its polygons n times,
             # so cells near them got the minimum radius (Rio 36 % of road cells at 5, short / patchy draw range);
             # CHI_C257_COST=1 spreads them (each object counts once per window it fills)
-            if c410_free(obj_list[k]):
+            if c410_free(obj_list[k]) or c741_water.free(sys.modules[__name__], obj_list[k]):   # C741
                 _c410n[k] = 1
                 continue
             cost[c] += ((m.num_polys if m else 0) / len(covered_cost[k])) if C257_COST else (m.num_polys if m else 0)
@@ -2718,7 +2724,7 @@ def water_cells(across, down):
         out -= c259_hidden(out, gap, wet, kinds, across, down)
     if C410_VOIDWATER:
         out |= c410_tiles(out, across, down)
-    return sorted(out)
+    return c741_water.water_cells(sys.modules[__name__], across, down, sorted(out))   # C741 (#278; no-op unless CHI_C741=1)
 
 
 # C498 (#170, user 18.11.: 'Chicago: water under the bridges missing'): C259 dropped land-gap fills of 3-4 cells and 'inland'
@@ -3321,7 +3327,7 @@ def far_water_blocks(across, down):
                         half_z - bz * ROAD_UNIT - FAR_SIZE // 2 + ROAD_UNIT // 2))
             if C410_VOIDWATER and (any(_sk.get(k) != "water" for k in cells) or not reach0[bz + b // 2, bx + b // 2]):
                 _C410.setdefault("far", set()).add(out[-1][::2])     # a C410 plane (void / basin cells or beyond FAR_REACH)
-    return out
+    return c741_water.far_blocks(sys.modules[__name__], across, down, out)   # C741 (#278; no-op unless CHI_C741=1)
 
 
 SHORE_WALLS = "no_walls" not in EXPERIMENT and "no_water" not in EXPERIMENT and CITY.wall_texture is not None   # quay walls down to the water (984 level)

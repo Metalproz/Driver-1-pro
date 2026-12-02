@@ -29,7 +29,75 @@ static const C335W k_c335[] = {
 static int s_c335_mode = 0, s_c335_bad = 0;     /* 0 Driver 1, 1 Chicago, 2 Havana / Rio */
 static void c504_frame(void);                     /* C504 (#176): the player's Driver 1 police pack keeps Driver 1's bar */
 static void c335_frame_mode(void);
-static void c335_frame(void) { c335_frame_mode(); c504_frame(); }
+/* C751 (Infrastructure #277, 29.11., user probe 67 snapshot 153358: Chicago D2 mission 1 start, Tanner on foot, 'a big ground
+ * tile renders almost in front of the view'): the near tile routine's piece emitter FUN_80027E08 (called from the near routine
+ * 0x800287A4 for every 4 x 4 / C655 2 x 2 piece) draws a piece when the SUM of its 4 corner SZ is non-zero (C344's per-piece
+ * slot words 0x80027F08..0x80027F28: OT = sum >> 5). A piece with a corner behind the camera (GTE SZ saturates to 0, its SXY is
+ * the mirrored projection) is still drawn; FUN_80028FA4 / FUN_80028AF8 then clip it in SCREEN space against x -128 / 640,
+ * which turns the garbage corner into a huge slanted quad (user frame replay, write trace: FT4 (640,426) (640,193) (-128,292)
+ * (413,147), writer pc 0x80029434 / ra 0x80028FE4). Driver 2 (REDRIVER2 tile.c drawMesh) only draws a piece whose average
+ * SZ > 5 and that faces the camera; its PS1 GTE never hands a behind-camera corner to a 2D guard-band clipper.
+ * CHI_C751=1 (runtime, default OFF; Driver 2 cities only): the same 9 words test each corner (skip the piece if any SZ is 0 =
+ * at / behind the camera plane), then the sum / OT slot as before (sum 0 -> skip, as before). Driver 1's words in any other
+ * level. PS1-native as an exe word group (M8: the same 9 words, no cave). */
+static int c751_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C751"); v = e && *e == '1'; } return v; }
+static const uint32_t k_c751_old[9] = { 0x00481021u, 0x012A4821u, 0x00491021u, 0x00024142u, 0x104000FDu, 0xAFA80020u, 0u, 0u, 0u };
+static const uint32_t k_c751_new[9] = { 0x10400101u, 0x00481021u, 0x110000FFu, 0x00491021u, 0x112000FDu, 0x004A1021u, 0x114000FBu,
+                                        0x00024142u, 0xAFA80020u };
+static int s_c751_mode = 0, s_c751_bad = 0;
+static void c751_frame(void) {
+    if (s_c751_bad) return;
+    int want = c751_on() && d2_city() >= 0;
+    if (want == s_c751_mode) return;
+    for (int i = 0; i < 9; i++) {                            /* only Driver 1's / C344's words or ours */
+        uint32_t w = psx_mod_read_word(0x80027F08u + 4u * (uint32_t)i);
+        if (w != k_c751_old[i] && w != k_c751_new[i]) {
+            s_c751_bad = 1;
+            fprintf(stdout, "driver.chicago: C751 near piece test: unexpected word %08x at %08x, left alone\n", (unsigned)w, (unsigned)(0x80027F08u + 4u * (uint32_t)i));
+            fflush(stdout);
+            return;
+        }
+    }
+    for (int i = 0; i < 9; i++) {
+        uint32_t w = want ? k_c751_new[i] : k_c751_old[i];
+        if (psx_mod_read_word(0x80027F08u + 4u * (uint32_t)i) != w) psx_mod_write_code_word(0x80027F08u + 4u * (uint32_t)i, w);
+    }
+    s_c751_mode = want;
+    fprintf(stdout, "driver.chicago: C751 near tile pieces: %s\n", want ? "a corner at / behind the camera skips the piece (Driver 2 city)" : "Driver 1 / C344 test");
+    fflush(stdout);
+}
+/* C754 (Infrastructure #281, 29.11., user: M4 'Tailing the drop' end cutscene, the gate post over the car): gate word G754 of the
+ * exe group c754 (exe_patches.py CHI_C754_EXE=1: Driver 2's per-polygon OT slot for the plain textured object polygons of a
+ * model's sorted groups, REDRIVER2 draw.c PlotBuildingModel addPrim(ot + (Z >> 1))). CHI_C754=1 (runtime, default OFF): G754 = 1
+ * while a Driver 2 city runs, else 0 (rewritten every vblank: the boot / FMV clear of the zero block wipes it). Without the exe
+ * group the word is read by nothing. M8 host-only item: the gate writer (the level load would set it). */
+static int c754_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C754"); v = e && *e == '1'; } return v; }
+/* C758 (#286 memory checkup): G754 0x800935F0 is SHD[23] corner 0 (C102's 25 x 16 B at 0x80093480). With the exe group
+ * CHI_C758_EXE=1 the gate sits elsewhere; CHI_C758=1 (runtime, default OFF) takes its address from TS's first word
+ * 'lw at, G754(gp)' (0x80078618), so plugin and exe always agree; any other word = the old place. */
+static uint32_t c754_g(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C758"); v = e && *e == '1'; }
+    if (v) {
+        uint32_t w = psx_mod_read_word(0x80078618u);
+        if ((w & 0xFFFF0000u) == 0x8F810000u) return 0x80096770u + (uint32_t)(int32_t)(int16_t)(w & 0xFFFFu);
+    }
+    return 0x800935F0u;
+}
+static void c754_frame(void) {
+    static int logged = -1;
+    uint32_t want = (c754_on() && d2_city() >= 0) ? 1u : 0u;
+    uint32_t g754 = c754_g();
+    if (psx_mod_read_word(g754) != want) psx_mod_write_word(g754, want);
+    if ((int)want != logged) {
+        logged = (int)want;
+        if (c754_on()) {
+            fprintf(stdout, "driver.chicago: C754 plain object polygons: %s\n", want ? "per-polygon OT slot (Driver 2 city)" : "origin slot (Driver 1)");
+            fflush(stdout);
+        }
+    }
+}
+static void c335_frame(void) { c335_frame_mode(); c504_frame(); c751_frame(); c754_frame(); }
 static void c335_frame_mode(void) {
     if (s_c335_bad) return;
     int city = d2_city(), want = 0;
@@ -96,6 +164,7 @@ static void c504_bar_set(int d1) {
     }
     uint32_t xb = (uint32_t)(s_cop_x & 0xFF) * 0x01010101u;
     uint32_t x0 = d1 ? 0x40506070u : xb, x1 = d1 ? 0x70605040u : xb;
+    if (!d1 && s_c747_live) { x0 = 0x2D42576Cu; x1 = 0x6C57422Du; }   /* C747 (#277): Driver 2's Las Vegas x table */
     if (psx_mod_read_word(0x8008A8D8u) != x0) psx_mod_write_word(0x8008A8D8u, x0);
     if (psx_mod_read_word(0x8008A8DCu) != x1) psx_mod_write_word(0x8008A8DCu, x1);
     s_c504_d1 = d1;

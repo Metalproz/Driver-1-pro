@@ -21,6 +21,20 @@ New-Item -ItemType Directory -Force -Path $Root, $Downloads | Out-Null
 function Write-Log([string]$m) {
     Add-Content -LiteralPath $Log -Encoding UTF8 -Value ("{0} | {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $m)
 }
+# C762 (#293): CHI_C762_FIX=1 reports a full disk as a full disk (HRESULT 0x80070070 / 0x80070027), not as 'internet'
+function Test-DiskFull($err) {
+    if (-not $env:CHI_C762_FIX -or $env:CHI_C762_FIX -eq "0") { return $false }
+    $e = $err.Exception
+    while ($e) { if ((($e.HResult -band 0xFFFF) -eq 112) -or (($e.HResult -band 0xFFFF) -eq 39)) { return $true }; $e = $e.InnerException }
+    return $false
+}
+function Say-DiskFull {
+    $d = [System.IO.Path]::GetPathRoot($Root)
+    $free = 0; try { $free = [math]::Round((New-Object System.IO.DriveInfo($d)).AvailableFreeSpace / 1e9, 1) } catch {}
+    $msg = ("The disk is full: drive {0} has only {1} GB free. Driver 1 Pro needs about 4 GB free while it builds. " -f $d, $free) +
+           "Free up some space (for example empty the Recycle Bin), then press 'Try again'. Nothing is broken: finished parts are kept."
+    Say "FAIL" $msg
+}
 function Say([string]$tag, [string]$text) {
     Write-Output ("@@{0} {1}" -f $tag, $text)
     Write-Log ("{0} {1}" -f $tag, $text)
@@ -43,6 +57,7 @@ try {
                 Invoke-WebRequest -UseBasicParsing -Uri $py.url -OutFile ($zip + ".part") -UserAgent "Driver1Pro-installer"
             } catch {
                 Write-Log ("download error: " + $_)
+                if (Test-DiskFull $_) { Say-DiskFull; exit 1 }
                 Say "FAIL" ("Could not download Python from python.org. The first setup needs an internet connection " +
                             "(about 260 MB in total). Please check your connection and try again.")
                 exit 1
@@ -76,6 +91,7 @@ try {
     exit $LASTEXITCODE
 } catch {
     Write-Log ("bootstrap error: " + ($_ | Out-String))
+    if (Test-DiskFull $_) { Say-DiskFull; exit 1 }
     Say "FAIL" "An unexpected error happened while setting up the tools. The details are in install_log.txt."
     exit 1
 }

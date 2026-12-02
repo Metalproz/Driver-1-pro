@@ -508,6 +508,7 @@ extern "C" void c129_set_limo(int mission, int limo, int siren, int horn) {
     if (mission != 33) makeLimoPullOver = 0;
 }
 extern "C" void c129_set_limo_ping(int on) { c129_limo_ping = on ? 1 : 0; }
+extern "C" void c129_set_c769(int on) { c129_c769 = on ? 1 : 0; }   // [C769 #291] the limo on Driver 2's own ping-in ring (CHI_C769)
 extern "C" void c129_set_ping_cookie(int c) { c129_ping_cookie = c >= 0 && c < 128 ? c : -1; }   // [C353 #115]
 extern "C" void c129_limo_taken(void) { makeLimoPullOver = 0; }    // players.c: the player got into the limo
 extern "C" int c129_limo_pullover(void) { return makeLimoPullOver; }

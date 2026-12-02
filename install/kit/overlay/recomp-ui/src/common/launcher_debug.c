@@ -30,6 +30,8 @@ bool launcher_debug_active(void) { return g_active; }
 
 /* C653 (driver_personal #219): a backend may handle extra script commands (e.g. "c653:..."); additive, NULL = none. */
 int (*launcher_debug_ext_cmd)(LauncherPlatform* p, LauncherModel* m, const char* cmd) = NULL;
+/* C762 (#293): re-run the current command next frame (test scripts that wait for a state) */
+void launcher_debug_repeat(void) { if (g_cmd_index > 0) --g_cmd_index; }
 
 void launcher_debug_init(void) {
     const char* s = SDL_getenv("LNG_SCRIPT");

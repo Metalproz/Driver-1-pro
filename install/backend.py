@@ -90,6 +90,67 @@ def mb(n: int) -> str:
     return "%d MB" % max(1, round(n / 1e6))
 
 
+# C762 (Infrastructure #293, 02.12.): honest first-setup errors. CHI_C762_FIX=1 (default OFF = the old texts): a full disk
+# is reported as a full disk (errno 28 / WinError 112 / 39), not as 'check your internet connection'.
+def c762_fix() -> bool:
+    v = os.environ.get("CHI_C762_FIX", "")
+    return bool(v) and v[0] != "0"
+
+
+def disk_full(e: BaseException) -> bool:
+    return isinstance(e, OSError) and (getattr(e, "errno", None) == 28 or getattr(e, "winerror", None) in (39, 112))
+
+
+def disk_full_text(root: str) -> str:
+    drive = os.path.splitdrive(os.path.abspath(root))[0] or root
+    try:
+        free = shutil.disk_usage(root).free / 1e9
+    except OSError:
+        free = 0.0
+    if os.environ.get("D1P_TEST_DISKFULL"):   # test aid: the simulated full disk
+        free = 0.2
+    return ("The disk is full: drive %s has only %.1f GB free. Driver 1 Pro needs about 4 GB free while it builds. "
+            "Free up some space (for example empty the Recycle Bin), then press 'Try again'. Nothing is broken: "
+            "finished parts are kept." % (drive, free))
+
+
+def c762_low_disk(path: str) -> bool:
+    """C762: a failed child on a drive with under 1 GB free is reported as a full disk."""
+    if not c762_fix():
+        return False
+    try:
+        return shutil.disk_usage(path).free < 1e9
+    except OSError:
+        return False
+
+
+def replace_dir(src: str, dst: str):
+    """os.replace of a freshly unpacked folder. C762 (#293, measured on a fresh walk): right after unpacking 800 MB of
+    build tools Windows may still hold a few of the new files (virus scan / indexer) -> WinError 5 'Access is denied'.
+    With CHI_C762_FIX=1 it waits and tries again for up to 2 minutes; otherwise one try, as before."""
+    if not c762_fix():
+        os.replace(src, dst)
+        return
+    t0 = time.time()
+    while True:
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError as e:
+            if time.time() - t0 > 120:
+                raise
+            log("rename of %s refused (%s): retrying" % (os.path.basename(dst), e))
+            time.sleep(2)
+            if os.path.isdir(dst) and not os.listdir(dst):   # an empty leftover target blocks the rename too
+                shutil.rmtree(dst, ignore_errors=True)
+
+
+def c762_test_diskfull(where: str):
+    """test aid D1P_TEST_DISKFULL=<step> (tools / prepare): behave as if the disk ran full there."""
+    if os.environ.get("D1P_TEST_DISKFULL", "") == where:
+        raise OSError(28, "No space left on device (D1P_TEST_DISKFULL)")
+
+
 # ---------------------------------------------------------------------------------------------------------- downloads
 def fetch(pin: dict, dest_dir: str) -> str:
     """Download pin['url'] into dest_dir (resumes nothing: a bad / partial file is fetched again); verify SHA-256."""
@@ -119,6 +180,8 @@ def fetch(pin: dict, dest_dir: str) -> str:
                     last = time.time()
     except OSError as e:
         log("download error %s: %r" % (pin["url"], e))
+        if c762_fix() and disk_full(e):
+            raise Fail(disk_full_text(dest_dir))
         raise Fail("Could not download %s from %s. Please check your internet connection and try again. (%s)"
                    % (pin["what"], pin["source"], e))
     got_sha = sha256(tmp)
@@ -258,7 +321,7 @@ def step_toolchain(root: str, dl: str):
     say("INFO", "Unpacking the build tools (about 800 MB, this takes a few minutes) ...")
     shutil.rmtree(td, ignore_errors=True)
     unzip(z, td + ".tmp")
-    os.replace(td + ".tmp", td)
+    replace_dir(td + ".tmp", td)
     mark(root, "toolchain", pin["sha256"])
 
 
@@ -324,6 +387,8 @@ def run(cmd, what: str, cwd: str, env=None, root=None):
     rc = p.wait()
     log("exit %d after %.0f s (%s)" % (rc, time.time() - t, what))
     if rc:
+        if c762_low_disk(cwd):                 # C762: a child that failed on a nearly full disk
+            raise Fail(disk_full_text(cwd))
         raise Fail("Something went wrong while %s (error %d). The details are in install_log.txt." % (what, rc))
 
 
@@ -368,8 +433,19 @@ def build_game(root: str, cue: str, bios, build_dir: str = "game", step_of=None)
     step(1)
     extract_boot_exe(root, cue)
     step(2)
+    # C762 (#293): install/exe_env.txt (KEY=VALUE lines) = the exe patch switches of the released probe that are not
+    # exe_patches.py defaults (e.g. CHI_C758_EXE=1 for probe 70); no file = the defaults, as before
+    xenv = dict(env)
+    xfile = os.path.join(HERE, "exe_env.txt")
+    if os.path.isfile(xfile):
+        for line in open(xfile, encoding="utf-8-sig"):
+            line = line.strip()
+            if line and not line.startswith("#") and "=" in line:
+                k, v = line.split("=", 1)
+                xenv[k.strip()] = v.strip()
+        log("exe patch switches from exe_env.txt: %s" % sorted(set(xenv) - set(env)))
     run([py, os.path.join(root, "driver_personal", "chicago", "exe_patches.py"), os.path.join(root, "disc", "SLUS_008.42.orig"),
-         "--apply", os.path.join(root, "disc", "SLUS_008.42")], "applying the engine changes", cwd=root, env=env)
+         "--apply", os.path.join(root, "disc", "SLUS_008.42")], "applying the engine changes", cwd=root, env=xenv)
     step(3)
     g = [py, cli, "generate", "--project-root", root, "--config", os.path.join(root, "game.toml"), "--disc", cue,
          "--no-toolchain-download"]
@@ -403,7 +479,8 @@ def game_code_key(root: str) -> str:
     h = hashlib.sha256(kit_key().encode())
     dp = os.path.join(root, "driver_personal")
     files = [os.path.join(dp, "chicago", "exe_patches.py"), os.path.join(HERE, "defaults.env"),
-             os.path.join(root, "seeds", "ghidra_funcs.txt")]
+             os.path.join(root, "seeds", "ghidra_funcs.txt"),
+             os.path.join(HERE, "exe_env.txt")]   # C762 (#293): no file = key unchanged (skipped below)
     for d, dirs, fs in os.walk(dp):
         dirs[:] = sorted(x for x in dirs if x not in ("work", "__pycache__", "out", "graphify-out", "findings", "design",
                                                        "install"))
@@ -565,6 +642,8 @@ def cities(root: str, check: bool, step: int, n: int, recipe) -> int:
                 say("PCT", "%d" % (base + span * 0.9 * (k + frac) / total))
 
     th = None
+    if not check and parts:   # C762 (#293): the part list for the new guide's checklist (older shells ignore @@ tags)
+        say("PARTS", "|".join(pp for _n, pp, _s in parts))
     if not check:
         th = threading.Thread(target=tick, daemon=True)
         th.start()
@@ -584,6 +663,7 @@ def cities(root: str, check: bool, step: int, n: int, recipe) -> int:
                         for name, pretty, _sec in parts:   # the recipe reports a part when it is FINISHED
                             if pretty == what and name not in st["done"]:
                                 st["done"].add(name)
+                                say("PARTDONE", pretty)
                                 break
                         st["count"] = int(i)
                         total = max(total, int(k))
@@ -748,6 +828,8 @@ def prepare(root: str, check: bool, recipe, caller_dir=None, game_only: bool = F
     say("STEP", "%d/%d Preparing the Driver 2 cities from your Driver 2 discs (about an hour, once)" % (n, n))
     say("PCT", "10")
     rc = cities(root, False, n, n, recipe)
+    if rc and c762_low_disk(root):
+        raise Fail(disk_full_text(root))
     if rc:
         raise Fail("The Driver 2 cities could not be prepared (error %d). Driver's own cities still work. "
                    "The details are in install_log.txt." % rc)
@@ -805,6 +887,7 @@ def main() -> int:
             print(json.dumps(st), flush=True)
             return 0 if all(st.values()) else 10
         if a.cmd == "tools":
+            c762_test_diskfull("tools")
             n = 4
             say("STEP", "1/%d Getting Driver Recompiled 0.3.6 (the game framework)" % n)
             step_upstream(root, dl)
@@ -817,6 +900,8 @@ def main() -> int:
             say("DONE", "All tools are ready (%.0f s)." % (time.time() - T0))
             return 0
         if a.cmd == "prepare":
+            if not a.check:
+                c762_test_diskfull("prepare")
             return prepare(root, a.check, a.recipe, a.build_dir if "--build-dir" in sys.argv else None, a.game_only)
         if a.cmd == "build-shell":
             build_shell(root)
@@ -832,6 +917,9 @@ def main() -> int:
     except Exception as e:  # noqa: BLE001
         import traceback
         log(traceback.format_exc())
+        if c762_fix() and disk_full(e):        # C762: a full disk anywhere (unpacking, building, converting)
+            say("FAIL", disk_full_text(root))
+            return 1
         say("FAIL", "An unexpected error happened (%s). The details are in install_log.txt." % type(e).__name__)
         return 1
     return 0

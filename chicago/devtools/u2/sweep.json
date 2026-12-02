@@ -59,15 +59,15 @@
    "doors locked 1 0",
    "unsupported 0 1"
   ],
-  "run": "20261126-092631-u2_sweep",
-  "start": "player D2 (316415, -30453) vs played intro's end (316415, -30453): 0 (start on a leaving deck: up to 6000 carried)",
+  "run": "20261130-182429-u2_sweep",
+  "start": "player D2 (316415, -30453) vs played intro's end (316415, -30453): 0 (start on a leaving deck: up to 2500 carried)",
   "start_ok": true,
   "state": 2,
-  "timer": "status 125 s at core frame 24, header 0 s (chase CUT10 sub 12: TriggerChase's timer)",
+  "timer": "status 133 s at core frame 10, header 0 s (chase CUT10 sub 13: TriggerChase's timer)",
   "timer_ok": true,
   "weather": "day (D2 time 1 weather 0 -> want day)",
   "weather_ok": true,
-  "when": "2026-11-26 09:36"
+  "when": "2026-11-30 18:27"
  },
  "11": {
   "car": "C354 Driver 2 model 1 palette 4, pack 00020101 (header player car model 1 palette 4): Driver 2 model 1 palette 4 -> resident 2 palette byte 5: car 0 set",
@@ -487,15 +487,15 @@
    "cutscene 0: 0 civilians pinged out (PingOutAllCivCarsAndCopCars)",
    "event 0 -1"
   ],
-  "run": "20261126-095709-u2_sweep",
-  "start": "player D2 (-64889, 972927) vs played intro's end (-64889, 972927): 0 (start on a leaving deck: up to 4500 carried)",
+  "run": "20261130-182429-u2_sweep",
+  "start": "player D2 (-64889, 972927) vs played intro's end (-64889, 972927): 0 (start on a leaving deck: up to 3250 carried)",
   "start_ok": true,
   "state": 1,
-  "timer": "status 44 s at core frame 18, header 45 s",
+  "timer": "status 44 s at core frame 13, header 45 s",
   "timer_ok": true,
   "weather": "day (D2 time 1 weather 0 -> want day)",
   "weather_ok": true,
-  "when": "2026-11-26 10:10"
+  "when": "2026-11-30 18:29"
  },
  "23": {
   "car": "pack ffffffff, want ffffffff (header player car model 1 palette 1, on foot)",
@@ -823,15 +823,15 @@
    "cutscene 0: 8 civilians pinged out (PingOutAllCivCarsAndCopCars)",
    "felony 1500 0"
   ],
-  "run": "20261126-101034-u2_sweep",
+  "run": "20261130-182429-u2_sweep",
   "start": "player D2 (160263, 730993) vs played intro's end (on foot) (160263, 730993): 0",
   "start_ok": true,
   "state": 1,
-  "timer": "status 149 s at core frame 15, header 150 s",
+  "timer": "status 149 s at core frame 11, header 150 s",
   "timer_ok": true,
   "weather": "night (D2 time 3 weather 0 -> want night)",
   "weather_ok": true,
-  "when": "2026-11-26 10:23"
+  "when": "2026-11-30 18:31"
  },
  "31": {
   "car": "pack ffffffff, want ffffffff (header player car model 1 palette 0, on foot)",
@@ -1001,15 +1001,15 @@
    "cutscene 0: 0 civilians pinged out (PingOutAllCivCarsAndCopCars)",
    "cutscene 0: 1 civilians pinged out (PingOutAllCivCarsAndCopCars)"
   ],
-  "run": "20261126-102733-u2_sweep",
+  "run": "20261130-182429-u2_sweep",
   "start": "player D2 (232077, -153550) vs played intro's end (on foot) (232077, -153550): 0",
   "start_ok": true,
   "state": 1,
-  "timer": "status 169 s at core frame 12, header 170 s",
+  "timer": "status 169 s at core frame 9, header 170 s",
   "timer_ok": true,
   "weather": "dusk (D2 time 2 weather 0 -> want dusk)",
   "weather_ok": true,
-  "when": "2026-11-26 10:33"
+  "when": "2026-11-30 18:33"
  },
  "37": {
   "car": "pack ffffffff, want ffffffff (header player car model 1 palette 0)",
@@ -1182,15 +1182,15 @@
    "event 7 0",
    "felony 1000 0"
   ],
-  "run": "20261126-102733-u2_sweep",
+  "run": "20261130-182429-u2_sweep",
   "start": "player D2 (66737, -517624) vs header (66738, -517624): 1",
   "start_ok": true,
   "state": 2,
-  "timer": "status -1 s at core frame 18, header 0 s",
+  "timer": "status -1 s at core frame 16, header 0 s",
   "timer_ok": true,
   "weather": "day (D2 time 1 weather 0 -> want day)",
   "weather_ok": true,
-  "when": "2026-11-26 10:40"
+  "when": "2026-11-30 18:35"
  },
  "5": {
   "car": "C354 Driver 2 model 1 palette 3, pack 00020001 (header player car model 1 palette 3): Driver 2 model 1 palette 3 -> resident 2 palette byte 4: car 0 set",

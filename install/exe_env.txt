@@ -1,0 +1,5 @@
+# Driver 1 Pro exe patch switches = probes.json 'd2 cities 70' env keys that change exe_patches.py's output (#293, 02.12.).
+# backend.py build_game() adds these to the clean exe_patches env; result = probe 70's exe input md5 f259fb3e.
+# The probe's other exe switches (CHI_C386_GRIP_EXE, CHI_C483_EXE, CHI_C484_EXE, CHI_C494_EXE, CHI_C511_EXE, CHI_C544_EXE, CHI_C545E_EXE, CHI_C546OT_EXE, CHI_C546_EXE, CHI_C655_EXE, CHI_C666_TW_EXE, CHI_C679_EXE, CHI_C70_NEAR, CHI_POLISH_D2BANKS) are exe_patches.py defaults already.
+CHI_C754_EXE=1
+CHI_C758_EXE=1

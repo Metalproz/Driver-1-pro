@@ -27,11 +27,17 @@ static uint32_t s_c722_live, s_c722_last = 0xFFFFFFFFu, s_c722_lastsnap, s_c722_
 /* #271 r2 (user probe 65, 29.11. 03:41: no C722 line at all): after a New Game the Interview leaves the mission word
  * 0x80096808 = 0xAE in the flat (r1 wanted -1, so the copy was never taken). Now: FRONTEND's answerphone code + 3D scene
  * + gInFrontend 0 + the flat's camera-path pointer 0x801D3150 (DATA\<CITY>.PBN) + no Driver 1 ladder mission (1..64). */
+/* C728 (#275, user probe 67 snapshot 20261129-142820: TV / VCR gone again after a Save Game in the flat; log: no 'copied' line
+ * before that card screen): back in the flat after a ladder MISSION the mission word keeps that mission (user RAM 0x35), so r2's
+ * 'no ladder mission' term refused the flat. CHI_C728=1 (runtime, default OFF): the mission word is not asked at all; the flat
+ * = FRONTEND's answerphone code + 3D scene + gInFrontend 0 + the PBN pointer (no level among the user's 34 level snapshots of
+ * probe 67 matches the code word 0x30620008). */
+static int c728_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C728"); v = e && *e == '1'; } return v; }
 static int c722_apartment(void) {
     uint32_t m = psx_mod_read_word(0x80096808u), pbn = psx_mod_read_word(0x801D3150u) & 0x1FFFFFFFu;
     return psx_mod_read_word(0x801CAEA0u) == 0x30620008u && psx_mod_read_byte(0x800967BCu) == 1u
         && psx_mod_read_word(0x800967C8u) == 0u && pbn > 0x10000u && pbn < 0x200000u
-        && (m == 0xFFFFFFFFu || m > 0x40u);
+        && (m == 0xFFFFFFFFu || m > 0x40u || c728_on());
 }
 static void c722_copy(uint16_t* d, const uint16_t* v) {
     for (int y = 0; y < 16; y++) memcpy(d + y * C722_AW, v + (size_t)(240 + y) * 1024u + 320u, C722_AW * 2u);
@@ -44,8 +50,10 @@ static int c722_cleared(const uint16_t* now) {
     for (size_t i = 0; i < 16u * C722_AW; i++) if (s_c722_snap[i]) { nz++; if (!now[i]) lost++; }
     return nz >= 16u && lost * 10u >= nz * 9u;
 }
+#include "../c757/c757_mcard.c"                               /* C757 (#282): MCARD overwrite keeps the old game title (CHI_C757, default OFF) */
 static void c722_card_vsync(uint32_t ra, uint32_t a0) {
-    (void)ra;
+    c756_vsync(ra);                                               /* C756 (#275, chicago/c756/c756_save.c; CHI_C756, default OFF) */
+    c757_vsync();                                                 /* C757 (#282, chicago/c757/c757_mcard.c; CHI_C757, default OFF) */
     if (!c722_card_on()) return;
     if (!c722_apartment()) { if (s_c722_have) { fprintf(stdout, "driver.chicago: C722 flat left: copy dropped\n"); fflush(stdout); }
         s_c722_have = 0; s_c722_live = 0; s_c722_last = 0xFFFFFFFFu; s_c722_frozen = 0; return; }

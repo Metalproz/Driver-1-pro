@@ -332,6 +332,12 @@ static int u2_pool_alloc(void) {
  * without it the limo stays a parked car at the target as before */
 extern void c129_set_limo(int mission, int limo, int siren, int horn);
 extern void c129_set_limo_ping(int on);
+/* C769 (Infrastructure #291): with Driver 1 Pro's Extra draw on, C300's forward ping ring (14 x 2048) also took the limo's
+ * PingInCivCar(666): it pinged in 30.0k D2 ahead of the player's start, past Driver 2's CheckPingOut 24000 (civ_ai.c), and
+ * KEEPCAR let it go at core f96 -> 'Failed, you let him get away.' in every start. Driver 2 pings the limo in on its own ring
+ * (PingInCivCar: 8 x 2048, lane 1): CHI_C769=1 keeps C300 / C436 off this one ping (runtime, default OFF) */
+extern void c129_set_c769(int on);
+static int c769_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C769"); v = (e && *e == '1'); } return v; }
 extern void c129_limo_taken(void);
 extern int c129_limo_pullover(void);
 static int u2_is_limo(int k) {
@@ -353,9 +359,11 @@ static int u2_limo_pingin(int k, int32_t* ox, int32_t* oz) {
     c3_box(c, car, &hx, &hz);
     int pos[3], dir, parked, road, lane;
     c129_set_limo_ping(1);
+    c129_set_c769(c769_on());
     int ok = c129_pingin(k, c3_d2(px, 0), (int)lround(py / 1.32), c3_d2(pz, 1), (int)lround(hx / 1.32), (int)lround(hz / 1.32),
                          pos, &dir, &parked, &road, &lane);
     c129_set_limo_ping(0);
+    c129_set_c769(0);
     if (!ok) return 0;
     c3_place(car, c3_d1(pos[0], 0), c3_d1(pos[2], 1), dir, c285_on() ? pos[1] : INT32_MIN);
     psx_mod_write_byte(rec + 1u, (uint8_t)C129_STATE);

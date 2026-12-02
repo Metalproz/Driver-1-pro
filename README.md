@@ -125,11 +125,13 @@ open-source projects is being looked into.)
 **Tip:** right-click the downloaded zip > **Properties** > tick **Unblock** > **OK** before unzipping; then Windows
 won't ask at all.
 
-**Updating.** Download the new release and unzip it over your Driver 1 Pro folder (Quiver: accept the update).
-Your saves, settings, Mods choices, disc setup and the built game stay; the launcher checks the update once and
-rebuilds only what changed. Older installs (Installer or portable) keep working as they are.
+**Updating.** Open your Driver 1 Pro folder (the one with *Driver 1 Pro.exe* in it; for an install made with
+the old Installer, type `%LOCALAPPDATA%\Programs\Driver 1 Pro` in Explorer's address bar). Extract the new zip right
+into that folder and choose *Replace the files*. Then start *Driver 1 Pro.exe* and press *Build my game* once.
+Your saves, settings, Mods choices and disc setup stay. Extracting into a new folder starts a fresh install
+instead. Quiver: just accept the update.
 
-**Uninstalling.** Delete the Driver 1 Pro folder (keep *Driver 1 Pro files\saves* if you want your memory
+**Uninstalling.** Delete the Driver 1 Pro folder (keep its *saves* folder if you want your memory
 cards). An older installer version: Windows *Settings > Apps > Driver 1 Pro > Uninstall*.
 
 ## Playing

@@ -26900,3 +26900,58 @@ All fixes runtime getenv, default OFF: CHI_C753 (c240_events.c), CHI_C732 (u2/u2
   a real SmartScreen / antivirus check on a downloaded zip, a real full disk, real controller (virtual Xbox pad only), DPI 125 /
   150 % on a monitor, a weak PC, the update of an existing 0.2.0 install by this zip (C711 path unchanged, not re-run), CD drive
   (P6), more image formats (P3), C763 defaults (P4).
+
+## #294 C762 release: 0.2.0 -> 0.3.0 update path (Infrastructure #294, 02.12.; Strategy brief; devtest/infra294: tools/ (walk294.py = hidden + silent run that records every process under the root, state294.py = player-state hashes, unzipover.py = Explorer / Quiver style extract, findpath.py = same-length path rewrite of a copied install, unit294.py = stub unit cases, kitdiff.py), kit/, shots/, repo/ (private clone of #293's snapshot + the stub commit); port 4461 / 4462, hidden + silent, no download, nothing pushed)
+- **0.2.0 install used:** #279's installed 0.2.0 copy (devtest/infra279/inst011: built 0.2.0 game, cities recipe 67, discs = the
+  three USA images, ROOT/saves cards) copied to devtest/infra294/D1Pro_A (path the same length, CMake / ninja / settings paths
+  rewritten byte-for-byte = an install that never moved) + the real 0.2.0 asset Driver-1-Pro-0.2.0-windows-x64.zip (c2771b3a)
+  extracted over it + its own `backend prepare --check` -> release.done 0.2.0 = a prepared 0.2.0 portable / Quiver folder. Cards
+  given markers in a free block (valid cards, distinct hashes card1 6bb97f48 / card2 86e6f762).
+- **(a) Driver-1-Pro-0.3.0.zip unzipped over the 0.2.0 folder (#293 kit): FAIL.** The stub found driver1pro_install.txt + a built
+  game and started the OLD game (game\Driver_Recompiled.exe, built 29.11.) = 0.2.0's launcher 'Ready to play' (shots/a_cur_1366.png);
+  nothing updated, 'Driver 1 Pro files' (new launcher + 0.3.0 code) unused; opening that folder's exe = a fresh first setup without
+  the saves. Unzipped BESIDE the old folder (Explorer's default 'Extract All' target): a fresh install (tools download, discs,
+  about an hour), the old saves stay in the old folder. Saves were never lost, but the README promise ('unzip it over your Driver
+  1 Pro folder ... saves, settings ... stay; rebuilds only what changed') did not hold.
+- **(b) Quiver / one-folder asset Driver-1-Pro-0.3.0-windows-x64.zip over the same 0.2.0 folder (copy D1Pro_B): PASS.** Shell ->
+  C711 'release 0.3.0, prepared for 0.2.0 -> launcher first' -> old guide 'needs to be built once (Prepare)' with discs + BIOS
+  kept (shots/b1_after_update_1366.png) -> PLAY/Prepare: tools steps skipped except the kit (upstream re-unpacked from the cached
+  zip), game rebuilt (exe input f259fb3e = probe 70), 16 city parts rebuilt (stamp 'was none' for the new exe), 'Your game is
+  ready' after 2267 s. Cards, game/settings.toml, game.toml roster, bios.cfg, game/bios.cfg, mods/state.toml, input / keybinds
+  unchanged; next start: shell -> 'prepared for 0.3.0 -> forward to the game' -> the new game exe. The shell has no
+  driver1pro_defaults.env in this asset (old guide, CHI_C762_FIX off in the shell; the game gets the defaults as before).
+- **Fix (CHI_C762, shared install/stub/d1p_start.c, default OFF; the release kit turns it on through 'Driver 1 Pro
+  files\driver1pro_defaults.env' which has CHI_C762=1; the environment wins):** unzipped over an older one-folder install
+  (driver1pro_install.txt next to the stub, 'Driver 1 Pro files' never used as an install = no tools / game inside), the stub
+  moves every file of 'Driver 1 Pro files' (driver1pro_files.txt list) up into the old folder (MoveFileEx replace; 25 retries x
+  200 ms), then the files list + release stamp, then swaps itself for the launcher (the running stub renames itself to
+  tools\state\c762_start_old.exe, the launcher moves to 'Driver 1 Pro.exe'), then the switches file, removes the emptied folder and
+  starts the launcher. = exactly the state the one-folder (Quiver) asset leaves, so (b)'s C711 Prepare does the rest. A failed
+  move: message 'could not finish its update: a file in its folder is in use ... start again', the next start resumes (switches
+  file and stub moved last). Unit (fake launcher, devtest/infra294/tools/unit294.py): OFF = old behaviour; ON = all 1241 files up,
+  folder gone, release 0.3.0, card kept, launcher started with the same arguments; 2nd start = launcher; folder already an install
+  = untouched; locked file = message, next start finishes. Kit rebuilt (make_release --layout c762, #293's builder shell): only
+  the stub exe, install/stub/d1p_start.c and driver1pro_files.txt differ from #293's kit.
+- **(a) with the fix (fixed kit unzipped over the same 0.2.0 folder, D1Pro_A, which carries the Installer's uninstall files too): PASS.**
+  Start of the top 'Driver 1 Pro.exe' (stub) -> files moved up, 'Driver 1 Pro files' gone, stub aside in tools\state, launcher
+  started (pid seen as ROOT\Driver 1 Pro.exe), shell loaded 269 switches from ROOT -> C762 guide on the Discs stop 'All three
+  discs are right' + 'Build my game' (shots/a1_after_migration_1366.png) -> Build: kit step, game rebuilt, 16 city parts, 'Your
+  game is ready' after 2282 s (a2 / a3 shots). Cards 6bb97f48 / 86e6f762 unchanged, game/settings.toml (card paths =
+  ROOT\saves), roster, bios.cfg, game/bios.cfg, mods/state.toml, input / keybinds unchanged; game.done key = (b)'s; top exe = the
+  0.3.0 launcher (same sha as (b)'s). Next start: stub gone, the launcher -> 'prepared for 0.3.0 -> forward to the game' -> the
+  0.3.0 game's main screen 'Ready to play', discs + OpenBIOS listed (shots/a4_next_start_1366.png, viewed). Only one 'Driver 1
+  Pro.exe' left in the folder. Clean unzip of the fixed kit: top exe -> C762 Start page (shots/fresh_stub_1366.png, viewed).
+- **(c) 0.2.0 Installer installs (code reading + the same layout):** %LOCALAPPDATA%\Programs\Driver 1 Pro = the same one-folder
+  layout + uninstall.ps1 / 'Uninstall Driver 1 Pro.bat', no driver1pro_release.txt. Unzipping the fixed zip INTO that folder =
+  (a) with the fix (release stamp appears -> C711 update; desktop / Start-menu shortcuts point at 'Driver 1 Pro.exe' = the
+  launcher after the swap; Uninstall still removes the whole folder and offers to keep ROOT\saves; the Apps entry keeps showing
+  0.2.0 = cosmetic). Without the fix: same failure as (a). The player has to find that folder (README line below).
+- **Seeds:** project-root seeds/ghidra_funcs.txt = install/kit/overlay/seeds/ghidra_funcs.txt (+ the 7 c754 seeds, 1117 lines; old
+  copy devtest/infra294/seeds_root_before.txt deleted at the end).
+- **Not done / notes:** a 0.2.0 -> 0.3.0 update rebuilds all 16 city parts (about 35 min) although recipe 70's 16 levels have the
+  same md5 as recipe 67's (only renamed m62 -> p70): the package stamp is per game exe; reuse by md5 would make updates quick
+  (backlog idea, not a blocker). After the in-place update the top README.txt (from the zip) says saves are in 'Driver 1 Pro
+  files\saves'; for updated old installs they stay in the folder's own 'saves'. The C762 guide shows 'Build my game' on the
+  Discs page for an update (no 'update' wording). Real Explorer 'Extract All' replace dialog, real Quiver client, real Installer
+  folder not run (Quiver's extract = #261/#279's harness semantics: overwrite, hoist one wrapper).
+- **M8:** host-only (release packaging / Windows stub); nothing on the PS1 path.

@@ -11,6 +11,14 @@
  *  - Unzipped over an older one-folder install (driver1pro_install.txt here, the old launcher replaced by this file): it
  *    starts that install's built game the way the old launcher did (DRIVER_RECOMP_PROJECT_ROOT / _BUILD_DIR), so the
  *    player's install keeps working.
+ *  - CHI_C762=1 (Infrastructure #294; read from the environment, else from 'Driver 1 Pro files\driver1pro_defaults.env';
+ *    default OFF = the line above): unzipped over an older one-folder install, it UPDATES that install the way the
+ *    one-folder (Quiver) asset does: every file of 'Driver 1 Pro files' moves up into this folder (the older release's
+ *    files are overwritten; saves, settings, disc setup, tools and the built game are not in the download and stay),
+ *    the launcher takes this program's place (this program moves aside into tools\state), the emptied folder goes, and
+ *    the launcher starts: its C711 Prepare check rebuilds only what the update changed. Only when 'Driver 1 Pro files'
+ *    was never used as an install of its own (no tools / game folder in it). A failed move stops with a message; the
+ *    next start goes on where it stopped (files list + release stamp, then the launcher, then the switches file last).
  * Test aid: D1P_STUB_TEST_OUT=<file> writes the message there instead of showing a window.
  * Build: clang -O2 -municode -mwindows -static d1p_start.c -o "Driver 1 Pro.exe" (llvm-mingw of the pinned build tools).
  */
@@ -23,6 +31,7 @@
 #endif
 #include <windows.h>
 #include <wchar.h>
+#include <string.h>
 
 #define SUBDIR L"Driver 1 Pro files"
 #define INNER L"Driver 1 Pro.exe"
@@ -91,6 +100,190 @@ static int contains_ci(const wchar_t* s, const wchar_t* sub) {
     return 0;
 }
 
+/* ---- CHI_C762 (#294): update an older one-folder install in place ---------------------------------------------- */
+static int c762_on(const wchar_t* subdir) {
+    wchar_t v[16];
+    DWORD n = GetEnvironmentVariableW(L"CHI_C762", v, 16);
+    if (n > 0 && n < 16) return v[0] == L'1';
+    wchar_t p[BIG];
+    _snwprintf(p, BIG - 1, L"%ls\\driver1pro_defaults.env", subdir);
+    p[BIG - 1] = 0;
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    static char buf[65536];
+    DWORD got = 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+    for (char* line = buf; line && *line;) {
+        char* next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        while (*line == ' ' || *line == '\t') ++line;
+        if (strncmp(line, "CHI_C762", 8) == 0) {
+            char* q = line + 8;
+            while (*q == ' ' || *q == '\t') ++q;
+            if (*q == '=') {
+                ++q;
+                while (*q == ' ' || *q == '\t') ++q;
+                return *q == '1';
+            }
+        }
+        line = next;
+    }
+    return 0;
+}
+
+static void mkdirs_for(const wchar_t* file) {   /* create the parent folders of a path (no-op when they exist) */
+    wchar_t d[BIG];
+    wcsncpy(d, file, BIG - 1);
+    d[BIG - 1] = 0;
+    wchar_t* s = wcsrchr(d, L'\\');
+    if (!s) return;
+    *s = 0;
+    for (wchar_t* c = d + 3; *c; ++c)
+        if (*c == L'\\') {
+            *c = 0;
+            CreateDirectoryW(d, NULL);
+            *c = L'\\';
+        }
+    CreateDirectoryW(d, NULL);
+}
+
+static int move_retry(const wchar_t* from, const wchar_t* to) {   /* antivirus / indexer hold a file for a moment */
+    for (int i = 0; i < 25; ++i) {
+        if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 1;
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return 1;   /* moved on an earlier start */
+        Sleep(200);
+    }
+    return 0;
+}
+
+/* the 'Driver 1 Pro files\driver1pro_files.txt' paths ('<sha256>  <path>' lines), '\' separated, NUL-separated list */
+static wchar_t* c762_list(const wchar_t* subdir, int* count) {
+    wchar_t p[BIG];
+    _snwprintf(p, BIG - 1, L"%ls\\driver1pro_files.txt", subdir);
+    p[BIG - 1] = 0;
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return NULL;
+    DWORD size = GetFileSize(h, NULL), got = 0;
+    if (size == INVALID_FILE_SIZE || size > (64u << 20)) { CloseHandle(h); return NULL; }
+    char* raw = (char*)HeapAlloc(GetProcessHeap(), 0, size + 1);
+    wchar_t* out = (wchar_t*)HeapAlloc(GetProcessHeap(), 0, (size + 2) * sizeof(wchar_t));
+    if (!raw || !out) { CloseHandle(h); return NULL; }
+    ReadFile(h, raw, size, &got, NULL);
+    CloseHandle(h);
+    raw[got] = 0;
+    wchar_t* w = out;
+    *count = 0;
+    for (char* line = raw; line && *line;) {
+        char* next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        size_t n = strlen(line);
+        while (n && (line[n - 1] == '\r' || line[n - 1] == ' ')) line[--n] = 0;
+        if (n > 66 && line[64] == ' ' && line[65] == ' ') {
+            const char* rel = line + 66;
+            int bad = rel[0] == '/' || rel[0] == '\\' || strchr(rel, ':') || strstr(rel, "..");
+            if (!bad) {
+                int k = MultiByteToWideChar(CP_UTF8, 0, rel, -1, w, (int)(size + 1 - (w - out)));
+                if (k > 0) {
+                    for (wchar_t* c = w; *c; ++c)
+                        if (*c == L'/') *c = L'\\';
+                    w += k;
+                    ++*count;
+                }
+            }
+        }
+        line = next;
+    }
+    *w = 0;
+    HeapFree(GetProcessHeap(), 0, raw);
+    return out;
+}
+
+/* returns 1 = updated (the launcher now sits at dir\Driver 1 Pro.exe), 0 = nothing done, -1 = failed (message shown) */
+static int c762_update_in_place(const wchar_t* dir, const wchar_t* subdir) {
+    wchar_t a[BIG], b[BIG];
+    _snwprintf(a, BIG - 1, L"%ls\\tools", subdir);
+    _snwprintf(b, BIG - 1, L"%ls\\game", subdir);
+    a[BIG - 1] = b[BIG - 1] = 0;
+    if (exists(a) || exists(b)) return 0;           /* the folder is an install of its own: leave both alone */
+    _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, INNER);
+    a[BIG - 1] = 0;
+    if (!exists(a) || !c762_on(subdir)) return 0;
+    int n = 0;
+    wchar_t* list = c762_list(subdir, &n);
+    if (!list || n == 0) return 0;
+    int failed = 0;
+    /* order (each step resumable by the next start while this program and the switches file are still in place):
+     * the release's files -> its files list + release stamp -> the launcher swap -> the switches file */
+    static const wchar_t* const kLate[] = {L"driver1pro_files.txt", L"driver1pro_release.txt", L"driver1pro_defaults.env"};
+    for (wchar_t* rel = list; *rel && !failed; rel += wcslen(rel) + 1) {
+        int late = _wcsicmp(rel, INNER) == 0;
+        for (int i = 0; i < 3; ++i) late |= _wcsicmp(rel, kLate[i]) == 0;
+        if (late) continue;
+        _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, rel);
+        _snwprintf(b, BIG - 1, L"%ls\\%ls", dir, rel);
+        a[BIG - 1] = b[BIG - 1] = 0;
+        if (!exists(a)) continue;
+        mkdirs_for(b);
+        if (!move_retry(a, b)) failed = 1;
+    }
+    for (int i = 0; i < 2 && !failed; ++i) {   /* the files list is not listed in itself */
+        _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, kLate[i]);
+        _snwprintf(b, BIG - 1, L"%ls\\%ls", dir, kLate[i]);
+        a[BIG - 1] = b[BIG - 1] = 0;
+        if (!move_retry(a, b)) failed = 1;
+    }
+    if (!failed) {   /* the launcher takes this program's place */
+        wchar_t self[BIG], aside[BIG], top[BIG];
+        DWORD k = GetModuleFileNameW(NULL, self, BIG);
+        _snwprintf(top, BIG - 1, L"%ls\\%ls", dir, INNER);
+        _snwprintf(aside, BIG - 1, L"%ls\\tools\\state\\c762_start_old.exe", dir);
+        _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, INNER);
+        top[BIG - 1] = aside[BIG - 1] = a[BIG - 1] = 0;
+        int self_aside = 0;
+        if (k > 0 && k < BIG && _wcsicmp(self, top) == 0) {
+            mkdirs_for(aside);
+            self_aside = move_retry(self, aside);
+            if (!self_aside) failed = 1;
+        }
+        if (!failed && !move_retry(a, top)) {
+            failed = 1;
+            if (self_aside) MoveFileExW(aside, top, MOVEFILE_REPLACE_EXISTING);
+        }
+        if (!failed) {   /* last: the switches file (a failure here only leaves the launcher on its built-in defaults) */
+            _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, kLate[2]);
+            _snwprintf(b, BIG - 1, L"%ls\\%ls", dir, kLate[2]);
+            a[BIG - 1] = b[BIG - 1] = 0;
+            move_retry(a, b);
+        }
+    }
+    if (failed) {
+        HeapFree(GetProcessHeap(), 0, list);
+        say(L"Driver 1 Pro could not finish its update: a file in its folder is in use.\n\n"
+            L"Close Driver 1 Pro (and any program that has a file of its folder open), then start 'Driver 1 Pro.exe' "
+            L"again: the update goes on where it stopped. Your saves and settings are not touched.");
+        return -1;
+    }
+    /* the emptied folders of 'Driver 1 Pro files' (deepest first; a folder that still holds anything stays) */
+    for (int round = 0; round < 16; ++round) {
+        int removed = 0;
+        for (wchar_t* rel = list; *rel; rel += wcslen(rel) + 1) {
+            _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, rel);
+            a[BIG - 1] = 0;
+            for (wchar_t* s = wcsrchr(a, L'\\'); s && s > a + wcslen(subdir); s = wcsrchr(a, L'\\')) {
+                *s = 0;
+                if (RemoveDirectoryW(a)) removed = 1;
+            }
+        }
+        if (!removed) break;
+    }
+    RemoveDirectoryW(subdir);
+    HeapFree(GetProcessHeap(), 0, list);
+    return 1;
+}
+
 int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show) {
     (void)hi; (void)hp; (void)cl; (void)show;
     wchar_t dir[BIG], inner[BIG], subdir[BIG], p[BIG];
@@ -106,6 +299,16 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show) {
     _snwprintf(p, BIG - 1, L"%ls\\driver1pro_install.txt", dir);
     p[BIG - 1] = 0;
     if (exists(p)) {
+        const int up = c762_update_in_place(dir, subdir);   /* CHI_C762 (#294); default OFF = 0 */
+        if (up < 0) return 1;
+        if (up > 0) {
+            _snwprintf(p, BIG - 1, L"%ls\\%ls", dir, INNER);
+            p[BIG - 1] = 0;
+            if (run(p, dir)) return 0;
+            say(L"Driver 1 Pro could not be started.\n\nIf Windows or your antivirus blocked it, allow 'Driver 1 Pro.exe' "
+                L"and try again.");
+            return 1;
+        }
         wchar_t game[BIG], gdir[BIG];
         _snwprintf(gdir, BIG - 1, L"%ls\\game", dir);
         _snwprintf(game, BIG - 1, L"%ls\\Driver_Recompiled.exe", gdir);

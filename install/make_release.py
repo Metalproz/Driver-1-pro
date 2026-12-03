@@ -128,8 +128,9 @@ C762_README = """Driver 1 Pro - first start
 4. The first start builds the game from your discs, once (about an hour).
    It needs the internet once, for about 290 MB of free tools.
 
-Your saves stay in "Driver 1 Pro files\\saves". To update later, unzip a newer version
-over this folder: saves and settings are kept.
+Your saves (memory cards) are in the "saves" folder inside "Driver 1 Pro files"; if you
+unzipped this over an older Driver 1 Pro folder, they stay in that folder's own "saves".
+To update later, unzip a newer version over this folder: saves and settings are kept.
 Help: https://github.com/Metalproz/Driver-1-pro
 """
 

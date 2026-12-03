@@ -19,6 +19,11 @@
  *    the launcher starts: its C711 Prepare check rebuilds only what the update changed. Only when 'Driver 1 Pro files'
  *    was never used as an install of its own (no tools / game folder in it). A failed move stops with a message; the
  *    next start goes on where it stopped (files list + release stamp, then the launcher, then the switches file last).
+ *    #296 (code review of 0.3.0): every step is resumable now. The files list, the release stamp and the switches file
+ *    are COPIED up before the launcher swap and removed from 'Driver 1 Pro files' only after it (a stop before the swap
+ *    finds them all again); a move counts as done only when its SOURCE is gone (a missing destination folder is created
+ *    and the move tried again); the running program always moves aside, whatever its name or path form (8.3 short
+ *    path, renamed copy), and comes back when the launcher cannot take its place.
  * Test aid: D1P_STUB_TEST_OUT=<file> writes the message there instead of showing a window.
  * Build: clang -O2 -municode -mwindows -static d1p_start.c -o "Driver 1 Pro.exe" (llvm-mingw of the pinned build tools).
  */
@@ -149,14 +154,36 @@ static void mkdirs_for(const wchar_t* file) {   /* create the parent folders of 
     CreateDirectoryW(d, NULL);
 }
 
-static int move_retry(const wchar_t* from, const wchar_t* to) {   /* antivirus / indexer hold a file for a moment */
+/* 1 = moved (now, or on an earlier start: only a missing SOURCE counts as that), 0 = failed. Antivirus / indexer hold a
+ * file for a moment: 25 tries x 200 ms. A missing destination folder is created again before the next try (#296). */
+static int move_retry(const wchar_t* from, const wchar_t* to) {
     for (int i = 0; i < 25; ++i) {
         if (MoveFileExW(from, to, MOVEFILE_REPLACE_EXISTING | MOVEFILE_COPY_ALLOWED)) return 1;
-        DWORD e = GetLastError();
-        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) return 1;   /* moved on an earlier start */
+        const DWORD e = GetLastError();
+        if (!exists(from)) return 1;   /* moved on an earlier start */
+        if (e == ERROR_PATH_NOT_FOUND) mkdirs_for(to);
         Sleep(200);
     }
     return 0;
+}
+
+/* #296: copy (the source stays for a later start); a source that is not there = nothing to copy */
+static int copy_retry(const wchar_t* from, const wchar_t* to) {
+    for (int i = 0; i < 25; ++i) {
+        if (CopyFileW(from, to, FALSE)) return 1;
+        const DWORD e = GetLastError();
+        if (!exists(from)) return 1;
+        if (e == ERROR_PATH_NOT_FOUND) mkdirs_for(to);
+        Sleep(200);
+    }
+    return 0;
+}
+
+static void delete_retry(const wchar_t* p) {   /* best effort: a left-over copy does no harm */
+    for (int i = 0; i < 10 && exists(p); ++i) {
+        if (DeleteFileW(p)) return;
+        Sleep(200);
+    }
 }
 
 /* the 'Driver 1 Pro files\driver1pro_files.txt' paths ('<sha256>  <path>' lines), '\' separated, NUL-separated list */
@@ -215,8 +242,9 @@ static int c762_update_in_place(const wchar_t* dir, const wchar_t* subdir) {
     wchar_t* list = c762_list(subdir, &n);
     if (!list || n == 0) return 0;
     int failed = 0;
-    /* order (each step resumable by the next start while this program and the switches file are still in place):
-     * the release's files -> its files list + release stamp -> the launcher swap -> the switches file */
+    /* order (each step resumable by the next start: this program, the launcher and the three late files stay in
+     * 'Driver 1 Pro files' until the swap): the release's files -> copies of the files list, release stamp and switches
+     * file -> the launcher swap -> the originals of the three copied files -> the emptied folders */
     static const wchar_t* const kLate[] = {L"driver1pro_files.txt", L"driver1pro_release.txt", L"driver1pro_defaults.env"};
     for (wchar_t* rel = list; *rel && !failed; rel += wcslen(rel) + 1) {
         int late = _wcsicmp(rel, INNER) == 0;
@@ -229,11 +257,13 @@ static int c762_update_in_place(const wchar_t* dir, const wchar_t* subdir) {
         mkdirs_for(b);
         if (!move_retry(a, b)) failed = 1;
     }
-    for (int i = 0; i < 2 && !failed; ++i) {   /* the files list is not listed in itself */
+    /* #296: the files list, release stamp and switches file are COPIED up (their originals stay until the launcher has
+     * taken this program's place), so a stop anywhere before that finds everything again at the next start */
+    for (int i = 0; i < 3 && !failed; ++i) {   /* the files list is not listed in itself */
         _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, kLate[i]);
         _snwprintf(b, BIG - 1, L"%ls\\%ls", dir, kLate[i]);
         a[BIG - 1] = b[BIG - 1] = 0;
-        if (!move_retry(a, b)) failed = 1;
+        if (!copy_retry(a, b)) failed = 1;
     }
     if (!failed) {   /* the launcher takes this program's place */
         wchar_t self[BIG], aside[BIG], top[BIG];
@@ -242,23 +272,24 @@ static int c762_update_in_place(const wchar_t* dir, const wchar_t* subdir) {
         _snwprintf(aside, BIG - 1, L"%ls\\tools\\state\\c762_start_old.exe", dir);
         _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, INNER);
         top[BIG - 1] = aside[BIG - 1] = a[BIG - 1] = 0;
-        int self_aside = 0;
-        if (k > 0 && k < BIG && _wcsicmp(self, top) == 0) {
+        /* #296: this program always moves aside (a running program cannot be replaced, but it can be renamed), whatever
+         * its name or path form: a short 8.3 path or a renamed copy would otherwise block the swap for good */
+        if (k == 0 || k >= BIG) failed = 1;
+        if (!failed) {
             mkdirs_for(aside);
-            self_aside = move_retry(self, aside);
-            if (!self_aside) failed = 1;
+            if (!move_retry(self, aside)) failed = 1;
         }
         if (!failed && !move_retry(a, top)) {
             failed = 1;
-            if (self_aside) MoveFileExW(aside, top, MOVEFILE_REPLACE_EXISTING);
-        }
-        if (!failed) {   /* last: the switches file (a failure here only leaves the launcher on its built-in defaults) */
-            _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, kLate[2]);
-            _snwprintf(b, BIG - 1, L"%ls\\%ls", dir, kLate[2]);
-            a[BIG - 1] = b[BIG - 1] = 0;
-            move_retry(a, b);
+            move_retry(aside, self);   /* back in place: the next start tries again */
         }
     }
+    if (!failed)   /* the launcher is in place: the originals of the copied files go (a left-over copy does no harm) */
+        for (int i = 0; i < 3; ++i) {
+            _snwprintf(a, BIG - 1, L"%ls\\%ls", subdir, kLate[i]);
+            a[BIG - 1] = 0;
+            delete_retry(a);
+        }
     if (failed) {
         HeapFree(GetProcessHeap(), 0, list);
         say(L"Driver 1 Pro could not finish its update: a file in its folder is in use.\n\n"

@@ -18,6 +18,8 @@ struct G7 {
     bool init = false;
     int stop = S7_START;
     bool chain = false;          // Build pressed: tools first (if missing), then Prepare
+    bool built_here = false;     // #296: a build was started in this session (its failure clears the go-on marker)
+    bool resume_wait = false;    // #296: an unfinished build waits for the start-up check, then goes on
     bool ask_close = false, close_ok = false;
     bool details = false;
     bool auto_stop = true;       // no stop chosen by the player yet: the guide moves to Drive once the game is ready
@@ -37,6 +39,16 @@ static bool c762_failed() {
     return (c653::tools_state().phase == c653::TOOLS_FAILED && !c653::tools_busy()) ||
            (!c653::prep_busy() && (ph == c653::PREP_FAILED || ph == c653::PREP_NO_TOOL));
 }
+// #296: where the saves are: 'Driver 1 Pro files/saves' for a fresh unzip, the folder's own 'saves' for an older folder
+// that was updated in place (or a Quiver / one-folder install)
+static bool c762_in_files_folder() {
+    std::string r = c653::cfg().install_root;
+    while (!r.empty() && (r.back() == '\\' || r.back() == '/')) r.pop_back();
+    const size_t cut = r.find_last_of("\\/");
+    std::string leaf = cut == std::string::npos ? r : r.substr(cut + 1);
+    for (char& ch : leaf) ch = (char)std::tolower((unsigned char)ch);
+    return leaf == "driver 1 pro files";
+}
 static bool c762_running() { return c653::tools_busy() || c653::prep_busy() || g7.chain; }
 static std::string c762_fail_text() {
     const c653::ToolsState ts = c653::tools_state();
@@ -50,6 +62,7 @@ static void c762_start_build(LauncherModel* m) {
     g7.stop = S7_BUILD;
     if (c653::prep_busy() || c653::tools_busy()) return;   // already running: just show it
     c653::resume_mark(true);
+    g7.built_here = true;
     if (c653::tools_state().phase != c653::TOOLS_READY) {
         g7.chain = true;
         c653::tools_install_async();
@@ -86,6 +99,16 @@ static void c762_frame(LauncherModel* m) {
         g7.stop = any ? S7_DISCS : S7_START;
         if (c762_all_discs() && c653::resume_marked()) {   // a build was closed / the PC restarted: go on by itself
             std::fprintf(stderr, "driver_personal C762: an unfinished build was found: it goes on\n");
+            // #296: the start-up check (C711 / Prepare check) may still run: c762_start_build would only show it and
+            // the build never went on. Wait for it, then build unless the check found the game ready.
+            if (c653::prep_busy() || c653::tools_busy()) g7.resume_wait = true;
+            else c762_start_build(m);
+        }
+    }
+    if (g7.resume_wait && !c653::prep_busy() && !c653::tools_busy()) {
+        g7.resume_wait = false;
+        if (!c762_ready()) {
+            std::fprintf(stderr, "driver_personal C762: the start-up check is done: the unfinished build goes on\n");
             c762_start_build(m);
         }
     }
@@ -99,6 +122,12 @@ static void c762_frame(LauncherModel* m) {
         } else if (c653::tools_state().phase == c653::TOOLS_FAILED) {
             g7.chain = false;
         }
+    }
+    // #296: go on by itself only after an interruption (closed, PC restarted), not after a failure: a failed build shows
+    // its problem page and waits for 'Try again' (which sets the marker again)
+    if (g7.built_here && !g7.close_ok && !g7.chain && c762_failed() && !c762_running() && c653::resume_marked()) {
+        c653::resume_mark(false);
+        std::fprintf(stderr, "driver_personal C762: the build failed: it does not go on by itself at the next start\n");
     }
     if (c762_ready()) {
         if (c653::resume_marked()) c653::resume_mark(false);
@@ -676,11 +705,13 @@ static void c762_page_build(LauncherModel* m, ImVec2 o, float W) {
         text_at(dl, f_small, 13.5f, add(o, ImVec2(46, 520)), MUTED, ln.c_str(), 740);
     } else {
         text_at(dl, f_bold, 17.0f, add(o, ImVec2(46, 524)), YEL, "While you wait");
-        static const char* tips[] = {
+        const char* tips[] = {
             "Driver 1 Pro plays the original Driver from your own disc: Miami, San Francisco, Los Angeles and New York.",
             "Chicago, Havana, Las Vegas and Rio are being built right now from your two Driver 2 discs.",
             "After the build, the main screen has Mods (cheats and extras), Settings (picture, sound, controls) and PLAY.",
-            "Your saves and settings stay inside the 'Driver 1 Pro files' folder: keep it when you update."};
+            c762_in_files_folder()
+                ? "Your saves and settings stay inside the 'Driver 1 Pro files' folder: keep it when you update."
+                : "Your saves and settings stay in this Driver 1 Pro folder: keep it when you update."};
         const int k = (int)(ImGui::GetTime() / 9.0) % 4;
         text_at(dl, f_small, 14.5f, add(o, ImVec2(46, 552)), IM_COL32(205, 205, 205, 255), tips[k], 740);
     }
@@ -747,9 +778,10 @@ static void c762_page_drive(LauncherModel* m, ImVec2 o, float W) {
     panel_box(dl, a, b);
     text_at(dl, f_h2, 21.0f, add(a, ImVec2(22, 16)), YEL, "Good to know");
     struct KV { const char* k; const char* v; };
-    static const KV kv7[4] = {
+    const KV kv7[4] = {
         {"Next time", "Driver 1 Pro opens its main screen: PLAY, Mods and Settings."},
-        {"Saves", "kept in the 'Driver 1 Pro files' folder."},
+        {"Saves", c762_in_files_folder() ? "kept in the 'saves' folder inside 'Driver 1 Pro files'."
+                                         : "kept in the 'saves' folder next to Driver 1 Pro.exe."},
         {"Updates", "keep your saves, settings and the built cities."},
         {"Help", "github.com/Metalproz/Driver-1-pro"}};
     for (int i = 0; i < 4; ++i) {

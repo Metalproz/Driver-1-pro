@@ -217,6 +217,70 @@ std::string cue_bin(const fs::path& cue, std::string* why) {
     fs::path bin = cue.parent_path() / upath(name);
     return ustr(bin);
 }
+
+// ---- C762 (#296) complete-copy check helpers (used only with CHI_C762_FIX) ----
+uint32_t le32(const unsigned char* p) {
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+// The cue's layout: *tracks = its TRACK lines; returns the data track's length in sectors when track 2 sits in the same
+// FILE as track 1 (one .bin holding the data track and the audio tracks: track 2's first INDEX), else 0 (= the file).
+uint64_t cue_data_end(const fs::path& cue, int* tracks) {
+    *tracks = 0;
+    std::ifstream f(cue, std::ios::binary);
+    if (!f) return 0;
+    std::string line;
+    int file_i = 0, t1_file = -1;
+    bool t2_same = false, t2_seen = false;
+    uint64_t end = 0;
+    while (std::getline(f, line)) {
+        const std::string u = upper(trim(line));
+        if (u.rfind("FILE", 0) == 0) {
+            ++file_i;
+        } else if (u.rfind("TRACK", 0) == 0) {
+            ++*tracks;
+            if (*tracks == 1) t1_file = file_i;
+            if (*tracks == 2) t2_same = file_i == t1_file;
+        } else if (u.rfind("INDEX", 0) == 0 && *tracks == 2 && t2_same && !t2_seen) {
+            int idx = 0, mm = 0, ss = 0, ff = 0;
+            if (std::sscanf(u.c_str(), "INDEX %d %d:%d:%d", &idx, &mm, &ss, &ff) == 4) {
+                end = ((uint64_t)mm * 60 + (uint64_t)ss) * 75 + (uint64_t)ff;
+                t2_seen = true;
+            }
+        }
+    }
+    return end;
+}
+// The end (first sector after) of the last file of the disc's file system that starts inside the data track (files that
+// point into the audio tracks, e.g. the demo discs' BLANK.RAW, are skipped). 0 = no file found.
+uint64_t fs_data_end(Bin& b, const unsigned char pvd[2048], uint64_t data_end) {
+    std::vector<std::pair<uint32_t, uint32_t>> todo{{le32(pvd + 156 + 2), le32(pvd + 156 + 10)}};
+    std::vector<uint32_t> seen;
+    uint64_t best = 0;
+    while (!todo.empty() && seen.size() < 1024) {
+        const std::pair<uint32_t, uint32_t> dir = todo.back();
+        todo.pop_back();
+        if (std::find(seen.begin(), seen.end(), dir.first) != seen.end()) continue;
+        seen.push_back(dir.first);
+        for (uint32_t s = 0; s < (dir.second + 2047) / 2048 && s < 64; ++s) {
+            unsigned char d[2048];
+            if (!b.user((uint64_t)dir.first + s, d)) break;
+            size_t o = 0;
+            while (o + 34 <= 2048) {
+                const unsigned L = d[o];
+                if (L < 34 || o + L > 2048) break;
+                const uint32_t lba = le32(d + o + 2), size = le32(d + o + 10);
+                const unsigned nl = d[o + 32];
+                const bool self_or_parent = nl == 1 && (d[o + 33] == 0 || d[o + 33] == 1);
+                if (!self_or_parent) {
+                    if (d[o + 25] & 2) todo.push_back({lba, size});
+                    else if (lba < data_end) best = std::max<uint64_t>(best, (uint64_t)lba + (size + 2047) / 2048);
+                }
+                o += L;
+            }
+        }
+    }
+    return best;
+}
 }  // namespace
 
 static const char* game_noun(int profile) {
@@ -263,7 +327,9 @@ DiscCheck identify(const std::string& in_path) {
         return r;
     }
     fs::path bin = p;
+    fs::path cue_of_bin;   // C762 (#296): the .cue that describes this image (its track layout), if any
     if (ext == ".cue") {
+        cue_of_bin = p;
         std::string why;
         std::string b = cue_bin(p, &why);
         if (b.empty()) {
@@ -289,7 +355,10 @@ DiscCheck identify(const std::string& in_path) {
         if (fs::exists(cue, ec)) {
             std::string why;
             std::string b = cue_bin(cue, &why);
-            if (!b.empty() && fs::equivalent(upath(b), p, ec)) r.path = ustr(cue);
+            if (!b.empty() && fs::equivalent(upath(b), p, ec)) {
+                r.path = ustr(cue);
+                cue_of_bin = cue;
+            }
         }
     }
     const uint64_t size = (uint64_t)fs::file_size(bin, ec);
@@ -301,7 +370,20 @@ DiscCheck identify(const std::string& in_path) {
     }
     if (size % kRaw) {
         r.state = DISC_BAD;
-        if (size % 2048 == 0) {
+        unsigned char raw16[32] = {0};
+        bool fs_start = false;   // C762 (#296): a raw copy that ends inside a sector = a copy / download that stopped early
+        if (c762_fix_on() && size % 2048 != 0 && size >= 17 * kRaw) {
+            std::ifstream rf(bin, std::ios::binary);
+            rf.seekg((std::streamoff)(16 * kRaw + 24), std::ios::beg);
+            rf.read((char*)raw16, 32);
+            fs_start = rf.gcount() == 32 && std::memcmp(raw16 + 1, "CD001", 5) == 0;
+        }
+        if (fs_start) {
+            r.headline = "This copy of the disc is incomplete";
+            r.detail = "The file holds only " + std::to_string((int)(size / 1000000)) +
+                       " MB and ends in the middle of the disc: the copy or download stopped early. Make the copy again "
+                       "(or copy the whole file again) and choose the new one.";
+        } else if (size % 2048 == 0) {
             r.headline = "This copy lost the game's music and videos";
             r.detail = "It is a plain ISO (2048 bytes per sector). Copy the disc again as BIN/CUE in raw mode "
                        "(2352 bytes per sector), see 'Where do I get this?'.";
@@ -334,24 +416,40 @@ DiscCheck identify(const std::string& in_path) {
         return r;
     }
     if (c762_fix_on()) {   // C762 (#293): a cut-off copy (copy / download stopped early) is refused now, not in Prepare
-        const uint32_t vol = (uint32_t)pvd[80] | ((uint32_t)pvd[81] << 8) | ((uint32_t)pvd[82] << 16) |
-                             ((uint32_t)pvd[83] << 24);
-        bool cut = vol > 0 && b.nsec + 150 < vol;   // complete copies: sectors = volume blocks (measured 3 / 3 discs)
-        if (!cut && vol > 0) {   // the disc's last data sector must be a real sector (sync bytes), not zero fill
-            static const unsigned char kSync[12] = {0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0};
-            const uint64_t last = std::min<uint64_t>(vol, b.nsec) - 1;
+        // #296: judged by the disc's own files, not by its last sector: the 150 sectors after the last file (the data
+        // track's postgap) are written as zeros by some rippers or left out, and a disc with audio tracks has a volume
+        // size that covers them. A complete copy holds every file of the data track, and the last file's last sector is
+        // a real sector (sync bytes), not the zero fill of a pre-allocated download.
+        static const unsigned char kSync[12] = {0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0};
+        const uint32_t vol = le32(pvd + 80);
+        int tracks = 0;
+        const uint64_t cue_end = cue_of_bin.empty() ? 0 : cue_data_end(cue_of_bin, &tracks);
+        const uint64_t need = fs_data_end(b, pvd, cue_end ? cue_end : b.nsec);
+        // one data track only (a .cue that names one track): the volume size is the track; up to 150 sectors may be
+        // missing (a postgap left out), more = cut off
+        const bool by_vol = tracks == 1 || need == 0;   // no file found: the volume size is all there is
+        bool short_copy = need > b.nsec || (by_vol && vol > 0 && b.nsec + 150 < vol);
+        bool empty_end = false;
+        if (!short_copy && need > 0) {
             unsigned char s[12] = {0};
             b.f.clear();
-            b.f.seekg((std::streamoff)(last * kRaw), std::ios::beg);
+            b.f.seekg((std::streamoff)((need - 1) * kRaw), std::ios::beg);
             b.f.read((char*)s, 12);
-            cut = b.f.gcount() != 12 || std::memcmp(s, kSync, 12) != 0;
+            empty_end = b.f.gcount() != 12 || std::memcmp(s, kSync, 12) != 0;
         }
-        if (cut) {
+        if (short_copy || empty_end) {
             char d[400];
-            std::snprintf(d, sizeof(d),
-                          "The file holds only %d MB, but a complete copy of this disc is %d MB: the copy or download "
-                          "stopped early. Make the copy again (or copy the whole file again) and choose the new one.",
-                          (int)(size / 1000000), (int)((uint64_t)vol * kRaw / 1000000));
+            const uint64_t full = std::max<uint64_t>(need, by_vol ? vol : 0);
+            if (short_copy)
+                std::snprintf(d, sizeof(d),
+                              "The file holds only %d MB, but a complete copy of this disc is %s%d MB: the copy or "
+                              "download stopped early. Make the copy again (or copy the whole file again) and choose the "
+                              "new one.",
+                              (int)(size / 1000000), by_vol ? "" : "at least ", (int)(full * kRaw / 1000000));
+            else
+                std::snprintf(d, sizeof(d),
+                              "The end of the file is empty (only zeros): the copy or download stopped early. Make the "
+                              "copy again (or copy the whole file again) and choose the new one.");
             r.state = DISC_BAD;
             r.headline = std::string("This copy of ") + game_noun(r.profile) + " is incomplete";
             r.detail = d;
@@ -781,6 +879,8 @@ void prep_build_async() {
         g_prep.part_done.clear();
         g_prep.fail.clear();
         g_prep.paused_total = 0.0;
+        g_prep.paused = false;   // C762 (#296): a pause at the very end of the tools step must not carry into this run
+        g_prep.paused_at = 0.0;
         g_prep.cities_t0 = 0.0;
     }
     start([] {
@@ -872,6 +972,7 @@ void tools_install_async() {
         const std::string cmd = "powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + r +
                                 "\\driver_personal\\install\\bootstrap.ps1\" -Root \"" + r + "\"";
         const long rc = run_cmd(cmd, parse_tools);
+        prep_pause(false);   // C762 (#296): as Prepare: never leave the job marked paused (no-op when not paused)
         {
             std::lock_guard<std::mutex> lk(g_tools_mu);
             if (rc == 0) {

@@ -7,7 +7,6 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 ## Decisions waiting for you
 
 - **0.2.0 follow-up: tidy the working folder (asked 29.11.)**: a few project files in your driver_personal folder (README, install kit, recipe files) still hold older content than the 0.2.0 release; one git step brings them in line (no saves, no game files). Recommendation: yes.
-- **Quiver catalog entry (optional, 29.11.)**: sign in at quiverlauncher.com/submit and say "signed in"; Strategy fills the form while you watch, you press Submit.
 - **C740 Extra draw far road (asked 29.11.)**: at your Havana sea-front snapshot (150102) our far promenade and sea-wall steps match Driver 2's own (REDRIVER2 at the same spot). Next time something in the distance looks wrong with Extra draw, take a snapshot and say which thing (e.g. "the road at the top left flickers"). Until then nothing changes.
 - **C734 Rio last mission, heli distance (asked 29.11.)**: Driver 2 fails you beyond the same fixed distance from the helicopter everywhere, with no gentler area; ours does exactly the same. (a) give that area you showed a more forgiving distance (goes beyond Driver 2, behind a switch), or (b) keep Driver 2's rule. Recommendation: (a), since you asked for it there.
 
@@ -90,6 +89,7 @@ Which cars and city, and what you were doing (speed, straight road / corner / bu
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- **03.12. Quiver catalog (C711)**: submitted with your sign-in; AI answer "mostly AI-generated". Waiting for Quiver review. Optional: "Confirm with GitHub" on the thank-you page links it to your developer portal.
 - **02.12. first setup (C762 / C763)**: 1 look A "Road map" only; 2 yes, full experience by PC profile incl. Max Quality on strong PCs, and Vulkan the default on good PCs; 3 no, players wait until the build is done; 4 most confusing = the folder after unzipping: one executable on top, everything else in a subfolder, plus a super short README (Windows warning etc.); 5 yes, #286 leftovers deleted (4.3 GB with 286c / 289s / 289c / 291c / 291 gen) + standing OK to delete leftover files we are sure are unneeded.
 - 29.11. C656: the user's new snapshot 154639 (Chicago sunken highway wall, see-through) answers the 'which snapshot' question -> #278.
 - 29.11. probe 67: garage -> mission + chosen car GOOD; Rio M40 cars render GOOD (chasers' look / timer / heli gap -> C732-C734); garage glide still not right (C729), flat TV after save still missing (C728); full list -> C728-C750.

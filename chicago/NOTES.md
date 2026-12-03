@@ -690,6 +690,8 @@ New engine features need a PS1-native path (guest MIPS in the exe, data within 2
 | C511 (18.11., #172): decoded map-tile cache (all tiles of the lump RNC2-decoded once into host memory while the map screen is open) | driver_chicago.c c511_cache (runtime CHI_C511) + exe DCAC | none: PS1 decodes per tile as before (MDRW + MCUL are guest code) |
 | C494 / C510 (18.11., #172): minimap zoom word MZ + compass vector, out-of-range fill byte | driver_chicago.c c172_map_vblank / minimap_vblank (CHI_C494 / CHI_C510) | city data block words (zoom 307, fill = road index x 0x11) |
 | C481 per-model zBias OT offset (#180, CHI_C481): the plugin adds max(zBias - 64, 0) x 4 x 1.32 slots to the object OT bases (scratch 0x1F8001AC, a2) at every world_renderer 0x800307FC entry | driver_chicago.c c481_draw_entry | 6-8 words in world_renderer's entry: lbu model byte +7, subtract 64 (clamp 0), scale, add to a2 and the 0x1AC base (cave) |
+| C772 / C776 (03.12., #295): trimmed diagnostic rings (PSX_C772), mod overlay validation copy without payloads (PSX_C776) | psxrecomp runtime (dirty_ram_interp / audio_trace / spu / debug_server / crash_trace / main, mod_runtime.cpp) | none needed: host RAM only, no guest change |
+| C773 / C774 (03.12., #295): launcher idle redraw (CHI_C773), RAM-aware parallel city conversions (CHI_C774) | recomp-ui launcher_imgui.cpp, install/backend.py | none needed: PC launcher / first setup only |
 
 - **C42 r3 (b) six resident car models** (exe c42m is guest code + fixed RAM): host-only are the car polygon buffer for car
   set 4 (mod memory, 1400 entries = 34 KB; 6 Driver 2 models use ~900 entries = 22 KB, Driver 1's buffer 0x800AB728 holds
@@ -26955,3 +26957,137 @@ All fixes runtime getenv, default OFF: CHI_C753 (c240_events.c), CHI_C732 (u2/u2
   Discs page for an update (no 'update' wording). Real Explorer 'Extract All' replace dialog, real Quiver client, real Installer
   folder not run (Quiver's extract = #261/#279's harness semantics: overwrite, hoist one wrapper).
 - **M8:** host-only (release packaging / Windows stub); nothing on the PS1 path.
+
+## #296 C775 v0.3.0 code-review fixes: stub resume / move / swap, complete-copy check, pause + resume, README saves text (Infrastructure #296, 03.12.; Strategy brief = the user's /code-review of 5f3ef52 + e5aa4c2; devtest/infra296: tools/ (unit296.py = stub cases old vs new with locks / blockers / renamed / 8.3 start, variants296.py = identify() old vs new on the user's rips + synthetic variants, sess296.py / upd296.py / drive296.py = hidden launcher sessions, build_shell296.py = private shell build, sheet296.py, docs296.py, addlog.py + #294's walk294 / unzipover / findpath / state294), builder/ (private copy of #293's, tools = junction to infra293's, caches redirected), repo/ (clone of #294's snapshot + the fixes, 2 local commits), idtest/ (identify harness), kit/, shots/; ports 4466 / 4467, hidden + silent, no download, nothing pushed)
+- **All 9 findings real** (verified against the code, then reproduced with the 0.3.0 binaries). Fixes behind the existing
+  switches (stub: CHI_C762; launcher: CHI_C762_FIX / CHI_C762 guide code), OFF path unchanged (identify() output with
+  CHI_C762_FIX=0 byte-identical old vs new; stub OFF case = old game as before).
+- **#1 / #2 / #3 / #5 stub (install/stub/d1p_start.c):** the files list, release stamp and switches file are now COPIED up
+  before the launcher swap and their originals removed only after it (a stop anywhere before the swap finds all of them
+  again); move_retry counts a move as done only when the SOURCE is gone (a missing destination folder is created again and
+  the move retried; before, ERROR_PATH_NOT_FOUND = 'done'); the running program always moves aside to
+  tools\state\c762_start_old.exe whatever its name / path form and moves back when the launcher cannot take its place.
+  Unit (devtest/infra296/unit/unit296_first.txt, fake launcher, real 0.3.0 zip as the download), old stub -> new stub:
+  E launcher held open after the list step: old = message, then the OLD GAME on every later start (list already moved),
+  new = message, next start finishes; F a file in the way of a new folder: old = 'success' with d1p_start.c left behind,
+  new = message, next start finishes; G switches file held open (read share): old = no switches at the top for good, new =
+  copied (left-over original in 'Driver 1 Pro files' only); H held exclusively: old = no switches, new = message, next
+  start finishes; I renamed stub: old = renamed copy stays and later starts the game without the launcher, new = moved
+  aside; J started through its 8.3 path (DRIVER~1.EXE): old = 'file in use', then the old game, new = updated. A / B / C /
+  D (OFF, normal, folder already an install, locked release file) = same as before. The kit's own stub gives the same 20
+  lines (unit296_kitstub.txt).
+- **#4 complete-copy check (launcher_c653_core.cpp identify, CHI_C762_FIX):** judged by the disc's own files: the end of
+  the last file that starts inside the data track (whole ISO tree walked; data track = track 2's first INDEX when the .cue
+  has it in the same FILE, else the file) must be in the file and its last sector must carry sync bytes; the volume-size
+  rule (more than 150 sectors short) only for a .cue with one track or when no file was found. Old rule looked at the
+  volume's last sector (a postgap) / the volume size, which also counts audio tracks. Measured on the user's rips
+  (read only): D1 / D2 d1 / d2 / beta: volume = sectors, last file ends 150 sectors before (postgap with sync); Euro Demo
+  43 (Redump, 18 files): volume 210538 covers the audio, track 1 = 134141; Euro Demo 44 (one bin + audio): volume = whole
+  file, last sectors audio silence. **Side find: the 0.3.0 release refuses the user's own Euro Demo 43 and 44 bonus discs
+  as 'incomplete'** (old rule). Matrix old vs new (idtest/variants296.txt, 24 cases): new = as wanted 24 / 24; old wrong
+  in 9 (both demos x cue / bin, D1 + D2 d2 zero-filled postgap, D1 bin-only zero postgap, Redump-style 2 files with zero
+  postgap, demo 44 with a zeroed audio tail). Truncated copies still refused (aligned cut, -151 sectors, cut inside demo
+  44's data track); pre-allocated zero tails refused with their own text.
+- **#8:** own text for the zero-tail case ('The end of the file is empty (only zeros): the copy or download stopped early.
+  ...'); the size text only when the file is really short ('at least Y MB' when only the files give the size). Plus: a raw
+  copy that ends inside a sector (the usual stopped download) with a readable file system = 'This copy of the disc is
+  incomplete ... ends in the middle of the disc' instead of 'This is not a PlayStation disc image'.
+- **#6 (prep_build_async):** paused / paused_at reset with the other run facts; the tools thread ends with prep_pause(false)
+  like Prepare. Shown in the updated 0.2.0 folder (pause set before Build, then Build until the game step): 0.3.0 launcher
+  'Paused. Press Go on' + 'keep-awake off, build running' while the game compiles; new: 'Now: compiling the game' + Pause
+  button + 'keep-awake ON, build running' (shots/sheet_t6.png, viewed).
+- **#7 (launcher_c762.inl):** a build started in this session that ends in the problem page clears tools\state\
+  c762_build.wanted (not while closing); 'Try again' sets it again. Fresh unzip + D1P_TEST_DISKFULL=tools: 0.3.0 = marker
+  kept, next start 'an unfinished build was found: it goes on' -> fails again -> problem page; new = marker gone, next start
+  = Discs page 'Build my game' (shots/sheet_old_fresh.png vs sheet_new_fresh.png, viewed).
+- **Found on the way + fixed (launcher_c762.inl, CHI_C762 guide; 0.3.0 has the same gap):** 'an unfinished build goes on
+  by itself' did nothing when the start-up check (C711 'launcher first (Prepare check)') was still running at the first
+  frame: c762_start_build only 'showed' the running check, then nothing started (updated 0.2.0 folder after an interrupted
+  build: 'an unfinished build was found: it goes on' -> 'keep-awake off, build idle, tools idle', 7 min idle). Now the
+  resume waits for the check, then builds unless the check found the game ready ('the start-up check is done: the
+  unfinished build goes on').
+- **#9:** README.txt (make_release C762_README) and README.md (Uninstalling, Saves) name both places: 'Driver 1 Pro
+  files\saves' for a fresh unzip, the folder's own 'saves' for an updated older folder / Quiver.
+- **Shared files:** recomp-ui launcher_c653_core.cpp + backends/imgui/launcher_c762.inl (both also in install/kit/overlay,
+  overlay.json sha256 updated -> kit key changes: players' next update re-applies the kit and rebuilds the game, as every
+  kit change), install/stub/d1p_start.c, install/make_release.py, README.md. Compiled: private shell (no warnings in the
+  changed files), stub with clang -Wall -Wextra clean.
+- **Candidate kit 0.3.1** (make_release --layout c762, private snapshot repo devtest/infra296/repo = #294's + the fixes, 4
+  local commits): devtest/infra296/kit/Driver-1-Pro-0.3.1.zip (sha256 232df10a...c5a55e) + Driver-1-Pro-0.3.1-windows-x64.zip
+  (e5ea9560...36f34f8) + release_manifest.json. Versus the published 0.3.0 zip: 1242 / 1242 files, 11 differ = the stub
+  (code + PE time stamp), the launcher, README.txt, driver1pro_release.txt / _files.txt and the 6 changed sources / docs.
+  The private builder keeps build-shell (its tools junction to infra293 was unlinked; re-link to rebuild). Not published, not pushed, not tagged. Before /publish-github: the live tree carries the same source edits
+  (uncommitted).
+- **Walks with the candidate (hidden, silent):** clean unzip -> top exe -> C762 Start page -> Discs: the user's three discs
+  'All three discs are right' + 'Build my game'; zero-postgap D1 copy green; stopped-download copy red with the new text
+  (sheet_new_fresh.png; 0.3.0: zero-postgap copy red, sheet_old_fresh.png). 0.2.0 -> 0.3.1 unzip-over (#294's method:
+  infra279's 0.2.0 install copied with same-length paths + the real 0.2.0 asset + prepare --check = release.done 0.2.0):
+  stub moved the files up, launcher on top (sha = kit's), 'Driver 1 Pro files' gone, guide on Discs 'All three discs are
+  right' (shots/a1_after_migration_1366.png, viewed), cards / game settings / roster unchanged (state_A_*.json).
+- **(a) 0.2.0 -> 0.3.1 build with the final launcher: PASS.** After an interrupted build (quit during the game step), the
+  next start: 'an unfinished build was found: it goes on' -> 'the start-up check is done: the unfinished build goes on' ->
+  kit step, game rebuilt, 16 city parts, 'Your game is ready' after 2339 s (16:28-17:06; shots a2_build_resumed / a3_ready),
+  marker gone after ready. Cards, game/settings.toml, roster, bios.cfg, game/bios.cfg, mods/state.toml unchanged
+  (state_A_after.json vs state_A_base.json: only exe / stamps / packages / ROOT shell settings new). Next start through the
+  top exe -> launcher -> game main screen 'Ready to play' (a4_next_start; sheet_update.png, viewed).
+- **Found by that walk + fixed (launcher_c762.inl, same class as #9):** the Drive page said 'Saves: kept in the Driver 1 Pro
+  files folder' (and a build tip the same) also in an updated older folder; now by layout (install root named 'Driver 1 Pro
+  files' -> 'the saves folder inside Driver 1 Pro files', else 'the saves folder next to Driver 1 Pro.exe'); both shot
+  (shots/sheet_drive.png, viewed; the 'files folder' case through a junction of that name).
+- **Not done:** real Explorer / Quiver / Installer folders (harness semantics as #294), a real stopped browser download,
+  CD-drive rips from other tools than the synthetic variants (no downloads), D2 Redump multi-track (none exists locally:
+  D1 / D2 USA are single-track), DPI scaling.
+- **M8:** host-only (Windows stub, launcher disc check); nothing on the PS1 path.
+
+## #295 optimisation: measure + rank, C772 / C773 / C774 / C776 (+ C777 not landed) (Infrastructure #295, 03.12.; Strategy brief, user 03.12. 'reduce the minimum requirements'; devtest/infra295)
+- **Ranking:** devtest/infra295/rank.md (table + top 5). Method:
+  - silent and hidden, one instance, slot.py
+  - probe 70 with the player config (PSX_RECORDERS_OFF=1, PSX_DISPLAY_RING=0); `--debug-port` alone turns the recorders on, so
+    perf rows without them overstate RAM
+  - "weak PC" = 2 cores shared with duty-cycle hogs (about 40 % of 2 cores)
+  - tools: tools/jobmon.py (job object CPU / peak commit), memmap.py (resident per allocation + per static symbol),
+    peekreg.py (what a heap region holds), ra2sym.py (fence callers, from a private diag build)
+- **First setup (0.3.0 kit, laptop job counts):**
+  - one city conversion peaks at **3.5 GB committed / 2.3 GB WS** (Chicago day); backend.py's comment said 0.6-1.2 GB
+  - CONV_JOBS ignores RAM, because CHI_RECIPE_JOBS bypasses recipe.py's RAM rule
+  - about 85 min in total at 1 conversion; compile 116 s at 2.95 cores (ld.lld 0.9 GB)
+  - downloads 17.8 MB + 295 MB tools; disk 2.1 GB after 4 of 16 parts
+- **C774 (CHI_C774=1, default OFF, install/backend.py):** CONV_JOBS = min(CPU rule, (RAM - 3 GB) // 3 GB), at least 1.
+  - GlobalMemoryStatusEx; D1P_TEST_RAM_GB for tests; D1P_CONV_JOBS still wins
+  - unit test: 4 / 8 GB -> 1, 12 / 16 / 32 GB -> 2, off -> 2
+  - the note is logged in cities()
+- **Game RAM** (Chicago VK 2x, peak WS 1.59 GB, commit 2.72 GB):
+  - exe static diagnostic rings resident 403 MB
+  - Mods disc overlays held twice: about 330 MB
+  - Rewind 50 x 5 MB snapshots: about 255 MB
+  - about 0.6 GB of other heap
+- **C772 (PSX_C772=1, default OFF):** trims the always-on rings at start (psx_c772_startup, main() after host_c201_startup):
+  - dirty-RAM block log 4M -> 128K entries
+  - audio_trace PCM taps 2^22 -> 2^19 frames, audio events 2^19 -> 2^16
+  - spu.c event ring 2^20 -> 2^16 (memset only the in-use part)
+  - readers (debug server, crash / freeze dumps) use the in-use size
+  - files: dirty_ram_interp.c, crash_trace.c, debug_server.c, audio_trace.c, spu.c, main.cpp
+  - 3+3 interleaved runs: peak WS 1604-1609 -> 1298-1307 MB, exe resident 403 -> 104 MB, frame work unchanged
+- **C776 (PSX_C776=1, default OFF, mod_runtime.cpp):** RuntimeMods.validation was a full copy of the plan, payloads included,
+  but only its diagnostics are read.
+  - c776_set_validation copies without payloads (moved aside, then back); mutate() drops them too (launcher after a Mods change)
+  - 3+3 runs: WS 1589-1594 -> 1257-1260 MB, commit 2723 -> 2389 MB, work unchanged
+  - C772 + C776: WS 955 MB (Chicago), 937 MB (Miami)
+  - next: serve overlays from the files on demand (plan payloads, about 300 MB more)
+- **C773 (CHI_C773=1, default OFF, launcher_imgui.cpp c773_wait_ms):** SDL_WaitEventTimeout 16 ms -> 100 ms without focus,
+  250 ms when minimised / hidden / occluded.
+  - LNG_HIDDEN counts as focused unless CHI_C773_HIDDEN=1
+  - 3+3 runs: 0.054-0.062 -> 0.003-0.005 cores
+  - focused page PNG byte-identical (out/shot773_off/on.png)
+- **D2-city emulation-thread waits (C777, NOT landed, private only):** Chicago VK 2x waits about 2.4 ms per vblank on the GPU
+  worker (C205 vram_ptr fence); Miami 0.4.
+  - dropping CHI_C553 removed the wait (work 7.18 -> 5.21)
+  - weak PC: Vulkan 2x 81 % speed in Chicago (OpenGL 2x / Vulkan 1x 100 %)
+  - fence callers (private diag build): c308_vsync_entry's inlined C373 font-CLUT copy at every in-game VSync (about 85 %),
+    a chicago vblank (about 14 %), spc_slot_upload
+  - two nosync variants (C553 fast path; C373 copy without the fence) gave 1 of 3 runs better (7.8 -> 6.67 ms) and 2 of 3
+    unchanged: the wait moves to the next fencing caller
+  - next: one fence-free design for all per-frame plugin VRAM reads (a VRAM mirror copied by the worker at frame end, or
+    gr_vram_read without the whole-queue wait), then A/B again
+- **Rewind (user decision):** Mods 'rewind' default on, depth 50 = about 255 MB (PSX_REWIND=0: WS 1594 -> 1339).
+- **Host-only (M8):** C772 / C773 / C774 / C776 are host-only (no guest change; see the host-only table).

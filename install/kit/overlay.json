@@ -565,7 +565,7 @@
    "upstream_sha256": null
   },
   "recomp-ui/src/common/backends/imgui/launcher_c762.inl": {
-   "sha256": "4d32e3c676555c12b72b2ec1751459d5f2e60f14a01e0ddee790bc8e472485b1",
+   "sha256": "8f803dbe76bebe40a855452f34df013c0281caf23b7c8f96d33c9c435173ef12",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/backends/imgui/launcher_imgui.cpp": {
@@ -581,7 +581,7 @@
    "upstream_sha256": "bf450b399e6f0c89cc1ecf33ddc9b9b2b3af9abf2797258ea8138b00861a796b"
   },
   "recomp-ui/src/common/launcher_c653_core.cpp": {
-   "sha256": "e1de89ef63c38faf48605c9e17be5aa3e079381a9b51cce5bed03791962accb6",
+   "sha256": "b4e4f712e4d8f6a536d845a794fe5756a0386e3cb527da3ae094219168350b3d",
    "upstream_sha256": null
   },
   "recomp-ui/src/common/launcher_c653_core.h": {

@@ -131,8 +131,10 @@ into that folder and choose *Replace the files*. Then start *Driver 1 Pro.exe* a
 Your saves, settings, Mods choices and disc setup stay. Extracting into a new folder starts a fresh install
 instead. Quiver: just accept the update.
 
-**Uninstalling.** Delete the Driver 1 Pro folder (keep its *saves* folder if you want your memory
-cards). An older installer version: Windows *Settings > Apps > Driver 1 Pro > Uninstall*.
+**Uninstalling.** Delete the Driver 1 Pro folder. To keep your memory cards, copy their *saves* folder first:
+*Driver 1 Pro files\saves* in a download you unzipped fresh, or the *saves* folder right next to *Driver 1 Pro.exe*
+in an older folder you updated (or a Quiver install). An older installer version: Windows *Settings > Apps > Driver 1
+Pro > Uninstall*.
 
 ## Playing
 
@@ -161,8 +163,9 @@ Settings. The new keys:
 - Developer Mode (Mods): **F5** or **L3 + Triangle** puts the car back on its wheels; **F10** shows the info
   panel; **F9** or **L3 + R3** saves a snapshot for bug reports.
 
-**Saves** are memory card files in the game folder: `saves/card1.mcd` and `saves/card2.mcd`. Driver 2's story
-has its own save on the card. Back up this folder now and then.
+**Saves** are memory card files: `saves/card1.mcd` and `saves/card2.mcd`, in *Driver 1 Pro files* for a download
+you unzipped fresh, or right next to *Driver 1 Pro.exe* in an older folder you updated (or a Quiver install).
+Driver 2's story has its own save on the card. Back up this folder now and then.
 
 ## Questions and problems
 

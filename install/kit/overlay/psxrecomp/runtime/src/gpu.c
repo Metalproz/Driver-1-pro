@@ -3463,6 +3463,7 @@ void gpu_texture_correction_stats(uint64_t *attempts, uint64_t *armed,
 /* Enable perspective UVs only when every position word came from an exact
  * SWC2 projection store at that same DMA packet address. This preserves the
  * association through ordering-table reordering and rejects CPU-built UI. */
+extern int c781_on(void);   /* driver_personal C781 (#298), pgxp.cpp */
 static void prepare_texture_triangle(int i0, int i1, int i2) {
     gr_set_perspective_triangle(0, 0.0f, 0.0f, 0.0f);
     s_texcorr.attempts++;
@@ -3480,14 +3481,16 @@ static void prepare_texture_triangle(int i0, int i1, int i2) {
             static int on = -1;
             if (on < 0) { const char *e = getenv("PSX_C416_APERTURE"); on = !(e && *e == '0'); }
             s_c416.aperture++;
-            if (on) { s_texcorr.no_source++; return; }
+            /* driver_personal C781 (#298): with PSX_C781=1 the aperture has its own PGXP shadow (pgxp.cpp s_ap), so its
+             * packets look up their real address below (no RAM alias) and get perspective like RAM packets. */
+            if (on && !c781_on()) { s_texcorr.no_source++; return; }
             c416_ap = 1;
         }
     }
     int indices[3] = { i0, i1, i2 };
     uint16_t z[3];
     for (int i = 0; i < 3; i++) {
-        uint32_t addr = (gp0_cmd_source_addr + (uint32_t)indices[i] * 4u) & 0x1FFFFCu;
+        uint32_t addr = (gp0_cmd_source_addr + (uint32_t)indices[i] * 4u) & ((c416_ap && c781_on()) ? 0x1FFFFFFCu : 0x1FFFFCu);   /* C781: aperture keeps its address */
         if (!gte_precision_load_word(addr, gp0_cmd_buf[indices[i]], NULL, NULL, &z[i]) ||
             z[i] == 0) {
             s_texcorr.no_depth++;
@@ -3922,6 +3925,65 @@ static void gp0_exec_textured_tri(void) {
 }
 
 /* Execute textured quad (GP0 0x2C-0x2F) */
+
+/* driver_personal C802 (Infrastructure #321, user probe 73 05.12.: 'the walls ... look like blocks ... also cars'): a textured
+ * quad whose four INTEGER corners happen to form an axis-aligned rectangle with matching UVs took the 2D rect fast path below
+ * (gr_draw_textured_rect*: integer corners, affine, no PGXP), while its neighbours (same wall, one corner off by a pixel) went
+ * through prepare_precise_triangle with sub-pixel corners + perspective UVs. Driver 1 builds near walls / facades from grids of
+ * small screen-aligned quads (a wall seen head-on: ~1 in 6 cells), so with Steady 3D precise (C781: 0.1 % -> 96 %) every
+ * rect-path cell sat up to 1 px off its neighbours: see-through cracks along the cell borders (sky / buildings behind) and the
+ * texture jumping from cell to cell = 'blocks'. In both renderers (OpenGL showed the same cracks); before C781 almost every
+ * vertex was native, so both paths agreed. PSX_C802=1 (default OFF): a quad whose four corners are all PGXP-precise (projected
+ * 3D vertices; measured Miami: 96-98 % of the rect-path cells; HUD / flare sprites have 0-3 precise corners and keep the rect
+ * path) skips the rect fast path and is drawn as its two precise triangles like its neighbours (test aid PSX_C802_MIN=1..4).
+ * Host-only (upscaled precise positions; the 1x raster / guest VRAM are unchanged). */
+static int s_c802 = -1;
+static int c802_on(void) {
+    if (s_c802 < 0) { const char *e = getenv("PSX_C802"); s_c802 = (e && e[0] == '1'); }
+    return s_c802;
+}
+void c802_set(int on) { s_c802 = on ? 1 : 0; }   /* test aid (debug server 'pgxp' {"c802":k}) */
+/* driver_personal C806 (#326): present-path fix switch for both renderers (gpu_vk_renderer.c aa / gpu_gl_renderer.c present box):
+ * PSX_C806=1 (runtime, default OFF); test aid TCP pgxp {"c806":0|1}. */
+static int s_c806 = -1;
+int c806_on(void) {
+    if (s_c806 < 0) { const char *e = getenv("PSX_C806"); s_c806 = (e && *e && *e != '0') ? 1 : 0; }
+    return s_c806;
+}
+void c806_set(int on) { s_c806 = on > 0 ? on : 0; }   /* > 1 = variant (test aid) */
+/* driver_personal C831 (#347, user 08.12.): texel-footprint filter for minified textures (C806 plan option 2), Vulkan + OpenGL
+ * texture shaders. Where one rendered pixel covers more than one texel (far cars / road / facades), the nearest sample is
+ * replaced by the average of 4 nearest samples spread over the pixel's footprint (CLUT-exact: after the palette lookup; the
+ * centre texel keeps cut-out + STP authority, only texels with the centre's STP bit are averaged, transparent ones skipped);
+ * magnified / 1:1 texels stay nearest. On only with PSX_C831_TEXFOOT=1 (runtime, default OFF) AND Mods 'Max Quality (PC only)'
+ * (gpu_hires_enable = that option's activation); only GP0 polygons whose vertices are PGXP-precise (GTE-projected 3D: HUD,
+ * fonts, sprites, menus never are) get the per-vertex flag (a_depth + 4 * mode). Off = the same vertex data = today's picture.
+ * Host-only (M8 note: the PS1 path / guest VRAM are unchanged). Test aid TCP pgxp {"c831":v}: 0 off, bit 0 on, bit 1 = every
+ * polygon (no precise gate), bit 2 = tint filtered pixels (debug). */
+extern int gpu_hires_enabled(void);
+static int s_c831 = -1;
+int c831_mode(int precise) {
+    if (s_c831 < 0) { const char *e = getenv("PSX_C831_TEXFOOT"); s_c831 = (e && e[0] == '1') ? 1 : 0; }
+    if (!(s_c831 & 1) || !gpu_hires_enabled()) return 0;
+    if (!precise && !(s_c831 & 2)) return 0;
+    return (s_c831 & 4) ? 2 : 1;
+}
+void c831_set(int v) { s_c831 = v > 0 ? v : 0; }
+static int c802_quad_precise(const int idx[4]) {
+    static int mn = -1;
+    if (mn < 0) { const char *e = getenv("PSX_C802_MIN"); mn = (e && *e) ? atoi(e) : 4; if (mn < 1) mn = 1; if (mn > 4) mn = 4; }
+    if (!gte_geometry_correction_enabled()) return 0;
+    int n = 0;
+    for (int i = 0; i < 4; i++) {
+        uint32_t word = gp0_cmd_buf[idx[i]];
+        int32_t raw_x, raw_y, px, py; uint16_t sz;
+        parse_vertex(word, &raw_x, &raw_y);
+        uint32_t addr = (gp0_cmd_source_addr == 0xFFFFFFFFu) ? 0xFFFFFFFFu : gp0_cmd_source_addr + (uint32_t)idx[i] * 4u;
+        if (pgxp_get_precise_vertex(addr, word, raw_x, raw_y, &px, &py, &sz) != PGXP_SRC_NATIVE) n++;
+        else if (n + (3 - i) < mn) return 0;   /* cannot reach the minimum any more */
+    }
+    return n >= mn;
+}
 static void gp0_exec_textured_quad(void) {
     uint32_t color24 = gp0_cmd_buf[0] & 0xFFFFFFu;
     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
@@ -3966,10 +4028,12 @@ static void gp0_exec_textured_quad(void) {
 
     setup_textured_draw(color24, semi_trans, raw_texture);
 
+    static const int c802_idx[4] = { 1, 3, 5, 7 };
     if (vy[0] == vy[1] && vy[2] == vy[3] &&
         vx[0] == vx[2] && vx[1] == vx[3] &&
         u[0] == u[2] && u[1] == u[3] &&
-        v[0] == v[1] && v[2] == v[3]) {
+        v[0] == v[1] && v[2] == v[3] &&
+        !(c802_on() && c802_quad_precise(c802_idx))) {   /* C802: projected quads keep the precise triangle path */
         int x = vx[0] < vx[1] ? vx[0] : vx[1];
         int y = vy[0] < vy[2] ? vy[0] : vy[2];
         int w = vx[0] < vx[1] ? vx[1] - vx[0] : vx[0] - vx[1];
@@ -4501,6 +4565,8 @@ int gpu_get_a0_src(int index, uint32_t *s2, uint32_t *a0, uint32_t *a1, uint32_t
     return 1;
 }
 
+void gpu_c777_mark(int x, int y, int w, int h);   /* driver_personal C777 (gpu_render.c) */
+void gpu_c777_mark_all(void);
 static void gp0_exec_cpu_to_vram(void) {
     /* 0xA0 — CPU→VRAM Copy (header: 3 words)
      * Word 0: command
@@ -4559,6 +4625,7 @@ static void gp0_exec_cpu_to_vram(void) {
 
     if (vram_write_remaining > 0) {
         GR_FENCE(C205_S_XFER_IN);   /* C205 item 1: the transfer writes the VRAM array directly from here on */
+        gpu_c777_mark((int)vram_write_x, (int)vram_write_y, (int)vram_write_w, (int)vram_write_h);   /* C777 */
         gp0_state = GP0_VRAM_WRITE;
     }
 }
@@ -5980,5 +6047,6 @@ int gpu_snapshot_read(const uint8_t *p, uint32_t len) {
     return 1;
 }
 const uint16_t* gpu_vram_raw_nosync(void){ return vram; }   /* driver_personal C647 (#211): GPU-worker side readers only */
-uint16_t* gpu_get_vram_ptr(void){ C205_SYNC(C205_S_VRAMPTR, 0u); GR_FENCE(C205_S_VRAMPTR); return vram; }   /* C205 item 0 */
+uint16_t* gpu_get_vram_ptr(void){ C205_SYNC(C205_S_VRAMPTR, 0u); GR_FENCE(C205_S_VRAMPTR); gpu_c777_mark_all(); return vram; }   /* C205 item 0; C777: callers may write */
+int gpu_c777_xfer_open(void) { return gp0_state == GP0_VRAM_WRITE; }   /* driver_personal C777: a CPU->VRAM transfer is being written */
 uint32_t  gpu_get_vram_bytes(void){ return (uint32_t)sizeof(vram); }

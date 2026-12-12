@@ -99,6 +99,19 @@ static void set_mission_over(U2State* s, int mode) {
 }
 /* mission.c SetMissionComplete (GAME_MISSION) */
 static void set_mission_complete(U2State* s, const U2Env* e) {
+    /* C791 (#310, CHI_C791 via s->c791_on, default OFF): mission.c SetMissionComplete, GAME_MISSION: a running bomb countdown
+     * (MISSIONTIMER_FLAG_BOMB_COUNTDOWN, only M23's header) -> TIMER_FLAG_BOMB_TRIGGERED, DetonatorTimer() and return (the
+     * mission is not complete yet). DetonatorTimer's first call (detonator.timer 0, M23 branch): SetSpecialCamera(SET, 0) = the
+     * camera one frame later (cameraDelay), timer = 70, then timer-- ; the binding (u2_c791.c) runs the rest every frame and calls
+     * this again with the countdown flag cleared */
+    if (s->c791_on && s->mission == 23 && (s->timer[0].flags & TIMER_BOMB_COUNTDOWN)) {
+        if (!s->c791_t) {
+            s->timer[0].flags |= TIMER_BOMB_TRIGGERED;
+            s->c791_delay = 1; s->c791_dtype = 1; s->c791_cnt = 0;
+            s->c791_t = 70 - 1;
+        }
+        return;
+    }
     set_mission_message(s, H(s)[H_MSG_COMPLETE], 3, 2);
     set_mission_over(s, U2_OVER_COMPLETE);
     if (e->note) e->note(e->u, U2_NOTE_COMPLETE, 0, 0);
@@ -557,6 +570,7 @@ int u2_frame(U2State* s, const U2Env* e, const U2Player* p) {
 
 int u2_timer_seconds(const U2State* s) {
     if (!(s->timer[0].flags & TIMER_ACTIVE)) return -1;
+    if (s->c791_on && s->mission == 23 && (s->timer[0].flags & TIMER_BOMB_TRIGGERED)) return -1;   /* C791: mdraw.c DrawTimer */
     return s->timer[0].count / 3000;
 }
 

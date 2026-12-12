@@ -61,10 +61,18 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 
 ## What you need
 
-- **Windows 10 or 11, 64-bit.** Developed and tested on Windows 11.
+- **Windows 10 or 11, 64-bit.** Developed and tested on Windows 11. You don't need anything else installed first:
+  no Visual C++ package, .NET, DirectX package or Python. Driver 1 Pro brings or downloads everything it needs.
 - **A PC or laptop from the last few years.** Tested on a desktop PC and a 2025 mid-range laptop. Older
   machines have not been tested yet: there, use Sharpness 1x or 2x and leave Extra draw distance off.
-- **Graphics** that support Vulkan or OpenGL. Integrated laptop graphics work at Sharpness 2x.
+- **A graphics card driver with Vulkan or OpenGL 3.3.** Almost every PC from about 2012 on has one. Use the driver
+  from Windows Update or from NVIDIA, AMD or Intel. Integrated laptop graphics work at Sharpness 2x. Driver 1 Pro does
+  **not** work over Remote Desktop, in a virtual machine, or on a PC that only has the "Microsoft Basic Display
+  Adapter". If the driver is missing, Driver 1 Pro tells you so when it starts.
+- **A normal folder that you can write to.** Unzip into a short folder (path up to about 100 characters), not into
+  Program Files. Good: `Documents`, `Desktop` or `D:\Games`. Your disc images may be in a folder with letters like
+  ä, ö, ü or é; the Driver 1 Pro folder itself needs a path with English letters only (if it isn't, the launcher
+  tells you to move it).
 - **About 5 GB free disk space**: about 3 GB for Driver 1 Pro and its tools, plus your disc images (about 2 GB).
 - **An internet connection for the first setup** (about 290 MB of free tools; nothing else to install).
 - **Your three discs**, US versions (NTSC-U). Other versions or regions are not accepted:
@@ -91,7 +99,8 @@ its own: Driver, Driver 2 disc 1 and Driver 2 disc 2. You get a small `.cue` and
 Keep each pair together. Plain `.iso`, `.chd`, `.pbp` or `.ecm` files don't work.
 
 **2. Download Driver 1 Pro** from the [Releases page](https://github.com/Metalproz/Driver-1-pro/releases):
-**Driver-1-Pro-<version>.zip**. Unzip it (right-click > *Extract All*). The folder holds just three things:
+**Driver-1-Pro-<version>.zip**. Unzip it (right-click > *Extract All*) into a short folder (path up to about 100
+characters), not into Program Files. The folder holds just three things:
 - **Driver 1 Pro.exe**: start this one.
 - **README.txt**: the few things to know for the first start.
 - **Driver 1 Pro files**: everything else (the launcher, its tools, later the game built from your discs and your
@@ -181,7 +190,15 @@ are accepted. European, Japanese and other releases have different files and wou
 **Do I need a BIOS?** No. The free OpenBIOS is included. Your own BIOS must be from a SCPH-1001 console.
 It is made from your own PlayStation; if that sounds complicated, keep the free one.
 
-**The tools could not be downloaded.** The first setup needs internet (about 290 MB). Check the connection and press *Try again*. Details are in `install_log.txt` in the Driver 1 Pro folder.
+**The tools could not be downloaded.** The first setup needs internet (about 290 MB). Check the connection and press *Try again*. If it still stops at a download, check the PC's date and time and let Windows Update run once. Details are in `install_log.txt` in the Driver 1 Pro folder.
+
+**Smart App Control or my antivirus blocks it.** Allow *Driver 1 Pro.exe* and its folder, or turn Smart App Control off
+(Windows Security > App & browser control). The first start builds the game on your PC, and Windows does not know
+those files yet.
+
+**Driver 1 Pro stops with an error message.** Please open an issue on the
+[Issues page](https://github.com/Metalproz/Driver-1-pro/issues) and attach the files the message lists:
+`psx_last_run_report.json` and the `.dmp` file from the `crash` folder.
 
 **The build stopped.** The guide says why (for example a full disk) and what to do. Finished parts are kept; press *Try again*. *Copy report* gives a short report for a bug report (no names or folder paths).
 

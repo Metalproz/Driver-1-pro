@@ -62,6 +62,13 @@ def tanner_at(s, F, k, look=0, world=True):
     if world:
         s.wait_world(what="world at target %d" % k)
         s.ensure_area()
+    if os.environ.get("CHI_C530", "0") == "1":       # #342 (as #332's fin_havana): with C530 (probe default) a switch needs TRIANGLE
+        dn = lambda: bool(F.U.status(s)["done"] & (1 << k)) or F.U.status(s)["state"] != 1   # (a point target is done before any press)
+        for _ in range(3):
+            if s.wait_for(dn, 3, "T%d done (before a press)" % k, fail=False):
+                break
+            s.press("triangle", hold=0.2, gap=0.5)
+            F.aid(s, "press", "TRIANGLE at T%d (C530 switch press, a real pad press)" % k)
 
 
 def car_of(s, F, i, timeout=30):

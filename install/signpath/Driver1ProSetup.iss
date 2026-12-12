@@ -128,7 +128,7 @@ begin
       RaiseException('The Driver 1 Pro files could not be unpacked.');
     // robocopy keeps the player's files on an update (saves, settings, discs, tools, the built game)
     Exec(ExpandConstant('{sys}\robocopy.exe'), '"' + Tmp + '\Driver 1 Pro" "' + ExpandConstant('{app}') +
-         '" /E /NFL /NDL /NJH /NJS /NP /XF game.toml bios.cfg', '', SW_HIDE, ewWaitUntilTerminated, Code);
+         '" /E /IS /IT /NFL /NDL /NJH /NJS /NP /XF game.toml bios.cfg', '', SW_HIDE, ewWaitUntilTerminated, Code);
     if Code >= 8 then RaiseException('The Driver 1 Pro files could not be copied (robocopy ' + IntToStr(Code) + ').');
     if not FileExists(ExpandConstant('{app}\game.toml')) then
       FileCopy(Tmp + '\Driver 1 Pro\game.toml', ExpandConstant('{app}\game.toml'), True);

@@ -618,8 +618,59 @@ static int sea_at(int32_t x, int32_t z) {
     uint32_t cell = d1_cell(x, z, &a, &b);
     return cell && (cell_model_flags(cell, 0) & 0x80u);
 }
-static int env_deep(void* u, int32_t x, int32_t y, int32_t z) { (void)u; (void)y; return sea_at(x, z); }
-static int env_silent(void* u, int32_t x, int32_t y, int32_t z) { (void)u; (void)y; return sea_at(x, z); }
+/* C770 (Infrastructure #308 03.12., user: 'Tanner walking on water must end the game: You have drowned.'; CHI_C770=1, runtime,
+ * default OFF): in the Driver 2 cities the deep-water test is Driver 2's (driver_chicago.c chi_c770_d2_deep = mission.c surface
+ * index -26 / -23), Driver 1's sea flag only in Driver 1's cities (C236 clears that flag in the Driver 2 cities: Tanner never
+ * drowned there, C770). The message + the end: c770_frame below. */
+static int c770_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C770"); v = e && *e == '1'; } return v; }
+int chi_c770_d2_deep(int32_t x, int32_t y, int32_t z);    /* driver_chicago.c: -1 = not a Driver 2 city */
+static int c770_deep(int32_t x, int32_t y, int32_t z) {
+    if (c770_on()) { int d = chi_c770_d2_deep(x, y, z); if (d >= 0) return d; }
+    return sea_at(x, z);
+}
+static int env_deep(void* u, int32_t x, int32_t y, int32_t z) { (void)u; return c770_deep(x, y, z); }
+static int env_silent(void* u, int32_t x, int32_t y, int32_t z) { (void)u; return c770_deep(x, y, z); }
+/* C770 the end after drowning (tanner.c: dying = 1 at tannerDeathTimer 64, +1 per frame, C204_EV_GAME_OVER while > 40).
+ * Driver 2 (mission.c HandleGameOver): SetPlayerMessage(msgDrowned, priority 2, 2 seconds = 60 frames) from the drowning frame,
+ * dying > 40 -> TannerStuckInCar(0, 0) is 1 for a pedestrian -> SetMissionOver(PAUSEMODE_GAMEOVER) = gameover_delay 60, then
+ * the game-over pause. Here, outside a Driver 2 story mission (Take a Ride / free roam, all 8 cities):
+ *  - the text 'You have drowned.' (user wording 03.12.; Driver 2's msgDrowned reads 'You drowned.') through Driver 1's own
+ *    mission-message path: mission block 0x800C6F04 +0x124 = text pointer, +0x114 = frames (non-zero = shown), drawn by
+ *    FUN_8006B4AC = FUN_8005C8F4(text, 84) in Driver 1's font, centred, yellow (0xFF, 0xFF, 0x40) = Driver 1's mission look;
+ *    written every frame while dying 2..61 (60 frames; frames word = 2 because the mission engine FUN_8006A934 decrements
+ *    +0x114 between this write and the HUD, and the HUD clears the pointer once it reads 0), cleared after (only if the
+ *    pointer is still ours);
+ *  - the end at dying 101 (40 + Driver 2's gameover_delay 60): exit code 0x8009709C = 1 = Driver 1's end after a drowning
+ *    (the Game Over menu: Play Again / Quit).
+ * In a Driver 2 story mission the old path stays: exit at dying 41 -> u2_plugin.c wrecked_by_engine -> the core's msgDrowned
+ * (the mission's own Driver 2 text) + mission failed. dying lives in the C204 block (guest memory): rewind / replay consistent.
+ * The text is 18 bytes of guest memory (allocated at the first drowning). PS1 (M8): the string in the exe's data, two word
+ * writes from the on-foot code. */
+int chi_u2_running(void);                                  /* u2_c613.c: a Driver 2 story mission runs */
+#define C770_MB_MSGT   0x800C7018u      /* Driver 1 mission block 0x800C6F04 + 0x114: message frames */
+#define C770_MB_MSG    0x800C7028u      /* + 0x124: message text pointer */
+#define C770_MSG_LAST  61               /* dying 2..61 = Driver 2's 2 seconds */
+#define C770_END       100              /* exit once dying > 40 + 60 */
+static uint32_t s_c770_txt;
+static void c770_frame(const Block* b, uint32_t ev, uint32_t fc) {
+    if (!c770_on() || chi_u2_running()) { if (ev & C204_EV_GAME_OVER) wr(EXIT_CODE, 1u); return; }
+    int dy = b->t.dying;
+    if (dy >= 2 && dy <= C770_MSG_LAST) {
+        if (!s_c770_txt) {
+            static const char k_txt[] = "You have drowned.";
+            s_c770_txt = psx_mod_alloc_guest_memory(32u, 16u);
+            if (s_c770_txt) for (uint32_t k = 0; k < sizeof k_txt; k++) wrb(s_c770_txt + k, (uint8_t)k_txt[k]);
+        }
+        if (s_c770_txt) { wr(C770_MB_MSG, s_c770_txt); wr(C770_MB_MSGT, 2u); }   /* 2: FUN_8006A934 counts it down before the HUD reads it */
+    } else if (s_c770_txt && rd(C770_MB_MSG) == s_c770_txt) {
+        wr(C770_MB_MSGT, 0u); wr(C770_MB_MSG, 0u);
+    }
+    if (logging() && (ev & C204_EV_DYING)) fprintf(stdout, "driver.personal: C770 f%u Tanner drowned at %d %d %d\n", (unsigned)fc, (int)b->t.x, (int)b->t.y, (int)b->t.z);
+    if ((ev & C204_EV_GAME_OVER) && dy > C770_END) {
+        if (logging() && !rd(EXIT_CODE)) fprintf(stdout, "driver.personal: C770 f%u game over after drowning\n", (unsigned)fc);
+        wr(EXIT_CODE, 1u);
+    }
+}
 
 /* ---- (d) Driver 2's TannerCollision on Driver 1's scenery and cars (Infrastructure #30) ------------------------
  * Driver 1's cell objects around (x, z) exactly as Driver 1's CheckScenaryCollisions 0x8004AD94 lists them (2 x 2 cells
@@ -1383,6 +1434,68 @@ static void ped_write(int slot, const C204Tanner* t) {
 }
 
 /* ---- park / unpark -------------------------------------------------------------------------------------------- */
+/* C803 (Infrastructure #322 05.12., user probe 73 Miami: 'I ram my car, its sprites get damaged, but once I sit in another
+ * car the default non-destroyed sprites show again'; CHI_C803=1, runtime getenv, default OFF). Cause: Driver 1's DrawCar
+ * (0x8003A698) picks the polygon damage bytes by MODEL, not by car: 0x8003AD70 'bnez s5 (model)' -> model 0 takes Driver 1's
+ * ONE player buffer 0x800B08B8 (0x8003AEAC..B8), every other model its car's AI row 0x800AF97A + car x 0x96. The own car
+ * parked in car 24 is model 0, so it is drawn with 0x800B08B8 = whatever car 0 holds: on foot still the own car's bytes
+ * (from driving), but in a taken car the TAKEN car's bytes (C226d keeps them there) -> the own car showed the taken car's
+ * (clean) look; its dents (0x800B09BC + 24 x 0x400, by car) stayed. C226b's own_dent wrote the parked car's player-coded
+ * bytes into car 24's AI row, which no draw reads (and with up to 260 polygons 110 B past that 150 B row). Driver 2 keeps
+ * both per car whoever drives it: denting.c DentCar(cp) -> gTempHDCarUVDump[cp->id] / gTempCarVertDump[cp->id], cars.c
+ * DrawCar(cp) -> gTempCarUVPtr = gTempHDCarUVDump[cp->id]. Fix: while the own car stands parked, DrawCar's player-pointer
+ * store (6 words 0x8003AEAC..C0) loads the pointer from a by-car table (C803 block: 25 words, all 0x800B08B8 but car 24 =
+ * the own car's bytes in the block, kept by own_dent every frame and seeded from 0x800B08B8 when parking); getting back in
+ * copies them to 0x800B08B8 (unpark_car, as before). Car 0 / every other car: unchanged pointer. Also while taken: car 24's
+ * env pass reads model 0's normals (C273T points FUN_8003BA7C's header word at the taken model for car 0's draw). Left
+ * taken cars already keep their bytes in their AI row (leave_taken). M8: guest code words + a 25-word table and 260 B in
+ * a PS1 RAM cave; the plugin binding (park / own_dent / table entry) = a few guest stores in the exit routine. */
+static int own_dent(int write);
+static int c803_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C803"); v = e && *e == '1'; } return v; }
+static uint32_t s_c803;                /* guest: +0 25 pointer words by car, +100 the own car's damage bytes (260 B) */
+static int s_c803_bad;
+#define C803_OWNB     (s_c803 + 100u)
+#define C803_W0       0x8003AEACu
+static const uint32_t k_c803_orig[6] = { 0x3C02000Bu, 0x244208B8u, 0x3C010009u, 0xAC2272F0u, 0x0800EBBFu, 0x3C04000Cu };
+static int c803_buf(void) {            /* the own car's bytes live in the C803 block (allocated on the first park) */
+    if (!c803_on() || s_c803_bad) return 0;
+    if (!s_c803) {
+        s_c803 = psx_mod_alloc_guest_memory(368u, 16u);
+        if (!s_c803) { s_c803_bad = 1; fprintf(stdout, "driver.personal: C803 no guest memory, off\n"); return 0; }
+        for (uint32_t k = 0; k < 25u; k++) wr(s_c803 + 4u * k, PANEL_PL);
+        zero_guest(C803_OWNB, 268u);
+        if (logging()) fprintf(stdout, "driver.personal: C803 block at %08x (table + own car bytes at +100)\n", (unsigned)s_c803);
+    }
+    return 1;
+}
+/* want: the own car stands parked in car 24 -> the table words; else Driver 1's six words, car 24's entry = 0x800B08B8 */
+static void c803_words(int want) {
+    if (!c803_on() || s_c803_bad || (!want && !s_c803)) return;
+    if (want && !c803_buf()) return;
+    uint32_t t = s_c803, lo = t & 0xFFFFu, hi = (t >> 16) + (lo >= 0x8000u ? 1u : 0u);
+    const uint32_t nw[6] = { 0x00121080u,              /* sll   v0, s2, 2          (s2 = the car) */
+                             0x3C010000u | (hi & 0xFFFFu),   /* lui at, hi(table) */
+                             0x00220821u,              /* addu  at, at, v0 */
+                             0x8C220000u | lo,         /* lw    v0, lo(table)(at)  = the car's damage bytes */
+                             0x0800EBBEu,              /* j     0x8003AEF8         (lui a0, 0xC there, as the AI path) */
+                             0xAF820B80u };            /* sw    v0, 0xB80(gp)      = 0x800972F0 (gp 0x80096770) */
+    for (int i = 0; i < 6; i++) {
+        uint32_t w = rd(C803_W0 + 4u * (uint32_t)i);
+        if (w != k_c803_orig[i] && w != nw[i]) {
+            fprintf(stdout, "driver.personal: C803 code word %08x is %08x (expected %08x / %08x), C803 off\n",
+                    (unsigned)(C803_W0 + 4u * (uint32_t)i), (unsigned)w, (unsigned)k_c803_orig[i], (unsigned)nw[i]);
+            s_c803_bad = 1;
+            for (int k = 0; k < 6; k++) if (rd(C803_W0 + 4u * (uint32_t)k) == nw[k]) psx_mod_write_code_word(C803_W0 + 4u * (uint32_t)k, k_c803_orig[k]);
+            return;
+        }
+    }
+    uint32_t e24 = want ? C803_OWNB : PANEL_PL;
+    if (rd(s_c803 + 4u * PARK_CAR) != e24) wr(s_c803 + 4u * PARK_CAR, e24);
+    for (int i = 0; i < 6; i++) {
+        uint32_t v = want ? nw[i] : k_c803_orig[i];
+        if (rd(C803_W0 + 4u * (uint32_t)i) != v) psx_mod_write_code_word(C803_W0 + 4u * (uint32_t)i, v);
+    }
+}
 static void park_car(void) {
     uint32_t to = CAR_OF(PARK_CAR);
     copy_guest(to, CAR0, CAR_SZ);
@@ -1395,6 +1508,10 @@ static void park_car(void) {
     wrb(r + 0xBu, 0xFF);
     wrb(r + 0x10u, 0);                                   /* resident model 0 = the player's car */
     wr(r + 0x28u, 0xFFFFFFFFu);                          /* no road: never pulls out */
+    if (c803_buf()) {                                    /* C803: the own car's bytes go with it (own_dent keeps them) */
+        copy_bytes(C803_OWNB, PANEL_PL, 260u);
+        if (logging()) { int d = own_dent(0); fprintf(stdout, "driver.personal: C803 parked: own_dent %s the player buffer (%d)\n", d > 0 ? "DIFFERS from" : "= ", d); }
+    }
 }
 /* C226b (Infrastructure #57 07.11., user probe 43: 'when damaging the original car I got out, the damage sprites don't
  * appear; the damage bar works'): the own car parked in car 24 is model 0 = a PLAYER body, but Driver 1's DentCar treats
@@ -1449,7 +1566,7 @@ static int own_dent(int write) {
             uint8_t v = (uint8_t)(buf[p] + (imp[z] >> 10));
             buf[p] = v > cap ? (uint8_t)cap : v;
         }
-    uint32_t pb = PANEL_AI + 0x96u * PARK_CAR;
+    uint32_t pb = c803_buf() ? C803_OWNB : PANEL_AI + 0x96u * PARK_CAR;   /* C803: the bytes car 24's draw reads */
     for (uint32_t i = 0; i < np; i++) {
         uint8_t v = buf[i], L = lt ? rdb(lt + i) : 0;
         uint8_t o = (uint8_t)((lt ? ((L | v) ^ L) : v) << 6);
@@ -1465,7 +1582,7 @@ static void unpark_car(void) {
     wrb(CAR0 + 0u, 0); wrb(CAR0 + 3u, 1);
     wr(CAR0 + 0xFCu, 0);
     copy_guest(DENT_VERTS, DENT_VERTS + 0x400u * PARK_CAR, 0x400u);
-    if (np > 0) copy_bytes(PANEL_PL, PANEL_AI + 0x96u * PARK_CAR, (uint32_t)np);   /* C226b: player draw bytes = them */
+    if (np > 0) copy_bytes(PANEL_PL, c803_buf() ? C803_OWNB : PANEL_AI + 0x96u * PARK_CAR, (uint32_t)np);   /* C226b: player draw bytes = them (C803: its block) */
     zero_guest(REC_OF(PARK_REC), 0x50u);
 }
 
@@ -2105,6 +2222,8 @@ static void c204_drawcar_entry(struct CPUState* cpu, uint32_t address) {
     if (!s_blk || !take_on() || !c204_enabled() || rd(s_blk) != C204_MAGIC) return;
     uint32_t f = rd(s_blk + (uint32_t)offsetof(Block, flags)), car = cpu->gpr[4];
     if (!(f & F_TAKEN) || (f & F_FOOT)) return;
+    if (car == PARK_CAR && c803_on() && (f & F_PARKED) && cpu->gpr[5] == 0u && c273t_on() && rd(C273T_HDRW) != rd(0x800A1AB0u))
+        wr(C273T_HDRW, rd(0x800A1AB0u));                 /* C803: car 24 (model 0): its env pass reads model 0's normals */
     if (car == 0u && c273t_on()) {
         int m = rds(s_blk + (uint32_t)offsetof(Block, take_m));
         uint32_t pal = rd(s_blk + (uint32_t)offsetof(Block, take_pal)) & 0xFFu;
@@ -4111,8 +4230,9 @@ static void voice_volume_off(uint32_t ch) {
  * channel-4 key-on from a guest routine). */
 static int c735_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C735"); v = e && *e == '1'; } return v; }
 static int s735_cop;                                          /* 1 = the flag belongs to the taken police car (host state) */
+int chi_c851_spc_siren(int m);                                /* C851 (#361, driver_chicago.c): a taken siren special (model 5) */
 static void c735_take(const Block* b) {
-    if (!c735_on() || chi_c204_d2_city() < 0 || b->take_m != 1 || rd(COP_FLAG)) return;
+    if (!c735_on() || chi_c204_d2_city() < 0 || (b->take_m != 1 && !chi_c851_spc_siren(b->take_m)) || rd(COP_FLAG)) return;
     wr(SIREN_W, 0);
     wr(COP_FLAG, 1u);
     wr(SND_CH0 + 0x84u * 4u + 0x1Cu, 0);                      /* channel 4 re-keyed on the siren loop (bank-0 entry 4) */
@@ -4512,14 +4632,16 @@ static void c347_test_tick(void) {
 void c204_post_physics(void) {
     if ((leftcar_on() && s_blk) || s_c222_live || s_rest_tab)   /* C220 / C222: the rest words, between two GlobalTimeSteps */
         code_rest((leftcar_on() && s_blk && c204_enabled() && s_left_any && lefthold_on()) || s_c222_live);
-    if (!c204_enabled()) return;
+    if (!c204_enabled()) { c803_words(0); return; }
     rcs_load();
-    if (s_bad) return;
+    if (s_bad) { c803_words(0); return; }
     c347_test_tick();                                     /* C347 test aid (CHI_C347_TEST, test copies only) */
     cops_sight();                                         /* (o) Driver 2 UpdateCopSightData */
     Block b;
     blk_load(&b);
     if (b.magic == C204_MAGIC && (b.flags & F_PARKED)) own_dent(1);   /* C226b: the parked own car's damage = a player car's */
+    c803_words(b.magic == C204_MAGIC && (b.flags & F_PARKED) && rdb(REC_OF(PARK_REC) + 1u) == 1u &&
+               rdb(REC_OF(PARK_REC) + 0x10u) == 0u);  /* C803: car 24 drawn with its own damage bytes */
     {   /* C384 test aid (CHI_C384_LOG=1, test copies only): the on-foot camera every frame (runner c384_stairs) */
         static int cl = -1;
         if (cl < 0) { const char* ev = getenv("CHI_C384_LOG"); cl = ev && *ev == '1'; }
@@ -4811,7 +4933,7 @@ void c204_post_physics(void) {
             if (logging()) fprintf(stdout, "driver.personal: C204 f%u car %d gone before Tanner got in\n", (unsigned)fc, k);
         }
     }
-    if (ev & C204_EV_GAME_OVER) wr(EXIT_CODE, 1u);
+    c770_frame(&b, ev, fc);                             /* C770: 'You have drowned.' + the end (switch off: exit at dying 41) */
     door_cam_apply(&b);
     body_write(&b);                                     /* (n) during the get-out animation car 0 = the car */
     exit_fx_foot(&b);                                   /* (n)/(r) no siren / skid / handbrake state on Tanner */
@@ -4845,7 +4967,7 @@ void c204_post_physics(void) {
                 (int)rds(CAR_OF(PARK_CAR) + 0x18u), (int)rds(CAR_OF(PARK_CAR) + 0x1Cu), (int)rds(CAR_OF(PARK_CAR) + 0x20u),
                 (int)rds(CAR_OF(PARK_CAR) + 0x40u), (int)rds(CAR_OF(PARK_CAR) + 0x44u), (int)rds(CAR_OF(PARK_CAR) + 0x48u),
                 (int)rds(CAR_OF(PARK_CAR) + 0xF0u), (int)rds(CAR_OF(PARK_CAR) + 0xF4u), (int)rds(CAR_OF(PARK_CAR) + 0xFCu),
-                (int)rds(CAR_OF(PARK_CAR) + 0x104u), (int)rdb(REC_OF(PARK_REC) + 1u), (int)rds(0x8009677Cu), (int)rds(0x80096780u), (int)rdb(REC_OF(PARK_REC) + 0xBu), (int)rds(CAR_OF(PARK_CAR) + 0x100u));
+                (int)rds(CAR_OF(PARK_CAR) + 0x104u), (int)rdb(REC_OF(PARK_REC) + 1u));   /* #338: 4 arguments the format never printed dropped */
 }
 
 /* C268 U1 (Infrastructure #75): Driver 2 story missions (chicago/u2/u2_plugin.c, CHI_U2=1).

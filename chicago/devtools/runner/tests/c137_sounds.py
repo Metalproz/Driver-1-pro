@@ -7,6 +7,8 @@ start Miami (D1). Checks: entries 6/7/8 = D2 horns, entry 4 = the D2 siren (8000
 words, a voice played the siren's address at a fixed pitch during the chase; in Miami entry 4 / 6-8 and the words are
 Driver 1's again."""
 import json, os, struct, time
+# #353 (C842): with CHI_353_MP=1 + packaged MP sets the D2 page has "Driver 2 MP maps" before "Driver 1 cities"
+D1ROW = 5 if os.environ.get("CHI_353_MP") == "1" and any(os.environ.get("CHI_%sMP_DAY" % k) for k in ("CHI", "HAV", "VEG", "RIO")) else 4
 
 SESSION = dict(day="var_polish_cheats6_day.lev", night="var_polish_cheats6_night.lev", s4=True)
 CITY = os.environ.get("CITY", "vegas")
@@ -109,7 +111,7 @@ def run(s):
     s.screenshot("after_quit")
     s.press("triangle"); time.sleep(2)
     s.press("cross"); time.sleep(1.5)                  # Take a Ride list, page 2 remembered (cursor on Chicago)
-    for _ in range(4):
+    for _ in range(D1ROW):
         s.press("down", gap=0.8)                        # "Driver 1 cities" page row
     s.press("cross", gap=1.5)                           # page 1, cursor on Miami
     if SECOND == "la":                                  # LA: the same CITY slot (3) as the D2 cities

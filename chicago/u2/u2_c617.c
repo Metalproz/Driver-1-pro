@@ -10,11 +10,18 @@
  *    the detonation (event.c DetonatorTimer, all 3 planted): SetSpecialCamera(SPECIAL_CAMERA_SET) = VegasCameraHack[3..5]
  *    (-11285, 1559, 843824; 'hackCamera += 3' for M30) and events.cameraEvent = 1 (gStopPadReads) while the explosions run =
  *    the cutscene the user missed; Driver 1's fixed camera there (mode 5, tracking off) for the timeline's 200 frames.
+ *  - C795 (CHI_C795=1, sub-switch of CHI_C617; Infrastructure #312, user probe 70 snap 20261203-235633), M35 'Boat jump' (Rio,
+ *    the ship's detonators): mc_snd.c case 35 = case 30's sound code with its own Q (201520 / 201392 / 199376, -177, 385248 /
+ *    389200 / 389200): TriggerEvent(1..3) -> plant sound GetMissionSound(34) (M35 lump 61 sample 0) at Q[i - 1], -1000, 4096,
+ *    then per planted bomb GetMissionSound(20) (sample 4) on the same 300 + 500 i offsets, -1500, 4096 - count / 750. Q is
+ *    fixed as in Driver 2 (the ship sails away from it at 6 a frame; Driver 2's sound stays there too). No detonation camera
+ *    here (Rio's DetonatorTimer branch is #89's U2E2 event code).
  * Volume: Driver 2's -1500 / -1000 (1/100 dB) = 0.18 / 0.32 of full, the 3D ones x distance fade (0 at 16000 D2). One sample at a
  * time on one of Driver 1's one-shot channels 10..15 (locked while it plays), uploaded where C396 puts speech; a beep never
  * starts over running speech. PS1 (M8): Driver 2's own bank in SPU RAM + guest calls; host-only here. */
 static int c617_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C617"); v = e && *e == '1'; } return v; }
 static int c614_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C614"); v = e && *e == '1'; } return v; }
+static int c795_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C795"); v = e && *e == '1'; } return v; }   /* C795 (#312), with CHI_C617 */
 static int s6s_ch = -1; static uint32_t s6s_voice, s6s_at, s6s_start, s6s_len, s6s_adsr;
 static void c6s_stop(void) {
     if (s6s_ch < 0) return;
@@ -77,9 +84,11 @@ static void c6s_play(int phrase, int vol, int pitch, int has_pos, int32_t x2, in
 static const int32_t c614_q[3][3] = { { -12283, -275, 841243 }, { -13482, -250, 841184 }, { -14380, -276, 840579 } };   /* mc_snd.c case 30 Q */
 static int32_t s617_prevc = -1; static int s617_holdall = -2, s614_planted, s614_cam;
 static int32_t s614_save[8];
+static const int32_t c795_q[3][3] = { { 201520, -177, 385248 }, { 201392, -177, 389200 }, { 199376, -177, 389200 } };   /* mc_snd.c case 35 Q */
+static int s795_planted;
 static void c617_frame(void) {                             /* u2_frame_entry, after the core's frame */
     if (s6s_ch >= 0 && psx_mod_read_word(0x800970D8u) - s6s_start > s6s_len) c6s_stop();   /* played out: the channel back to Driver 1 */
-    if (!u2_on() || !s_u2_run || s_u2.magic != U2_MAGIC) { s617_prevc = -1; s617_holdall = -2; s614_planted = 0; s614_cam = 0; return; }
+    if (!u2_on() || !s_u2_run || s_u2.magic != U2_MAGIC) { s617_prevc = -1; s617_holdall = -2; s614_planted = 0; s614_cam = 0; s795_planted = 0; return; }
     int32_t cnt = s_u2.timer[0].count, tu = s_u2.tunit > 0 ? s_u2.tunit : 3000;
     int32_t c3 = (int32_t)((int64_t)cnt * 3000 / tu), p3 = s617_prevc;   /* (Driver 2 units: 3000 a second) */
     s617_prevc = c3;
@@ -120,6 +129,19 @@ static void c617_frame(void) {                             /* u2_frame_entry, af
             psx_mod_write_byte(KP_MODE, (uint8_t)s614_save[0]); psx_mod_write_byte(KP_TRACK, (uint8_t)s614_save[1]);
             psx_mod_write_half(KP_ANG + 2u, (uint16_t)s614_save[2]); u2kp_code(0);
             if (!s_u2.over) psx_mod_write_word(U2_OVERW, (uint32_t)s614_save[3]);
+        }
+    }
+    if (c617_on() && c795_on() && s_u2.mission == 35) {     /* C795 (#312): mc_snd.c case 35, the ship's detonators */
+        if (s795_planted > s_u2.det_count) s795_planted = s_u2.det_count < 0 ? 0 : s_u2.det_count;   /* restart / rewind */
+        int now = 0;
+        while (s795_planted < s_u2.det_count && s795_planted < 3) {   /* TriggerEvent(i) -> SetMSoundVar(i): the plant sound */
+            const int32_t* q = c795_q[s795_planted];
+            c6s_play(34, -1000, 4096, 1, q[0], q[2], "ship bomb planted");
+            s795_planted++; now = 1;
+        }
+        for (int i = 0; !now && i < s795_planted && c3 > 0 && p3 > 0; i++) {   /* the ticks (D2: 'else if', none in a plant frame) */
+            int32_t off = 300 + 500 * i;
+            if ((c3 - off) / 3000 != (p3 - off) / 3000) c6s_play(20, -1500, 4096 - c3 / 750, 1, c795_q[i][0], c795_q[i][2], "ship bomb tick");
         }
     }
 }

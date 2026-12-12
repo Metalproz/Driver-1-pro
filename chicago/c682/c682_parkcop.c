@@ -68,9 +68,11 @@ static void c682_parked_ping(uint32_t i, uint32_t rec, uint32_t car, int parked,
     s_c682_parked++;
     uint32_t h = psx_mod_read_word(0x800970D8u) * 2654435761u ^ (i + 1u) * 2246822519u;
     h ^= h >> 15; h *= 0x85EBCA6Bu; h ^= h >> 13;
-    {   /* CHI_C682_EVERY=1: test aid, every parked ping-in is a police car (screenshots); never in a probe */
+    {   /* CHI_C682_EVERY=1: test aid, every parked ping-in is a police car (screenshots); never in a probe. =2 (#302 C782 test aid):
+         * only odd car numbers (half police, half civilian parked cars: both unpark rules in one run) */
         static int every = -1;
-        if (every < 0) { const char* e = getenv("CHI_C682_EVERY"); every = e && *e == '1'; }
+        if (every < 0) { const char* e = getenv("CHI_C682_EVERY"); every = e && *e == '1' ? 1 : e && *e == '2' ? 2 : 0; }
+        if (every == 2 && ((i + 1u) & 1u) == 0u) return;
         if (!every && !((h & 0x40u) == 0u && ((h >> 8) & 15u) == 12u)) return;
     }
     psx_mod_write_byte(rec + 0x10u, 1u); psx_mod_write_byte(rec + 0x11u, 1u); psx_mod_write_byte(car + 2u, 1u);

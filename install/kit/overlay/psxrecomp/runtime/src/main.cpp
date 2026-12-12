@@ -2263,20 +2263,70 @@ static int c653_on(void) {
 static std::string g_c653_game_toml;   /* the game.toml the runtime read (the wizard's roster) */
 static int g_c653_require_deferred = 0; /* require_discs N, checked after the launcher */
 
+static bool s_c811_boxed = false;   /* C811 (#331): one box per run */
 static void launcher_warning(const char* title, const std::string& msg) {
     std::fprintf(stderr, "%s: %s\n", title, msg.c_str());
 #ifdef _WIN32
     // Headless (--headless / PSX_HEADLESS): NEVER pop a blocking modal — it would
     // hang an unattended/CI/scripted run forever waiting for a click.
-    if (!g_headless && !c334_hidden_window()) MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONWARNING);
+    if (!g_headless && !c334_hidden_window() && !psx_c811_quiet()) {   /* C811 (#331): + tool runs */
+        s_c811_boxed = true;
+        MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONWARNING);
+    }
 #endif
 }
 
 static void launcher_info(const char* title, const std::string& msg) {
     std::fprintf(stderr, "%s: %s\n", title, msg.c_str());
 #ifdef _WIN32
-    if (!g_headless && !c334_hidden_window()) MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONINFORMATION);
+    if (!g_headless && !c334_hidden_window() && !psx_c811_quiet()) {   /* C811 (#331): + tool runs */
+        s_c811_boxed = true;
+        MessageBoxA(NULL, msg.c_str(), title, MB_OK | MB_ICONINFORMATION);
+    }
 #endif
+}
+
+/* driver_personal C811 (Infrastructure #331, 06.12.): early exits tell the player why, in plain words, instead of closing
+ * silently. One box per run (a box shown already by launcher_warning / launcher_info counts); never in test / tool runs
+ * (psx_c811_quiet in crash_trace.c: --headless, --debug-port, PSX_HIDDEN_WINDOW, dummy audio, hidden starts). CHI_C811=0
+ * = the old behaviour. M8: host-only (a PS1 boot has no such errors). */
+static int c811_on(void) {
+    static int v = -1;
+    if (v < 0) { const char *e = std::getenv("CHI_C811"); v = !(e && e[0] == '0'); }
+    return v;
+}
+static const char* const kC811GpuText =
+    "Driver 1 Pro needs a graphics driver with OpenGL 3.3 or Vulkan. Please install the driver for your graphics card "
+    "(from Windows Update, NVIDIA, AMD or Intel), then start Driver 1 Pro again.\n\n"
+    "Remote Desktop sessions and virtual machines usually do not have such a driver.";
+static void c811_fatal(const std::string& msg) {
+    std::fprintf(stderr, "psxrecomp: C811: %s\n", msg.c_str());
+    std::fflush(stderr);
+#ifdef _WIN32
+    if (!c811_on() || s_c811_boxed || g_headless || c334_hidden_window() || psx_c811_quiet()) return;
+    s_c811_boxed = true;
+    std::wstring w;
+    const int n = MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, nullptr, 0);
+    if (n > 0) { w.resize((size_t)n); MultiByteToWideChar(CP_UTF8, 0, msg.c_str(), -1, &w[0], n); }
+    MessageBoxW(NULL, w.c_str(), L"Driver 1 Pro", MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
+#endif
+}
+/* The launcher window could not open (no OpenGL 3.3 context: Basic Display Adapter, Remote Desktop, VM, very old GPU).
+ * true = stop now (box shown): always for the Driver 1 Pro setup shell (driver1pro_install.txt next to the exe; nothing to
+ * fall back to), and for a game build unless Vulkan is usable (then it boots without the launcher, as before). */
+static bool c811_launcher_unavailable(const char* argv0) {
+    std::fprintf(stdout, "psxrecomp: C811 the launcher window could not open (no OpenGL 3.3 context)\n");
+    if (!c811_on()) return false;
+    std::error_code ec;
+    const bool shell = std::filesystem::exists(exe_dir_from_argv(argv0) / "driver1pro_install.txt", ec);
+#ifdef PSX_HAVE_VULKAN
+    if (!shell && vk_renderer_probe()) {
+        std::fprintf(stdout, "psxrecomp: C811 Vulkan is usable: booting without the launcher\n");
+        return false;
+    }
+#endif
+    c811_fatal(std::string("The Driver 1 Pro window could not open.\n\n") + kC811GpuText);
+    return true;
 }
 
 /* Game display name for picker dialogs ("Tomba!"); set after the game
@@ -11743,6 +11793,7 @@ namespace {
 }  // namespace
 #endif
 
+extern "C" void psx_c772_startup(void);   /* driver_personal C772 (#295, dirty_ram_interp.c) */
 /* driver_personal C670 (installer, #232): shipped default switches. <exe dir>/driver1pro_defaults.env holds KEY=VALUE
  * lines (install/defaults.env = the approved probe's run_env, staged by the installer backend); a variable already set
  * in the environment wins. No file (every dev / probe build) = nothing happens. Runs first in main(), before any plugin
@@ -11923,6 +11974,7 @@ int main(int argc, char** argv) {
 
     /* driver_personal C201: power-throttling opt-out, emulation thread priority / P-cores (PSX_C201=0: off) */
     host_c201_startup();
+    psx_c772_startup();   /* driver_personal C772: PSX_C772=1 = trimmed diagnostic rings (RAM) */
 
     const char* bios_path = PSX_DEFAULT_BIOS_PATH;
     const char* game_config_path = nullptr;
@@ -12648,6 +12700,8 @@ int main(int argc, char** argv) {
         } catch (const std::exception& ex) {
             std::fprintf(stderr, "psxrecomp: failed to load --game %s: %s\n",
                          game_config_path, ex.what());
+            c811_fatal(std::string("Driver 1 Pro could not read its game settings file (game.toml):\n\n") + ex.what() +
+                       "\n\nPlease unzip the download again into a new folder.");   /* C811 */
             return 1;
         }
     }
@@ -12970,6 +13024,9 @@ int main(int argc, char** argv) {
             std::fprintf(stderr,
                 "psxrecomp: cannot create --memcard-dir %s: %s\n",
                 memcard_dir.string().c_str(), memcard_ec.message().c_str());
+            c811_fatal("Driver 1 Pro could not create its save folder:\n" + memcard_dir.string() + "\n\n" +
+                       memcard_ec.message() + "\n\nThe folder may be read-only (for example inside Program Files). "
+                       "Please move the Driver 1 Pro folder somewhere else, such as your Documents.");   /* C811 */
             return 1;
         }
         std::fprintf(stdout, "psxrecomp: CLI writable-state directory = %s\n",
@@ -13682,6 +13739,13 @@ int main(int argc, char** argv) {
             launcher_boot_timing_mark("host:after_run_window");
 
             lr = rui_rc;
+            /* driver_personal C811 (#331): no launcher window = say so (GPU driver) instead of the misleading BIOS box */
+            if (lr == RECOMP_LAUNCHER_RESULT_UNAVAILABLE && c811_launcher_unavailable(argv[0])) {
+                if (overlay_init_thread.joinable())
+                    overlay_init_thread.join();
+                SDL_Quit();
+                return 1;
+            }
             /* driver_personal C653: the wizard rewrote game.toml's disc roster -> re-read it before the boot */
             if (c653_on() && recomp_launcher_c653_roster_written() && !g_c653_game_toml.empty()) {
                 const auto gc2 = PSXRecompV4::load_game_config(g_c653_game_toml.c_str());
@@ -14080,6 +14144,8 @@ int main(int argc, char** argv) {
             } catch (const std::exception& ex) {
                 std::fprintf(stderr, "psxrecomp: overlay cache init failed: %s\n",
                              ex.what());
+                c811_fatal(std::string("Driver 1 Pro could not prepare its game files:\n\n") + ex.what() +
+                           "\n\nPlease check that the disk is not full and the folder is not read-only, then try again.");
                 return 1;
             }
         }
@@ -14108,6 +14174,8 @@ int main(int argc, char** argv) {
         } else if (!PSXRecompV4::mod_runtime_commit(resolved_disc, &mod_error)) {
             std::fprintf(stderr, "psxrecomp: cannot launch with selected mods: %s\n",
                          mod_error.c_str());
+            c811_fatal("Driver 1 Pro could not load its add-ons (Mods):\n\n" + mod_error +
+                       "\n\nPlease start Driver 1 Pro again. If this keeps happening, unzip the download again.");   /* C811 */
             return 1;
         }
     }
@@ -14239,6 +14307,8 @@ int main(int argc, char** argv) {
         resolve_bios_for_runtime(bios_path, argv[0], bios_explicit);
     if (resolved_bios.empty()) {
         std::fprintf(stderr, "psxrecomp: no BIOS selected; exiting.\n");
+        c811_fatal("Driver 1 Pro could not find a PlayStation BIOS to start with.\n\n"
+                   "Please unzip the download again, or choose a BIOS in the launcher.");   /* C811 */
         return 1;
     }
     if (!disc_override_path) clamp_to_boot_disc(game_discs, selected_disc_index, resolved_disc);   /* driver_personal */
@@ -14246,6 +14316,8 @@ int main(int argc, char** argv) {
         resolved_disc = resolve_disc_for_runtime(resolved_disc, disc_override_path, game_id, argv[0]);
         if (game_config_path && resolved_disc.empty()) {
             std::fprintf(stderr, "psxrecomp: no disc image selected; exiting.\n");
+            c811_fatal("No Driver disc image was selected.\n\nDriver 1 Pro needs a copy of your own Driver (USA) disc "
+                       "(a .cue file with its .bin). Please choose it in the launcher.");   /* C811 */
             return 1;
         }
     }
@@ -14305,6 +14377,8 @@ session_reboot:
         std::fprintf(stderr, "psxrecomp: BIOS activate failed for %s%s\n",
                      bios_path_str.c_str(),
                      rematch_session ? " (rematch)" : "");
+        c811_fatal("The PlayStation BIOS could not be used:\n" + bios_path_str +
+                   "\n\nPlease choose another BIOS in the launcher.");   /* C811 */
         return 1;
     }
     if (rematch_session) {
@@ -14718,6 +14792,8 @@ session_reboot:
 #endif
         if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMECONTROLLER) != 0) {
             std::fprintf(stderr, "SDL_Init failed: %s\n", SDL_GetError());
+            c811_fatal(std::string("Driver 1 Pro could not start its window system (") + SDL_GetError() + ").\n\n" +
+                       kC811GpuText);   /* C811 */
             return 1;
         }
     }
@@ -14807,6 +14883,8 @@ session_reboot:
     );
     if (!sdl_window) {
         std::fprintf(stderr, "SDL_CreateWindow failed: %s\n", SDL_GetError());
+        c811_fatal(std::string("Driver 1 Pro could not open its game window (") + SDL_GetError() + ").\n\n" +
+                   kC811GpuText);   /* C811 */
         return 1;
     }
     psx_apply_window_icon(sdl_window, argv[0]);
@@ -14934,6 +15012,8 @@ session_reboot:
                                           (win_flags & ~(Uint32)SDL_WINDOW_VULKAN) | SDL_WINDOW_OPENGL);
             if (!sdl_window) {
                 std::fprintf(stderr, "SDL_CreateWindow (OpenGL fallback) failed: %s\n", SDL_GetError());
+                c811_fatal(std::string("Driver 1 Pro could not open its game window (") + SDL_GetError() + ").\n\n" +
+                           kC811GpuText);   /* C811 */
                 return 1;
             }
             psx_apply_window_icon(sdl_window, argv[0]);
@@ -15013,6 +15093,8 @@ session_reboot:
         sdl_renderer = SDL_CreateRenderer(sdl_window, -1, SDL_RENDERER_ACCELERATED);
     if (!sdl_renderer) {
         std::fprintf(stderr, "SDL_CreateRenderer failed: %s\n", SDL_GetError());
+        c811_fatal(std::string("Driver 1 Pro could not draw its game window (") + SDL_GetError() + ").\n\n" +
+                   kC811GpuText);   /* C811 */
         return 1;
     }
 
@@ -15051,6 +15133,8 @@ session_reboot:
     );
     if (!sdl_texture) {
         std::fprintf(stderr, "SDL_CreateTexture failed: %s\n", SDL_GetError());
+        c811_fatal(std::string("Driver 1 Pro could not draw its game window (") + SDL_GetError() + ").\n\n" +
+                   kC811GpuText);   /* C811 */
         return 1;
     }
     SDL_SetTextureScaleMode(sdl_texture,

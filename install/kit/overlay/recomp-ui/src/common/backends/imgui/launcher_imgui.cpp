@@ -9350,6 +9350,32 @@ extern "C" bool launcher_panel_available(const LauncherPanel* p, const LauncherM
     return p->available ? (p->available(m) != 0) : true;
 }
 
+/* driver_personal C773 (Infrastructure #295, optimisation): the launcher redraws its whole page about 60 times a second
+ * even when nobody looks at it (window in the background, minimised or covered), also during the long first build, where
+ * that CPU / GPU time is taken from the build on a small PC. CHI_C773=1 (default OFF): without input focus the loop waits
+ * up to 100 ms for an event (about 10 redraws a second), minimised / hidden / covered up to 250 ms; any event (mouse, key,
+ * pad, focus back, a window event) wakes it at once, so a focused launcher is unchanged. The LNG_HIDDEN test window counts
+ * as focused (frame-counted script waits) unless CHI_C773_HIDDEN=1 (measurement aid). Host-only (launcher). */
+static int c773_wait_ms(LauncherPlatform* p) {
+    static int on = -1, hid = 0;
+    if (on < 0) {
+        const char* e = SDL_getenv("CHI_C773");
+        const char* h = SDL_getenv("CHI_C773_HIDDEN");
+        on = e && e[0] == '1';
+        hid = h && h[0] == '1';
+    }
+    if (!on || !p || !p->window) return 16;
+    if (launcher_platform_offscreen() && !hid) return 16;
+    const Uint64 f = (Uint64)SDL_GetWindowFlags(p->window);
+    Uint64 away = (Uint64)SDL_WINDOW_MINIMIZED | (Uint64)SDL_WINDOW_HIDDEN;
+#if defined(LNG_SDL3)
+    away |= (Uint64)SDL_WINDOW_OCCLUDED;
+#endif
+    if (f & away) return 250;
+    if (!(f & (Uint64)SDL_WINDOW_INPUT_FOCUS)) return 100;
+    return 16;
+}
+
 extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
                                           LauncherModel* m,
                                           const LauncherTheme* th) {
@@ -9390,10 +9416,18 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
     g_th = th;
     LNG_ImplSDL_InitForOpenGL(p->window, p->gl);
 #ifdef LNG_GLES2
-    ImGui_ImplOpenGL3_Init("#version 100");   // GLES 2 GLSL (host ANGLE backend)
+    const bool c853_gl3 = ImGui_ImplOpenGL3_Init("#version 100");   // GLES 2 GLSL (host ANGLE backend)
 #else
-    ImGui_ImplOpenGL3_Init("#version 330");
+    const bool c853_gl3 = ImGui_ImplOpenGL3_Init("#version 330");
 #endif
+    /* driver_personal C853 (Infrastructure #366): its false return (GL loader / version < 3) was ignored and the first
+     * frame read the NULL renderer data (crash). Now: no launcher window = UNAVAILABLE (the host's C811 box). */
+    if (!c853_gl3) {
+        std::fprintf(stderr, "[launcher] C853: ImGui_ImplOpenGL3_Init failed (no OpenGL 3.3): launcher unavailable\n");
+        LNG_ImplSDL_Shutdown();
+        ImGui::DestroyContext();
+        return LNG_ACTION_UNAVAILABLE;
+    }
     launcher_boot_timing_mark("rui:imgui_gl_ready");
 
     // Box art: per-game path from the ABI when given (multi-variant repos
@@ -9501,7 +9535,7 @@ extern "C" LngAction launcher_backend_run(LauncherPlatform* p,
         if (smoke_frames > 0 && ++frame > smoke_frames) { m->action = LNG_ACTION_QUIT; break; }
 
         SDL_Event ev;
-        if (SDL_WaitEventTimeout(&ev, 16)) do {
+        if (SDL_WaitEventTimeout(&ev, c773_wait_ms(p))) do {   /* C773: 16 ms unless CHI_C773 idles it */
             if (ev.type == SDL_EVENT_QUIT && !c6::c762_hold_close()) p->should_quit = true;   // C762: ask first while building
 #if defined(LNG_SDL3)
             if (ev.type == SDL_EVENT_DROP_FILE && c653::active())   // C653: drag & drop of a disc image

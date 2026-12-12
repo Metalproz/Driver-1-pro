@@ -28,6 +28,7 @@ import pvs
 import worldscale as ws
 from cityprofile import P as CITY   # M3: per-city profile (CHI_CITY, default Chicago)
 import c741_water   # C741 (#278): D2 water sweep hooks, no-op unless CHI_C741=1
+import c741_chan    # C741 channel fill (#300): no-op unless CHI_C741_CHAN=1
 from d2cells import CellObject
 
 # D1 lump ids
@@ -289,6 +290,7 @@ def low_wall_models(obj_list, models: dict, world=None) -> dict:
     for o in obj_list:
         if o.model in ok - bad:
             places.setdefault(o.model, []).append(o)
+    c779 = c779_open_faces(obj_list, models, kinds, half_x, half_z) if C779 else None
     out = {}
     for mid in ok - bad:
         d = models[mid]
@@ -322,10 +324,107 @@ def low_wall_models(obj_list, models: dict, world=None) -> dict:
                 else:
                     land += 1
             if land > water:
+                if c779 is not None and c779(mid, idx, verts, nrm, places.get(mid, [])):
+                    continue                               # C779: a face of an open sunken road (trench wall) stays sorted
                 under.add(i)
         if under:
             out[mid] = under
+    if c779 is not None:
+        print("C779: %d below-street wall faces in %d models kept depth-sorted (dry sunken floor in front): %s"
+              % (sum(c779.kept.values()), len(c779.kept), sorted(c779.kept.items())[:40]))
     return out
+
+
+# C779 (Infrastructure #301, 03.12.; user probe 70 snap 20261203-224900-v78068 'walls dont render in correctly, you can view
+# through them'): C70's 'land' test above counts any non-water cell as land, so the retaining walls of Driver 2's sunken
+# freeways (Chicago model 281 = 1352 high, two 676 quads; the curved BARRIER21I* / 25O* trench edges) were classed as quay
+# walls hanging from the street and their LOWER faces went to the unsorted object-depth list (OT + 1024 slots = 8192 depth
+# units behind the object): every building behind the trench (3-4k farther) painted over the wall's lower half. Driver 2
+# sorts these faces per polygon (draw.c PlotBuildingModel AVSZ4 + zBias); only faces that really lie under the street
+# (earth in front) belong behind the road. CHI_C779=1 (default OFF): a below-street wall face whose visible side looks at a
+# DRY floor polygon (no sea_kinds water cell) 300 / 700 / 1200 units in front, at least 300 below the face's top and at most
+# 400 below its bottom, at more than half of its placements, keeps its sorted group (C754 then sorts it per polygon as
+# Driver 2). Quay faces at the water and true underground faces keep C70's rule. Level data only (PS1-native).
+C779 = os.environ.get("CHI_C779", "0") == "1"
+
+
+def c779_open_faces(obj_list, models: dict, kinds, half_x, half_z):
+    import d1models
+    grid, G = {}, 1024
+    src = {}
+    for mid, d in models.items():                    # flat (|ny| > 0.7) polygons of every model, model space
+        m = Model.parse(mid, d)
+        if m.num_vertices <= 0 and m.instance_number >= 0 and m.instance_number in models:
+            m = Model.parse(m.instance_number, models[m.instance_number])
+        if m.num_polys == 0 or m.vertices <= 0 or m.poly_block >= len(m.data):
+            continue
+        try:
+            verts = d1models.vertices(m); polys = d1models.split_polys(m)
+        except struct.error:
+            continue
+        fl = []
+        for pb in polys:
+            t = pb[0] & 31
+            if t not in d1models.VERT_OFF:
+                continue
+            n = 4 if t in (9, 11, 21) else 3
+            idx = [j for j in pb[d1models.VERT_OFF[t]: d1models.VERT_OFF[t] + n] if j < len(verts)]
+            nrm = d1models.poly_normal(pb, verts) if len(idx) >= 3 else None
+            if nrm is not None and abs(nrm[1]) > 0.7:
+                fl.append([verts[j] for j in idx])
+        if fl:
+            src[mid] = fl
+    for o in obj_list:                                # world-space floors below the street (y > 250) on a 1024 grid
+        fl = src.get(o.model)
+        if not fl:
+            continue
+        a = o.yang * 64 * 2 * math.pi / 4096; ca, sa = math.cos(a), math.sin(a)
+        for P in fl:
+            fy = o.y + sum(v[1] for v in P) / len(P)
+            if fy <= 250:
+                continue
+            w = [(o.x + v[0] * ca + v[2] * sa, o.z - v[0] * sa + v[2] * ca) for v in P]
+            xs = [p[0] for p in w]; zs = [p[1] for p in w]
+            for gx in range(int(min(xs) // G), int(max(xs) // G) + 1):
+                for gz in range(int(min(zs) // G), int(max(zs) // G) + 1):
+                    grid.setdefault((gx, gz), []).append((w, fy))
+
+    def floors(x, z):
+        out = []
+        for w, fy in grid.get((int(x // G), int(z // G)), ()):
+            c, n = False, len(w)
+            for i in range(n):
+                x1, z1 = w[i]; x2, z2 = w[(i + 1) % n]
+                if (z1 > z) != (z2 > z) and x < (x2 - x1) * (z - z1) / (z2 - z1) + x1:
+                    c = not c
+            if c:
+                out.append(fy)
+        return out
+
+    def open_face(mid, idx, verts, nrm, places):
+        if not places:
+            return False
+        mx = sum(verts[j][0] for j in idx) / len(idx); mz = sum(verts[j][2] for j in idx) / len(idx)
+        ytop = min(verts[j][1] for j in idx); ybot = max(verts[j][1] for j in idx)
+        hits = 0
+        for o in places:
+            a = o.yang * 64 * 2 * math.pi / 4096; ca, sa = math.cos(a), math.sin(a)
+            top, bot = o.y + ytop, o.y + ybot
+            for dist in (300, 700, 1200):            # visible side = -normal (as C70's 400-unit probe)
+                vx, vz = mx - dist * nrm[0], mz - dist * nrm[2]
+                wx, wz = o.x + vx * ca + vz * sa, o.z - vx * sa + vz * ca
+                col, row = int(round((wx + half_x) / ROAD_UNIT)), int(round((half_z - wz) / ROAD_UNIT))
+                if kinds.get((col, row)) == "water":
+                    continue
+                if any(top + 300 <= fy <= bot + 400 for fy in floors(wx, wz)):
+                    hits += 1
+                    break
+        if hits * 2 > len(places):
+            open_face.kept[mid] = open_face.kept.get(mid, 0) + 1
+            return True
+        return False
+    open_face.kept = {}
+    return open_face
 
 
 def unsorted_groups(d: bytes) -> bytes:
@@ -1063,6 +1162,8 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
         for _x, _y, _z in c741_water.extra_tiles(sys.modules[__name__], across, down, wc):   # C741 (#278) road-cell-aligned tiles
             obj_list.append(CellObject(_x, _y, _z, 0, WATER_MODEL))
         _VIS["cells"] |= c741_water.exact_cells()
+        for _x, _y, _z in c741_chan.tiles(sys.modules[__name__], across, down, wc, [(_x, 0, _z) for _x, _z in c741_water._S.get("exact", ())]):   # C741_CHAN (#300)
+            obj_list.append(CellObject(_x, _y, _z, 0, WATER_MODEL))
         if FAR_WATER:
             fw = far_water_blocks(across, down)
             lift = int(os.environ.get("CHI_FAR_LIFT", "0"))     # test: raise the planes into view
@@ -1091,6 +1192,9 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
                 _VIS["cells"].update((c0 + i, r0 + j) for i in range(_b) for j in range(_b))
             for x, y, z in ([] if C499_NOWATER else fw):
                 obj_list.append(CellObject(x, y - lift, z, 0, far_water_index(chi)))
+            if C741_FARVOID and not C499_NOWATER:              # C741 (a) (#344): display-only planes over the void sea
+                for x, y, z in c741_farvoid_blocks(across, down, fw):
+                    obj_list.append(CellObject(x, y - lift, z, 0, far_water_index(chi)))
             if C499_NOWATER:
                 print("C499_CITY: %s: no water tiles (%d) / far planes (%d) of ours drawn (Driver 2 draws none there)" % (CITY.name, len(wc), len(fw)))
             print("far water planes:", len(fw))
@@ -1262,7 +1366,7 @@ def build_world(chi: Lev, models_all: dict, inmem_ids: set, base: Lev):
             # C257 (#66): an object listed in n cells (big models, Rio's water tiles in 49) counted its polygons n times,
             # so cells near them got the minimum radius (Rio 36 % of road cells at 5, short / patchy draw range);
             # CHI_C257_COST=1 spreads them (each object counts once per window it fills)
-            if c410_free(obj_list[k]) or c741_water.free(sys.modules[__name__], obj_list[k]):   # C741
+            if c410_free(obj_list[k]) or c741_water.free(sys.modules[__name__], obj_list[k]) or c741_chan.free(sys.modules[__name__], obj_list[k]):   # C741 / C741_CHAN
                 _c410n[k] = 1
                 continue
             cost[c] += ((m.num_polys if m else 0) / len(covered_cost[k])) if C257_COST else (m.num_polys if m else 0)
@@ -1888,6 +1992,55 @@ C559_NOSKYREF = C559_MODE == "1"
 C559_SKYMIRROR = C559_MODE == "2"
 if C559_NOSKYREF:
     C295_SKYREF = False
+# C741 option (b) (Infrastructure #344 08.12., decision prototype): CHI_C741_DOMEWATER=1 (default OFF) keeps C295's SKYREF quads
+# under the dome (also with CHI_C559=1) and gives them ONE flat colour = the water's on-screen colour (per piece the dome texel
+# closest to CHI_C741_DOMEWATER_RGB, default the measured day / night colour of our water in this city; v_top = v_bottom = full
+# brightness), so the band under the horizon (Havana's harbour mouth beyond our water) reads as more sea. Level data only.
+C741_DOMEWATER = os.environ.get("CHI_C741_DOMEWATER", "0") == "1"
+if C741_DOMEWATER:
+    C295_SKYREF = True
+_C741_DOME = {}
+
+
+def c741_dome_sel(pc: int):
+    """C741 (b): (piece, u, v) - the dome texel closest to the water colour over ALL pieces (u, v absolute in the 256 x 126 sky
+    page; the quad then uses that piece's palette, like C559=2's clouds-row quads)."""
+    if "sel" in _C741_DOME:
+        return _C741_DOME["sel"]
+    import io
+    from PIL import Image
+    import polish_sky as _ps
+    night = os.environ.get("CHI_D2_LEV") == "night"
+    ims = [Image.open(io.BytesIO(b)).convert("RGB") for b in _ps.sky_bmps("night" if night else "day")]
+    e = os.environ.get("CHI_C741_DOMEWATER_RGB", "")
+    dflt = ((94, 131, 153), (14, 20, 26))          # day: Miami SEA blue on screen (C330 note: Chicago lake; Havana = same, C554)
+    tgt = tuple(int(v) for v in e.split(",")) if e else dflt[1 if night else 0]
+    tn = max(1.0, sum(c * c for c in tgt) ** 0.5)
+
+    def dist(px):                                  # colour distance + 3 x hue distance (the dome has no exact water blue:
+        pn = max(1.0, sum(c * c for c in px) ** 0.5)  # plain RGB distance picked Havana's grey (129,134,121))
+        return sum((px[c] - tgt[c]) ** 2 for c in range(3)) + 3 * 65025 * sum((px[c] / pn - tgt[c] / tn) ** 2 for c in range(3))
+    best = min(((k, u, v) for k in range(len(ims)) for u in range(64) for v in range(42)),
+               key=lambda t: dist(ims[t[0]].getpixel((t[1], t[2]))))
+    k, u, v = best
+    _C741_DOME["sel"] = (k, 64 * (k % 4) + u, 42 * (k // 4) + v)
+    print("C741_DOMEWATER: target %s -> piece %d texel %s colour %s" % (tgt, k, _C741_DOME["sel"][1:], ims[k].getpixel((u, v))))
+    return _C741_DOME["sel"]
+    import io
+    from PIL import Image
+    import polish_sky as _ps
+    night = os.environ.get("CHI_D2_LEV") == "night"
+    if "ims" not in _C741_DOME:
+        _C741_DOME["ims"] = [Image.open(io.BytesIO(b)).convert("RGB") for b in _ps.sky_bmps("night" if night else "day")]
+        e = os.environ.get("CHI_C741_DOMEWATER_RGB", "")
+        dflt = ((94, 131, 153), (14, 20, 26))          # day: Miami SEA blue on screen (C330 note: Chicago lake; Havana = same, C554)
+        _C741_DOME["tgt"] = tuple(int(v) for v in e.split(",")) if e else dflt[1 if night else 0]
+    im, tgt = _C741_DOME["ims"][pc], _C741_DOME["tgt"]
+    best = min(((u, v) for u in range(64) for v in range(42)),
+               key=lambda uv: sum((im.getpixel(uv)[k] - tgt[k]) ** 2 for k in range(3)))
+    _C741_DOME[pc] = (64 * (pc % 4) + best[0], 42 * (pc // 4) + best[1])
+    print("C741_DOMEWATER piece %d: target %s texel %s colour %s" % (pc, tgt, _C741_DOME[pc], im.getpixel(best)))
+    return _C741_DOME[pc]
 # C516 (Infrastructure #173 18.11., user probe 54: "D2 maps: the sky's lower half is mirrored further down than in D1 -> same
 # mirror range as D1"): Driver 1's own domes end 4.9-6.4 degrees under the horizon (LA / SF / NY 6.4, Miami 4.9; the picture's
 # lower part is the only 'mirror' Driver 1 has), our D2 dome is LA's (6.4) with Driver 2's reflection band in it, and C295's
@@ -1984,6 +2137,12 @@ def sky_reflect(data: bytes, quadrant: int) -> bytes:
             q[8:16] = bytes((cu0, 41, cu0 + 63, 41, cu0, 0, cu0 + 63, 0))
             if C477_SKYORDER and p[1] & 0x80:
                 q[8:16] = bytes((cu0 + 63, 41, cu0, 41, cu0 + 63, 0, cu0, 0))
+            out.append(bytes(q))
+            continue
+        if C741_DOMEWATER:                                  # C741 (b) (#344): one flat texel = the water's colour
+            spc, su, sv = c741_dome_sel(pc)
+            q[1] = 0x80 | spc
+            q[8:16] = bytes((su, sv, su, sv, su, sv, su, sv))
             out.append(bytes(q))
             continue
         if C516_FLAT:                                       # C516 v2 (#173): one texel per piece = one flat colour
@@ -2359,6 +2518,8 @@ BEACH_GROW = int(os.environ.get("CHI_BEACH_GROW", "0"))     # display-only water
 def _city_key() -> str:
     """M3: converter caches must not mix cities. Chicago (day and night share the geometry) keeps its old keys (""),
     any other Driver 2 level adds its file name."""
+    if os.environ.get("CHI_349_MP") == "1" and CITY.is_lev(D2_LEV):
+        return "MP349:" + CITY.name          # #349: a multiplayer level (day and night share) never takes the story city's caches
     if CITY.name == "CHICAGO" and CITY.is_lev(D2_LEV):
         return ""
     if os.environ.get("CHI_C673", "0") == "1" and CITY.is_lev(D2_LEV):
@@ -2910,6 +3071,22 @@ def far_water_model(res, fallback) -> bytes:
 # New tiles skip a 3000 cell whose land road cell has its highest ground under the water surface (never covers land).
 # Level data only (cell objects) = PS1-native.
 C410_VOIDWATER = os.environ.get("CHI_C410_VOIDWATER", "0") == "1"
+# C826 (Infrastructure #344 08.12., probe-76 sweep #340: near-camera water undrawn = stale smear at quay edges / basins): road
+# cells with a Driver 2 surface (the road map's land) but NO Driver 2 object over them (full footprint + half a road cell) right
+# next to the water show nothing in Driver 1 (Driver 2 shows its mirrored dome there): CHI_C826_FILL=1 (default OFF, with
+# C410_VOIDWATER) marks them display water within CHI_C826_FILL_NEAR (2) road cells of water / C410 water, so C410's tiles cover
+# them (water at the city's water level under the invisible surface; drawn in the back OT slots = never over real ground).
+# Display only (road map, collision, drowning unchanged); level data = PS1-native. Class A (void sea beyond C410_GROW 12):
+# CHI_C410_GROW (existing switch, e.g. 40).
+C826_FILL = os.environ.get("CHI_C826_FILL", "0") == "1"
+C826_FILL_NEAR = int(os.environ.get("CHI_C826_FILL_NEAR", "2"))
+C826_FILL_MARGIN = int(os.environ.get("CHI_C826_FILL_MARGIN", "300"))   # Driver 1 units around a Driver 2 object's box
+# #352 (09.12.): CHI_C826_FILL_VOID=1 also counts Driver 2 void cells (kind 2, no surface) as water for the fill (the empty
+# quay / pier cells sit next to void, not next to kind-1 water); CHI_C826_FILL_NOOCC=1 fills under Driver 2 object boxes too
+# (a box is not a drawn surface: Rio / Havana holes under sparse objects; the water is in the back OT slots, so it never draws
+# over real ground). Probe-77 candidate: FILL + GROW40 + FILL_VOID + FILL_NOOCC + FILL_NEAR 3 + CHI_C826_PVSWATER (c826_pvswater.py).
+C826_FILL_VOID = os.environ.get("CHI_C826_FILL_VOID", "0") == "1"
+C826_FILL_NOOCC = os.environ.get("CHI_C826_FILL_NOOCC", "0") == "1"
 C410_GROW = int(os.environ.get("CHI_C410_GROW", "12"))
 C410_REACH = int(os.environ.get("CHI_C410_REACH", "40"))
 # CHI_C410_PVSFREE (default 1 with C410): the added water does not count in the per-cell view-radius budget (pvs.py). Counted,
@@ -2937,6 +3114,10 @@ C486_MIN = int(os.environ.get("CHI_C486_MIN", "500"))
 C486_SPREAD = int(os.environ.get("CHI_C486_SPREAD", "1000"))
 C486_DEEP = int(os.environ.get("CHI_C486_DEEP", "1000"))
 C514_DRYVOID = os.environ.get("CHI_C514", "0") == "1"
+# #353 MAPS (default OFF, MP levels): CHI_353_EDGE=N = C514 keeps only the void within N road cells of Driver 2 land dry; the
+# rest of the world outside the arenas stays drowning water = Driver 2's own sea plane there (REDRIVER2 dr2roads.c sea_plane
+# SURF_DEEPWATER 2048 under the street, main.c fades the car out) instead of an endless street-level plane drawn as nothing.
+M353_EDGE = int(os.environ.get("CHI_353_EDGE", "0") or 0)
 # C557 (Infrastructure #188 20.11., user probe 55: 'Rio canyon / mountain area: now even (good) but too high -> lower to Driver
 # 2's canyon bottom level'): C486 gave the hole the level of its land border (0 = the street at the mountains' foot), but
 # Driver 2's hillside models run down into the canyon to ~2250 under the street and Driver 2's floor there is its sea plane
@@ -3077,6 +3258,15 @@ def c486_c514(world, grid, choice, kinds):
             print("road map: C514 WARNING: no water coverage recorded (build_world water off?)")
         void = {k for k in choice if kinds.get(k) == "void" and k not in cov}
         n0 = sum(1 for k in choice if kinds.get(k) == "void")
+        if M353_EDGE:                           # #353: MP levels: only void within M353_EDGE steps of Driver 2 land stays dry
+            near, ring = set(), {k for k in choice if kinds.get(k) not in ("void", "water", "inside")}
+            for _ in range(M353_EDGE):
+                ring = {n for k in ring for n in ((k[0] + 1, k[1]), (k[0] - 1, k[1]), (k[0], k[1] + 1), (k[0], k[1] - 1))
+                        if n in void and n not in near}
+                near |= ring
+            print("road map: #353 edge: %d of %d dry-void cells within %d cells of land stay dry, the rest drowning water"
+                  % (len(near), len(void), M353_EDGE))
+            void = near
         comps = _comps4(void)
         for comp in comps:
             y = _border_level(comp, choice, kinds)
@@ -3200,6 +3390,8 @@ def c410_display_kinds(across, down):
     allm = {**area_models(d2), **mem}
     ext = {}
     occ = np.zeros((h, w), bool)
+    occf = np.zeros((h, w), bool)                    # C826_FILL: Driver 2 object footprints (rotated vertex boxes)
+    bb826 = {}
     from scipy.ndimage import label
     lab, n = label(kind == 3)
     hulls = collections.Counter(); standing = collections.Counter()
@@ -3223,6 +3415,33 @@ def c410_display_kinds(across, down):
         c0, c1 = int((x - R + half_x) // ROAD_UNIT), int((x + R + half_x) // ROAD_UNIT)
         r0, r1 = int((half_z - (z + R)) // ROAD_UNIT), int((half_z - (z - R)) // ROAD_UNIT)
         occ[max(0, r0):max(0, r1 + 1), max(0, c0):max(0, c1 + 1)] = True
+        if C826_FILL:                                # C826 (#344): road cells whose centre lies in the object's rotated
+            if o.model not in bb826:                 # vertex box (+ C826_FILL_MARGIN) count as covered (no water under them)
+                src = allm.get(m.instance_number, m) if m.instance_number >= 0 and m.instance_number != o.model else m
+                try:
+                    vv = [struct.unpack_from("<3h", src.data, src.vertices + 8 * k) for k in range(src.num_vertices)] if src.vertices > 0 else []
+                except struct.error:
+                    vv = []
+                bb826[o.model] = (min(v[0] for v in vv), max(v[0] for v in vv), min(v[2] for v in vv), max(v[2] for v in vv)) if vv else None
+            bq = bb826[o.model]
+            if bq is not None:
+                import math as _m
+                a_ = (o.yang & 63) * 2 * _m.pi / 64
+                ca_, sa_ = _m.cos(a_), _m.sin(a_)
+                mg_ = C826_FILL_MARGIN
+                m2 = mg_ * 1000.0 / max(1, ws.s(1000))     # the margin in Driver 2 units
+                R2 = ws.s(max(abs(bq[0]), abs(bq[1]), abs(bq[2]), abs(bq[3])) * 1.5) + mg_
+                for rr in range(max(0, int((half_z - (z + R2)) // ROAD_UNIT)), min(h, int((half_z - (z - R2)) // ROAD_UNIT) + 1)):
+                    for cc in range(max(0, int((x - R2 + half_x) // ROAD_UNIT)), min(w, int((x + R2 + half_x) // ROAD_UNIT) + 1)):
+                        if occf[rr, cc]:
+                            continue
+                        px_, pz_ = ws.to_d2(cc * ROAD_UNIT - half_x + ROAD_UNIT // 2, half_z - rr * ROAD_UNIT - ROAD_UNIT // 2)
+                        dx_, dz_ = px_ - o.x, pz_ - o.z
+                        for sg_ in (1, -1):
+                            lx_, lz_ = dx_ * ca_ - sg_ * dz_ * sa_, sg_ * dx_ * sa_ + dz_ * ca_
+                            if bq[0] - m2 <= lx_ <= bq[1] + m2 and bq[2] - m2 <= lz_ <= bq[3] + m2:
+                                occf[rr, cc] = True
+                                break
         c, r = int((x + half_x + ROAD_UNIT // 2) // ROAD_UNIT), int((half_z - z + ROAD_UNIT // 2) // ROAD_UNIT)
         if 0 <= r < h and 0 <= c < w and lab[r, c]:
             if top > 0 and -600 <= bot <= -150 and not m.shape_flags & 0x0400:
@@ -3241,6 +3460,21 @@ def c410_display_kinds(across, down):
     basin = np.isin(lab, basins) if basins else np.zeros_like(water)
     out = dict(kinds)
     add = reach | basin
+    if C826_FILL:                                    # C826 (#344): empty Driver 2 surface cells next to the water get water
+        from scipy.ndimage import binary_dilation as _bd
+        land0 = kind == 0
+        grid = road_levels(dict(across=across, down=down, rx_n=across // REGION_CELLS, rz_n=down // REGION_CELLS))
+        landm = np.zeros((h, w), bool)
+        for (c_, r_) in grid:
+            if 0 <= r_ < h and 0 <= c_ < w and kinds.get((c_, r_)) is None:
+                landm[r_, c_] = True
+        wetm = (kind == 1) | add
+        if C826_FILL_VOID:                           # #352: Driver 2 void cells count as water too
+            wetm = wetm | (kind == 2)
+        fill = landm & (True if C826_FILL_NOOCC else ~occf) & _bd(wetm, iterations=C826_FILL_NEAR)
+        add = add | fill
+        print("C826_FILL: %d empty Driver 2 surface road cells (no Driver 2 object over them) within %d of water get display water" % (
+            int(fill.sum()), C826_FILL_NEAR))
     for r, c in zip(*np.nonzero(add)):
         out[(int(c), int(r))] = "water"
     _C410["k"] = out
@@ -3330,7 +3564,74 @@ def far_water_blocks(across, down):
     return c741_water.far_blocks(sys.modules[__name__], across, down, out)   # C741 (#278; no-op unless CHI_C741=1)
 
 
-SHORE_WALLS = "no_walls" not in EXPERIMENT and "no_water" not in EXPERIMENT and CITY.wall_texture is not None   # quay walls down to the water (984 level)
+# C741 option (a) (Infrastructure #344 08.12., decision prototype; beyond Driver 2: D2 shows its mirrored sky dome there):
+# CHI_C741_FARVOID=1 (default OFF) adds DISPLAY-ONLY far water planes (FARWATER, same model / y as the bay's) over 'void' road
+# cells (no Driver 2 surface, joined to the map edge = the open sea outside the city, e.g. Havana's harbour mouth east of
+# 462589,-344944) out to CHI_C741_FARVOID_REACH road cells from land (default = the window radius: 26 = 39000 Extra draw, 18
+# normal), void only within CHI_C741_FARVOID_GROW (60) steps of water (the sea, not inland void). User pick 08.12. (C741 a).
+# Blocks touching land within FAR_SHORE stay as they are (C410's tiles cover the shore). Not added to the road map / _VIS
+# (drowning and the C514 road map unchanged); counted PVS-free like C410's planes. Level data only = PS1-native.
+C741_FARVOID = os.environ.get("CHI_C741_FARVOID", "0") == "1"
+C741_FARVOID_REACH = int(os.environ.get("CHI_C741_FARVOID_REACH", "0"))   # 0 = the window radius: 26 (Extra draw) / 18 (normal)
+C741_FARVOID_GROW = int(os.environ.get("CHI_C741_FARVOID_GROW", "60"))   # void only this many road-cell steps (through void) from water
+
+
+def c741_farvoid_blocks(across, down, have):
+    """C741 (a): extra far planes (x, y, z) over void / water blocks not in `have` (positions of the normal far planes)."""
+    sk = sea_kinds(across, down)
+    disp = c410_display_kinds(across, down) if C410_VOIDWATER else sk
+    rows = down // REGION_CELLS * 60
+    half_x, half_z = across // 2 * CELL, down // 2 * CELL
+    land = {k for k in road_levels(dict(across=across, down=down, rx_n=across // REGION_CELLS,
+                                        rz_n=down // REGION_CELLS)) if sk.get(k) is None and disp.get(k) is None}
+    import numpy as np
+    from scipy.ndimage import binary_dilation
+    w, h = across * 2, rows
+    lm = np.zeros((h, w), bool)
+    for c, r in land:
+        if 0 <= r < h and 0 <= c < w:
+            lm[r, c] = True
+    near_land = binary_dilation(lm, iterations=FAR_SHORE)
+    rch = C741_FARVOID_REACH or (26 if pvs.XDRAW else 18)
+    reach = binary_dilation(lm, iterations=rch)
+    # the sea: void joined to water through void within C741_FARVOID_GROW steps (Havana's inland void south of the city is
+    # farther: it stays as it is)
+    voidm = np.zeros((h, w), bool); wetm = np.zeros((h, w), bool)
+    for (c_, r_), v_ in sk.items():
+        if 0 <= r_ < h and 0 <= c_ < w:
+            voidm[r_, c_] = v_ == "void"
+            wetm[r_, c_] = v_ == "water" or disp.get((c_, r_)) == "water"
+    sea = np.zeros((h, w), bool); front = wetm.copy()
+    for _ in range(C741_FARVOID_GROW):
+        nb = np.zeros_like(front)
+        nb[1:] |= front[:-1]; nb[:-1] |= front[1:]; nb[:, 1:] |= front[:, :-1]; nb[:, :-1] |= front[:, 1:]
+        front = nb & voidm & ~sea
+        if not front.any():
+            break
+        sea |= front
+    hv = {(x, z) for x, _, z in have}
+    out = []
+    b = FAR_SIZE // ROAD_UNIT
+    for bz in range(0, h - b + 1, b):
+        for bx in range(0, w - b + 1, b):
+            cells = [(bx + i, bz + j) for i in range(b) for j in range(b)]
+            if any(near_land[k[1], k[0]] or not (disp.get(k) == "water" or (sk.get(k) == "void" and sea[k[1], k[0]])) for k in cells):
+                continue
+            if not any(sk.get(k) == "void" and disp.get(k) != "water" for k in cells) or not reach[bz + b // 2, bx + b // 2]:
+                continue
+            x = bx * ROAD_UNIT - half_x + FAR_SIZE // 2 - ROAD_UNIT // 2
+            z = half_z - bz * ROAD_UNIT - FAR_SIZE // 2 + ROAD_UNIT // 2
+            if (x, z) in hv or not (inside_world(x - FAR_SIZE // 2, z - FAR_SIZE // 2, across, down)
+                                    and inside_world(x + FAR_SIZE // 2 - 1, z + FAR_SIZE // 2 - 1, across, down)):
+                continue
+            out.append((x, WATER_Y, z))
+            _C410.setdefault("far", set()).add((x, z))
+    print("C741_FARVOID: +%d far planes over void sea (reach %d road cells from land, sea = void within %d steps of water)" % (
+        len(out), rch, C741_FARVOID_GROW))
+    return out
+
+
+SHORE_WALLS ="no_walls" not in EXPERIMENT and "no_water" not in EXPERIMENT and CITY.wall_texture is not None   # quay walls down to the water (984 level)
 WALL_TEXTURE = CITY.wall_texture   # Chicago: Driver 2's RIVER3A: concrete quay wall with a dark waterline (forced resident)
 WALL_DEPTH = CITY.wall_depth if CITY.wall_depth else 2000 + CITY.water_level - 1084   # from the bank down, past the water (WATER_LEVEL; Chicago 2000)
 WALL_TOP_GAP = 40            # wall top this far under the bank edge: no overlap with the ground at the rim
@@ -4670,6 +4971,7 @@ def road_values(world, heights_only=False):
                         "slope": world["extra_slopes"].get((c, r))}
                for c in range(c0 - rad, c0 + rad + 1) for r in range(r0 - rad, r0 + rad + 1)}
         pickle.dump(win, open(fn, "wb"))
+    c741_chan.sink(sys.modules[__name__], choice, wheights)   # C741_SINK (#319): no-op unless CHI_C741_SINK=1
     out = {}
     road_cells = world.get("road_cells", set())
     for rz in range(world["rz_n"]):
@@ -4807,6 +5109,9 @@ def polish_pvs_masks(world):
         masks, st = polish_pvs.masks_for_grid(d2, world["radii"], CELL, across // 2 * CELL, down // 2 * CELL)
         print("pvs: Driver 2 PVS on %d cells, window entries %d of %d kept (%.0f%%)" % (
             st["cells"], st["kept_entries"], st["radius_entries"], 100.0 * st["kept_entries"] / max(st["radius_entries"], 1)))
+        import c826_pvswater                      # C826 (#352): water cells stay in the window (default OFF)
+        if c826_pvswater.enabled():
+            c826_pvswater.reopen(masks, world, {WATER_MODEL, _C410.get("fmodel", -1)}, pvs)
         _POLISH_PVS["masks"] = masks
     return _POLISH_PVS["masks"]
 

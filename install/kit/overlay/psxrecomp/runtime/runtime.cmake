@@ -1104,6 +1104,15 @@ function(psxrecomp_add_runtime_target target)
                 string(REPLACE "\\" "/" _psxrt_ico_fwd "${PSXRT_APP_ICON}")
                 set(_psxrt_rc "${CMAKE_CURRENT_BINARY_DIR}/${target}_app_icon.rc")
                 file(WRITE "${_psxrt_rc}" "IDI_ICON1 ICON \"${_psxrt_ico_fwd}\"\n")
+                # driver_personal C810 (#336): PSX_UTF8_ACP=ON embeds a manifest with activeCodePage UTF-8 (Windows 10
+                # 1903+), so SDL3's UTF-8 argv / strings and libc++'s narrow std::filesystem paths agree: an install
+                # folder with a non-ASCII name (umlaut user names) no longer kills the exe at start. Default OFF.
+                if(PSX_UTF8_ACP)
+                    set(_psxrt_man "${CMAKE_CURRENT_BINARY_DIR}/${target}_utf8.manifest")
+                    file(WRITE "${_psxrt_man}" "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<assembly manifestVersion=\"1.0\" xmlns=\"urn:schemas-microsoft-com:asm.v1\">\n  <application xmlns=\"urn:schemas-microsoft-com:asm.v3\">\n    <windowsSettings>\n      <activeCodePage xmlns=\"http://schemas.microsoft.com/SMI/2019/WindowsSettings\">UTF-8</activeCodePage>\n    </windowsSettings>\n  </application>\n</assembly>\n")
+                    file(APPEND "${_psxrt_rc}" "1 24 \"${_psxrt_man}\"\n")
+                    message(STATUS "psxrecomp ${target}: C810 UTF-8 code page manifest")
+                endif()
                 target_sources(${target} PRIVATE "${_psxrt_rc}")
                 message(STATUS "psxrecomp ${target}: APP_ICON=${PSXRT_APP_ICON} (RC=${CMAKE_RC_COMPILER})")
             else()

@@ -21,7 +21,7 @@ static struct { int g, blend; int32_t hx, hy, hz; } s_c665t;  /* the tail: path 
 static void c665_cops_find(void) {
     s_c665c.slot = -1; s_c665c.k = 0; s_c665c.live = 0; s_c665c.leashes = 0; s_c665c.music = 0;
     memset(&s_c665t, 0, sizeof s_c665t);
-    if (!c665_cops_on()) return;
+    if (!c665_cops_on() || c837_live()) return;              /* (C837: the recorded cop_ai.c pursuers are puppets) */
     const C309Trk* t = &s_c309_trk[s_c309_run];
     for (int i = 1; i <= t->nframes && i < 1000 && s_c665c.slot < 0; i++) {
         const uint8_t* f = c309_frame_ptr(t, i);

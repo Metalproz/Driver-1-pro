@@ -118,6 +118,7 @@ C762_README = """Driver 1 Pro - first start
 ==========================
 
 1. Start "Driver 1 Pro.exe" (next to this file). Keep the folder "Driver 1 Pro files" next to it.
+   Unzip into a short folder (path up to about 100 characters), not into Program Files.
 
 2. If Windows says "Windows protected your PC": click "More info", then "Run anyway".
    (Driver 1 Pro is a free fan project; its files are not code-signed.)
@@ -166,9 +167,13 @@ def quiver_asset_name(version: str) -> str:
     return "Driver-1-Pro-%s-windows-x64.zip" % version.lstrip("v")
 
 
-def quiver_entries(app, version: str):
+def quiver_entries(app, version: str, defaults_env: bytes = None):
     """[(zip path, bytes)]: the portable app files minus every player-owned name, plus driver1pro_release.txt (the
-    version the backend / shell compare) and driver1pro_files.txt (sha256 + path of every shipped file)."""
+    version the backend / shell compare) and driver1pro_files.txt (sha256 + path of every shipped file).
+    C823 (#336): defaults_env (CHI_C823=1) = install/defaults.env as driver1pro_defaults.env, so the launcher shell of a
+    Quiver / one-folder install runs with the shipped switches (C762 guide, C762_FIX disc checks) like the main zip.
+    C817 (#337, C823 merged): main() always passes it now - the Quiver asset's shell (main.cpp C670 reads the file next to
+    'Driver 1 Pro.exe') otherwise ran without CHI_C762 / CHI_C762_FIX / CHI_C773; c762_entries adds its own copy."""
     out = []
     for rel, data in app:
         base = rel.rsplit("/", 1)[-1].lower()
@@ -178,6 +183,8 @@ def quiver_entries(app, version: str):
             data = QUIVER_README.replace("\n", "\r\n").encode()
         out.append((rel, data))
     out.append(("driver1pro_release.txt", version.encode() + b"\r\n"))
+    if defaults_env is not None:
+        out.append(("driver1pro_defaults.env", defaults_env))
     names = {r.lower() for r, _ in out}
     clash = sorted(n for n in names if "/" not in n and n in QUIVER_NEVER)
     if clash:
@@ -201,6 +208,86 @@ def repo_files(repo: str, worktree: bool):
     data = subprocess.run(["git", "-C", repo, "archive", "--format=zip", "HEAD"], capture_output=True, check=True).stdout
     with zipfile.ZipFile(io.BytesIO(data)) as z:
         return [(n, z.read(n)) for n in sorted(z.namelist()) if not n.endswith("/")]
+
+
+def release_gates(blob: dict) -> list:
+    """#337 (C815): the release content must be ONE approved probe, consistent, with no test aid. Returns problems."""
+    bad = []
+    sys.path.insert(0, HERE)
+    from gen_defaults import never_ship_hits   # noqa: E402  (NEVER list + NEVER_RE)
+    env = blob.get("install/defaults.env", b"").decode("utf-8", "replace")
+    keys = [ln.split("=", 1)[0].strip() for ln in env.splitlines() if "=" in ln and not ln.lstrip().startswith("#")]
+    if not keys:
+        bad.append("install/defaults.env is empty")
+    hits = never_ship_hits(keys)
+    if hits:
+        bad.append("install/defaults.env holds test aids: %s" % ", ".join(hits))
+    if any(not (k.startswith("CHI_") or k.startswith("PSX_")) for k in keys):
+        bad.append("install/defaults.env holds foreign keys")
+    m = re.search(r"probes\.json '([^']+)' run_env", env)
+    probe = (blob.get("install/recipe.txt", b"").decode("utf-8", "replace").strip())
+    if not m or m.group(1) != probe:
+        bad.append("defaults.env is from probe %r but recipe.txt names %r" % (m.group(1) if m else None, probe))
+    rj = "chicago/recipes/%s.json" % re.sub(r"[^a-z0-9]+", "_", probe.lower()).strip("_")
+    if probe and rj not in blob:
+        bad.append("recipe.txt names %r but the snapshot lacks %s" % (probe, rj))
+    elif probe:
+        rec = json.loads(blob[rj].decode("utf-8"))
+        if rec.get("probe") != probe:
+            bad.append("%s is the recipe of %r" % (rj, rec.get("probe")))
+    xe = blob.get("install/exe_env.txt", b"").decode("utf-8", "replace")
+    if probe and ("'%s'" % probe) not in xe:
+        bad.append("install/exe_env.txt is not written for %r" % probe)
+    try:
+        man = json.loads(blob["install/kit/overlay.json"].decode("utf-8"))["files"]
+    except (KeyError, ValueError) as e:
+        man = {}
+        bad.append("kit/overlay.json unreadable: %s" % e)
+    for rel, rec in man.items():
+        b = blob.get("install/kit/overlay/" + rel)
+        if b is None:
+            bad.append("kit file missing: %s" % rel)
+        elif sha256_bytes(b) != rec["sha256"]:
+            bad.append("kit file differs from overlay.json: %s" % rel)
+    extra = [r for r in blob if r.startswith("install/kit/overlay/") and r[len("install/kit/overlay/"):] not in man]
+    if extra:
+        bad.append("kit files not in overlay.json: %s" % extra[:5])
+    cm = blob.get("install/kit/overlay/CMakeLists.txt", b"")
+    if b"PSX_C781_HOOKS=1" not in cm:
+        bad.append("kit CMakeLists.txt lacks add_compile_definitions(PSX_C781_HOOKS=1) (C781 hooks)")
+    if b"PSX_C809_PGXP_INLINE=1" not in blob.get("install/backend.py", b""):
+        bad.append("backend.py does not build with -DPSX_C809_PGXP_INLINE=1 (probe-75 exe flags)")
+    return bad
+
+
+# C854 (#366): a dev-PC path in a config the player's setup / build / game reads breaks every other PC (v0.4.0 RC: the MP
+# levels' recipe env CHI_GAME_TOML=D:/recomps/... -> no discs registered -> the build stopped at part 13 of 24). Every
+# shipped config-like file (.json .txt .env .toml .cfg .ini) is scanned line by line for a drive-letter path, 'recomps' or
+# a user-profile path. PATH_GATE_IGNORE = dev-only files the player's PC never reads for a path (listed, not refused).
+PATH_RE = re.compile(rb"(?<![A-Za-z])[A-Za-z]:[/\\]|recomps|[/\\]users[/\\]|appdata[/\\]|onedrive", re.I)
+CONFIG_EXT = (".json", ".txt", ".env", ".toml", ".cfg", ".ini")
+PATH_GATE_IGNORE = (
+    "driver_personal/probes.json",                  # dev probe list (recipe.py gen, probes.py): never read on a player's PC
+    "driver_personal/chicago/devtools/",            # dev / test tools; u2/status.json: build_package reads only the state
+                                                    # marks, the hits are in free-text run notes
+    "driver_personal/design/",                      # Design's work notes
+    "driver_personal/chicago/c251/last_run.txt",    # an old tool's output log
+)
+
+
+def path_gate(entries) -> tuple:
+    """[(path, bytes)] (app paths, or zip paths holding 'driver_personal/') -> (refused lines, ignored lines)"""
+    bad, ign = [], []
+    for rel, data in entries:
+        if not rel.lower().endswith(CONFIG_EXT):
+            continue
+        i = rel.find("driver_personal/")
+        key = rel[i:] if i >= 0 else rel
+        for n, ln in enumerate(data.splitlines(), 1):
+            if PATH_RE.search(ln):
+                (ign if key.startswith(PATH_GATE_IGNORE) else bad).append(
+                    "%s:%d: %s" % (rel, n, ln.strip()[:140].decode("utf-8", "replace")))
+    return bad, ign
 
 
 def check_shell(shell_dir: str) -> bytes:
@@ -252,10 +339,14 @@ def main() -> int:
         raise SystemExit("refused: game-data-like files %s / personal strings in %s" % (bad[:8], priv[:8]))
     names = {r for r, _ in files}
     for need in ("install/backend.py", "install/bootstrap.ps1", "install/pins.json", "install/kit/overlay.json",
-                 "install/setup/install.ps1", "install/setup/uninstall.ps1", "LICENSE") + (
-                 ("install/stub/d1p_start.c", "install/defaults.env") if a.layout == "c762" else ()):
+                 "install/setup/install.ps1", "install/setup/uninstall.ps1", "LICENSE", "install/defaults.env",
+                 "install/recipe.txt", "install/exe_env.txt") + (
+                 ("install/stub/d1p_start.c",) if a.layout == "c762" else ()):
         if need not in names:
             raise SystemExit("the repository snapshot lacks %s" % need)
+    gates = release_gates(dict(files))
+    if gates:
+        raise SystemExit("refused (#337 release gates):\n  " + "\n  ".join(gates))
     version = a.version or subprocess.run(["git", "-C", a.repo, "rev-parse", "--short", "HEAD"], capture_output=True,
                                           text=True).stdout.strip() + ("+wt" if a.worktree else "")
     blob = dict(files)
@@ -280,6 +371,10 @@ def main() -> int:
             p = os.path.join(d, f)
             app.append(("assets/" + os.path.relpath(p, adir).replace("\\", "/"), open(p, "rb").read()))
     app += [("driver_personal/" + r, b) for r, b in files]
+    bad_paths, ign_paths = path_gate(app)                                             # C854 (#366)
+    print("path gate: %d dev-only lines ignored in %d files" % (len(ign_paths), len({x.split(":")[0] for x in ign_paths})))
+    if bad_paths:
+        raise SystemExit("refused (C854 path gate: dev-PC paths in shipped configs):\n  " + "\n  ".join(bad_paths))
     os.makedirs(a.out, exist_ok=True)
     st = {"version": version, "assets": {}}
 
@@ -300,12 +395,12 @@ def main() -> int:
     if a.layout == "c762":
         stub = build_stub(a.cc, blob["install/stub/d1p_start.c"], a.out)
         write_zip(c762_asset_name(version), c762_entries(app, version, stub, blob["install/defaults.env"]))
-        write_zip(quiver_asset_name(version), quiver_entries(app, version))
+        write_zip(quiver_asset_name(version), quiver_entries(app, version, blob["install/defaults.env"]))   # C817 / C823
         if not a.installer:
             open(os.path.join(a.out, "release_manifest.json"), "w", encoding="utf-8").write(json.dumps(st, indent=1) + "\n")
             return 0
     if a.quiver:
-        write_zip(quiver_asset_name(version), quiver_entries(app, version))
+        write_zip(quiver_asset_name(version), quiver_entries(app, version, blob["install/defaults.env"]))   # C817 / C823
         open(os.path.join(a.out, "release_manifest.json"), "w", encoding="utf-8").write(json.dumps(st, indent=1) + "\n")
         return 0
     inst = [("Install Driver 1 Pro.bat", blob["install/setup/Install Driver 1 Pro.bat"]),

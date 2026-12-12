@@ -72,6 +72,8 @@ int recomp_launcher_run_window(const char* window_title,
     LngAction act = launcher_backend_run(&plat, &model, &theme);
 
     launcher_platform_close(&plat);
+    if (act == LNG_ACTION_UNAVAILABLE)   /* C853 (driver_personal #366): GL 3 renderer failed -> host's C811 path */
+        return RECOMP_LAUNCHER_RESULT_UNAVAILABLE;
 
     if (act == LNG_ACTION_LAUNCH || act == LNG_ACTION_RELAUNCH) {
         launcher_model_commit(&model, io);   // edited settings back to the caller

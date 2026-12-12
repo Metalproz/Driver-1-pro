@@ -63,7 +63,9 @@ function Copy-Payload {
     $dp = Join-Path $root "driver_personal"
     if (Test-Path -LiteralPath $dp) { Remove-Item -Recurse -Force -LiteralPath $dp }
     $xf = "`"$(Join-Path $Payload 'game.toml')`" `"$(Join-Path $Payload 'bios.cfg')`""
-    $rcArgs = "`"$Payload`" `"$root`" /E /NFL /NDL /NJH /NJS /NP /R:2 /W:1 /XF $xf"
+    # /IS /IT (C814, #337): copy files robocopy calls "same" too - every release zip dates its entries 2026-01-01, so a
+    # changed file of the same size would otherwise be skipped and the old one kept
+    $rcArgs = "`"$Payload`" `"$root`" /E /IS /IT /NFL /NDL /NJH /NJS /NP /R:2 /W:1 /XF $xf"
     $state.Proc = Start-Hidden "$env:SystemRoot\System32\robocopy.exe" $rcArgs $null
     foreach ($f in @("game.toml", "bios.cfg")) {      # only on a new install (the launcher keeps the player's choices there)
         $dst = Join-Path $root $f
@@ -337,6 +339,21 @@ $next.Add_Click({
             try { $root = [System.IO.Path]::GetFullPath($folderBox.Text.Trim()) } catch { $root = "" }
             if (-not $root) { [System.Windows.Forms.MessageBox]::Show("Please choose a folder.", "$AppName Setup") | Out-Null; return }
             if ($root -match '^[A-Za-z]:\\?$') { [System.Windows.Forms.MessageBox]::Show("Please choose a folder, not a whole drive.", "$AppName Setup") | Out-Null; return }
+            # C820 B6 (#337): a folder that already holds other files (e.g. D:\Games) and is not a Driver 1 Pro install gets
+            # its own 'Driver 1 Pro' subfolder - the uninstaller removes the install folder, so it must hold only our files
+            if ((Test-Path -LiteralPath $root -PathType Container) -and -not (Test-Path -LiteralPath (Join-Path $root "driver1pro_install.txt")) -and
+                    @(Get-ChildItem -LiteralPath $root -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+                $sub = Join-Path $root $AppName
+                if ((Test-Path -LiteralPath $sub -PathType Container) -and -not (Test-Path -LiteralPath (Join-Path $sub "driver1pro_install.txt")) -and
+                        @(Get-ChildItem -LiteralPath $sub -Force -ErrorAction SilentlyContinue).Count -gt 0) {
+                    [System.Windows.Forms.MessageBox]::Show("The folder already holds other files:`r`n$root`r`n`r`nPlease choose an empty folder or a new one.",
+                                                            "$AppName Setup", "OK", "Warning") | Out-Null
+                    return
+                }
+                [System.Windows.Forms.MessageBox]::Show("The folder you chose already holds other files, so $AppName goes into its own folder:`r`n$sub",
+                                                        "$AppName Setup", "OK", "Information") | Out-Null
+                $root = $sub; $folderBox.Text = $sub
+            }
             $running = Get-CimInstance Win32_Process -Filter "Name='Driver 1 Pro.exe' OR Name='Driver_Recompiled.exe'" |
                 Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root, [StringComparison]::OrdinalIgnoreCase) }
             if ($running) {

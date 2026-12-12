@@ -98,8 +98,24 @@ static const uint32_t k644_room[7] = { 0x2AE0u, 0x1E30u, 0x1D30u, 0x2460u, 0x246
 #define C644_NEED      0xF410u
 static int s644_lay;                                 /* the layout of the current take: 1 = C644's */
 static uint32_t s139_span = C139_SPAN;
-#define K139_OFF(k)  (s644_lay ? k644_off[k] : k139_off[k])
-#define K139_ROOM(k) (s644_lay ? k644_room[k] : k139_room[k])
+/* C850 (Infrastructure #362 COPVOICE, user probe 77 10.12.: 'when escaping the police it plays "stop your vehicle", it needs to say
+ * we lost him; same when the police finds the player again'). Cause: Driver 2's SOUND_BANK_VOICES starts with the cop SIREN lump
+ * (REDRIVER2 gamesnd.c:355-360 LoadLevelSFX loads SBK_COP_SIREN_START 69.. = 1 sample BEFORE the two phrase lumps; sound.c:1026-1046
+ * LoadSoundBankDynamic appends per bank; gamesnd.c:194 CarHasSiren = VOICES sample 0), so CopSay / DoSpeech index p (gamesnd.c:
+ * 806-812 StartSound(VOICES, p)) = directions lump sample p - 1 (p 1..6: directions 1..4 = GetPlayerDirectionOfTravel + 1, phrase
+ * 5, phrase 6) and phrase lump sample p - 7 (p 7..17). C139 indexed the lumps from 0 = every Driver 2 phrase played the NEXT index:
+ * lost CopSay(12) (cop_ai.c:896) played 13 = the loudhailer 'stop your vehicle' line; re-acquired CopSay(10 | 11) (cop_ai.c:938 /
+ * :957) played 11 | 12; direction words one off (direction 4 = phrase 5's callout); the loudhailer (gamesnd.c:1383) 14 | 15;
+ * heading CopSay(17) (cop_ai.c:1158, rnd % 3 = 2) played nothing. CHI_C850=1 (runtime, default OFF, needs CHI_C139; Driver 2
+ * cities only - Driver 1 cities never reach C139): Driver 2's index (p - 1 into the lumps) + a slot layout whose rooms fit the
+ * phrases each slot now carries (largest over all 12 cop banks: id 7 = 7 / 8 9,312 B, id 8 = 12 4,192, id 10 = 5 4,976, ids 20 / 21
+ * = 6 / 9 / 10 / 11 / 15 / 16 / 17 10,976, ids 22 / 23 = directions 2,352; ends at 0xB050, the loudhailer slot 0xD5E0 unchanged).
+ * Host-only like C139 (M8: the PS1 path = the same index rule in the bank-3 upload). */
+static int c850_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C850"); v = e && *e == '1'; } return v; }
+static const uint32_t k850_off[7] = { 0x0000u, 0x2460u, 0x34C0u, 0x4830u, 0x7310u, 0x9DF0u, 0xA720u };
+static const uint32_t k850_room[7] = { 0x2460u, 0x1060u, 0x1370u, 0x2AE0u, 0x2AE0u, 0x0930u, 0x0930u };
+#define K139_OFF(k)  (s644_lay ? (c850_on() ? k850_off[k] : k644_off[k]) : k139_off[k])
+#define K139_ROOM(k) (s644_lay ? (c850_on() ? k850_room[k] : k644_room[k]) : k139_room[k])
 static int s139_active, s139_city = -1, s139_mission = -1, s139_copbank, s139_l1, s139_l2, s139_talk;
 static uint32_t s139_base, s139_tab[32][4], s139_lastfc;
 static uint8_t* s139_save;
@@ -112,6 +128,7 @@ static int c139_rand(void) { s139_rng = s139_rng * 1103515245u + 12345u; return 
 static int c139_sample(int phrase, const C139Bank** bo) {
     const C139Bank* b1 = c139_find(s139_l1); const C139Bank* b2 = c139_find(s139_l2);
     if (!b1 || !b2 || phrase <= 0) return -1;
+    if (c850_on()) phrase--;                         /* C850: VOICES index 0 = the siren lump's sample (see K139_OFF) */
     if (phrase < b1->n) { *bo = b1; return phrase; }
     if (phrase - b1->n < b2->n) { *bo = b2; return phrase - b1->n; }
     return -1;                                       /* (Driver 2's CopSay(17): beyond the bank = nothing) */
@@ -300,6 +317,17 @@ static void c736_copsay(int phrase, int dir, const char* why) {
     if (u2_log()) fprintf(stdout, "driver.chicago: C736 f%u CopSay(%d, %d) %s\n", (unsigned)psx_mod_read_word(0x800970D8u), phrase, dir, why);
     c139_copsay(phrase, dir, why);
 }
+/* C836 (#351, runtime CHI_C836, default OFF): a queued phrase that will be heard (a Driver 2 phrase slot with its rate set, or a
+ * bank-4 mission line >= 100) counts as started for TimeSinceLastSpeech, as Driver 2's ControlSpeech starts it in the same frame. */
+static int c836_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C836"); v = e && *e == '1'; } return v; }
+static int c836_queued_audible(int qn) {
+    for (int k = 0; k < qn && k < 7; k++) {
+        uint32_t id = psx_mod_read_word(C139_Q + 4u + 4u * (uint32_t)k);
+        if (id >= 100u) return 1;
+        if (id < 32u && psx_mod_read_word(C139_BANK3 + 16u * id + 12u) != 0u) return 1;
+    }
+    return 0;
+}
 static void c736_frame(int32_t fel, int32_t ppk, int head) {   /* once per game frame, in Driver 2's order (ControlCops) */
     uint32_t fc = psx_mod_read_word(0x800970D8u);
     int seen = psx_mod_read_word(0x80097704u) != 0u;           /* CopsCanSeePlayer (Driver 1 FUN_800635C0) */
@@ -312,6 +340,11 @@ static void c736_frame(int32_t fel, int32_t ppk, int head) {   /* once per game 
         for (int k = 0; k < 7; k++) if (cur && cur == s139_base + K139_OFF(k) && s139_phr[k]) ours = 1;
         if (ours && cur != lastcur) s736_tsls = 0;
         else if (qn < 1) s736_tsls++;
+        else if (c836_on() && !playing && c836_queued_audible(qn)) s736_tsls = 0;   /* C836: Driver 2 starts a queued phrase in the
+                                                     * same StepSim (ControlCops -> SoundTasks -> ControlSpeech -> DoSpeech:
+                                                     * TimeSinceLastSpeech = 0); Driver 1 keys it a frame or two later, so without
+                                                     * this the next frame's heading gate saw the old count (pursuit start CopSay(9)
+                                                     * + a heading phrase one frame later, #351 Havana f1720 / f1721) */
         lastcur = ours ? cur : 0u;
     }
     /* ControlCops: the heading phrases (LastHeading moves only inside the block) */

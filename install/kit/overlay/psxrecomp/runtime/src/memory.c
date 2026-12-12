@@ -509,7 +509,9 @@ int dirty_ram_is_dirty(uint32_t phys);
  * at 0x180000). Baselining from the kernel-window end instead of the real text
  * base wiped that whole region's dirty bits. See dirty_ram_interp.h. */
 extern uint32_t g_overlay_region_floor;
+static uint32_t s_c809_vc_epoch;                                    /* C809 (#335) verdict cache (defined below) */
 void dirty_ram_clear_image_baseline(void) {
+    s_c809_vc_epoch++;
     uint32_t floor = g_overlay_region_floor;
     if (floor <= DIRTY_RAM_KERNEL_TRACK_BYTES) return;
     if (floor > RAM_SIZE) floor = RAM_SIZE;
@@ -557,6 +559,7 @@ void dirty_ram_register_text_image(uint32_t phys_lo, const uint8_t *bytes,
     if (!bytes || len == 0 || phys_lo >= RAM_SIZE) return;
     if (len > RAM_SIZE - phys_lo) len = RAM_SIZE - phys_lo;
     text_ref_image = (uint8_t *)bytes;  /* runtime-owned mutable heap buffer */
+    s_c809_vc_epoch++;                  /* C809 (#335) verdict cache */
     text_ref_lo = phys_lo;
     text_ref_hi = phys_lo + len;
     memset(text_modified_bitmap, 0, sizeof(text_modified_bitmap));
@@ -573,9 +576,32 @@ void dirty_ram_register_text_image(uint32_t phys_lo, const uint8_t *bytes,
 
 int dirty_ram_text_image_registered(void) { return text_ref_image != NULL; }
 
+/* driver_personal C809 (#335, 06.12.; PSX_C809_VCACHE=1, default OFF): verdict cache for
+ * dirty_ram_text_native_ok_ranges_from. In the probe-75 Havana chase every game-text page is guard-'modified' or dirty
+ * (BIOS clears / engine-patch words before C209T blesses them, plugin code words), so every dispatch compared all of the
+ * function's emitted ranges with the reference (memcmp, twice on the dirty route) although nothing changed: ~7 % of the
+ * emulation thread (#328). The verdict is a pure function of the RAM bytes and the reference bytes over those ranges
+ * (+ the page bits whose clean fast path stands for 'RAM == reference'), so it is cached per range table (the generated
+ * dispatcher's immutable {lo, len} pairs) and reused until anything it depends on can have changed:
+ *  - a guest / DMA / plugin store into a page the ranges touch (per-page generation, bumped in the store chokepoint's
+ *    text guard below, only inside the text image),
+ *  - the reference or the page bits (s_c809_vc_epoch: register / bless that changed bytes / recheck / restore / boot),
+ *  - any dirty-bitmap transition (g_dirty_ram_code_gen).
+ * A cache hit returns exactly what the uncached compare would return at that moment (bit-exact by construction);
+ * PSX_AOT_BLOCK lists switch the cache off. Host-only (native vs interpreter for the same bytes). */
+static int s_c809_vc = -1;
+static uint32_t s_c809_vc_epoch = 1;
+static uint32_t s_c809_text_page_gen[DIRTY_RAM_PAGE_COUNT];
+static uint64_t s_c809_vc_hits, s_c809_vc_fills;
+static inline int c809_vc_on(void) {
+    if (s_c809_vc < 0) { const char *e = getenv("PSX_C809_VCACHE"); s_c809_vc = e && e[0] == '1'; }
+    return s_c809_vc;
+}
+
 static inline void text_guard_note_write(uint32_t phys, uint32_t val, int size) {
     if (!text_ref_image) return;
     if (phys < text_ref_lo || phys + (uint32_t)size > text_ref_hi) return;
+    if (s_c809_vc > 0) s_c809_text_page_gen[phys >> DIRTY_RAM_PAGE_SHIFT]++;   /* C809 (#335) verdict cache */
     const uint8_t *ref = text_ref_image + (phys - text_ref_lo);
     uint8_t buf[4] = { (uint8_t)val, (uint8_t)(val >> 8),
                        (uint8_t)(val >> 16), (uint8_t)(val >> 24) };
@@ -670,9 +696,9 @@ static int aot_blocked(uint32_t phys) {
  * Every emitted range is validated in full. A continuation can follow a
  * backward edge and fetch instructions before exec_pc, so clipping at the
  * resume address can admit stale static code. */
-int dirty_ram_text_native_ok_ranges_from(const uint32_t *lo_len_pairs,
-                                         uint32_t count,
-                                         uint32_t exec_pc) {
+static int text_native_ok_ranges_uncached(const uint32_t *lo_len_pairs,
+                                          uint32_t count,
+                                          uint32_t exec_pc) {
     if (!text_ref_image || !lo_len_pairs || count == 0) return 0;
     uint32_t at = exec_pc & 0x1FFFFFFFu;
     if (aot_blocked(at ? at : (lo_len_pairs[0] & 0x1FFFFFFFu))) {
@@ -740,6 +766,97 @@ int dirty_ram_text_native_ok_ranges_from(const uint32_t *lo_len_pairs,
     return 1;
 }
 
+/* C809 (#335) verdict cache: open addressing on the range-table pointer (+ count, + a caller tag so the variant
+ * matcher's byte-for-byte verdicts share the table without mixing with the reference verdicts). */
+#define C809_VC_CAP 8192u
+typedef struct { const void *key; uint32_t count, tag, epoch, code_gen; uint64_t gen_sum; int verdict; } C809Vc;
+static C809Vc s_c809_vcache[C809_VC_CAP];
+static uint64_t c809_vc_gen_sum(const uint32_t *pairs, uint32_t count) {
+    uint64_t s = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t lo = pairs[i * 2u] & 0x1FFFFFFFu, len = pairs[i * 2u + 1u];
+        if (len == 0 || lo >= RAM_SIZE) continue;
+        uint32_t hi = lo + len - 1u;
+        if (hi >= RAM_SIZE) hi = RAM_SIZE - 1u;
+        for (uint32_t pg = lo >> DIRTY_RAM_PAGE_SHIFT; pg <= (hi >> DIRTY_RAM_PAGE_SHIFT); pg++)
+            s += s_c809_text_page_gen[pg];
+    }
+    return s;
+}
+static C809Vc *c809_vc_slot(const void *key, uint32_t count, uint32_t tag) {
+    uintptr_t raw = (uintptr_t)key;
+    uint32_t h = (uint32_t)((raw >> 3) ^ (raw >> 17) ^ (count * 0x9E3779B9u) ^ (tag * 0x85EBCA6Bu)) & (C809_VC_CAP - 1u);
+    for (uint32_t probe = 0; probe < 16u; probe++) {
+        C809Vc *e = &s_c809_vcache[(h + probe) & (C809_VC_CAP - 1u)];
+        if (!e->key || (e->key == key && e->count == count && e->tag == tag)) return e;
+    }
+    return &s_c809_vcache[h];                           /* full neighbourhood: overwrite the home slot */
+}
+/* 1 + *verdict when a still-valid verdict is cached for (key, pairs, tag); only when PSX_C809_VCACHE=1 and the text
+ * image is registered (page generations are kept only inside it; ranges outside it are never cached). */
+int dirty_ram_c809_vc_get(const void *key, const uint32_t *pairs, uint32_t count, uint32_t tag, int *verdict,
+                          void **slot_out) {
+    *slot_out = NULL;
+    if (!c809_vc_on() || !text_ref_image || !pairs || count == 0) return 0;
+    for (uint32_t i = 0; i < count; i++) {
+        uint32_t lo = pairs[i * 2u] & 0x1FFFFFFFu, len = pairs[i * 2u + 1u];
+        if (lo < text_ref_lo || lo >= text_ref_hi || len > text_ref_hi - lo) return 0;
+    }
+    C809Vc *e = c809_vc_slot(key, count, tag);
+    uint64_t gs = c809_vc_gen_sum(pairs, count);
+    if (e->key == key && e->count == count && e->tag == tag && e->epoch == s_c809_vc_epoch &&
+        e->code_gen == g_dirty_ram_code_gen && e->gen_sum == gs) {
+        s_c809_vc_hits++;
+        *verdict = e->verdict;
+        return 1;
+    }
+    e->key = NULL;                                      /* refilled by dirty_ram_c809_vc_put */
+    e->count = count; e->tag = tag; e->epoch = s_c809_vc_epoch; e->code_gen = g_dirty_ram_code_gen; e->gen_sum = gs;
+    *slot_out = e;
+    return 0;
+}
+void dirty_ram_c809_vc_put(void *slot_v, const void *key, int verdict) {
+    C809Vc *slot = (C809Vc *)slot_v;
+    if (!slot) return;
+    slot->verdict = verdict;
+    slot->key = key;
+    s_c809_vc_fills++;
+}
+/* test aid (TCP pgxp {"c809vc":0|1}): page generations are not kept while off, so every enable starts a new epoch */
+void dirty_ram_c809_vc_set(int on) { s_c809_vc = on ? 1 : 0; s_c809_vc_epoch++; }
+/* C809 (#335) native variants (generated c809var/c809_var.c, reached through psx_overlay_dispatch): PSX_C809_VAR=1,
+ * default OFF; kept here so the switch / test aid exist in every build. */
+static int s_c809_var = -1;
+int dirty_ram_c809_var_on(void) {
+    if (s_c809_var < 0) { const char *e = getenv("PSX_C809_VAR"); s_c809_var = e && e[0] == '1'; }
+    return s_c809_var;
+}
+void dirty_ram_c809_var_set(int on) { s_c809_var = on ? 1 : 0; }
+void dirty_ram_c809_vc_stats(uint64_t *hits, uint64_t *fills) {
+    if (hits) *hits = s_c809_vc_hits;
+    if (fills) *fills = s_c809_vc_fills;
+}
+
+int dirty_ram_text_native_ok_ranges_from(const uint32_t *lo_len_pairs,
+                                         uint32_t count,
+                                         uint32_t exec_pc) {
+    if (c809_vc_on()) {
+        if (s_aot_block_n < 0) aot_block_init();
+        if (s_aot_block_n == 0) {
+            int v;
+            void *slot;
+            if (dirty_ram_c809_vc_get(lo_len_pairs, lo_len_pairs, count, 0u, &v, &slot)) {
+                if (!v) g_text_native_blocked++;
+                return v;
+            }
+            v = text_native_ok_ranges_uncached(lo_len_pairs, count, exec_pc);
+            dirty_ram_c809_vc_put(slot, lo_len_pairs, v);
+            return v;
+        }
+    }
+    return text_native_ok_ranges_uncached(lo_len_pairs, count, exec_pc);
+}
+
 /* Preserve the generated-code ABI used by existing game projects. */
 int dirty_ram_text_native_ok_ranges(const uint32_t *lo_len_pairs,
                                     uint32_t count) {
@@ -778,12 +895,50 @@ void dirty_ram_text_bless(uint32_t phys, const uint8_t *bytes, uint32_t len) {
     const uint8_t *src = bytes + (lo - phys);
     if (memcmp(ref, src, hi - lo) == 0) return;                     /* already in sync */
     memcpy(ref, src, hi - lo);
+    s_c809_vc_epoch++;                                              /* C809 (#335) verdict cache */
     /* Re-open the affected pages: clear the sticky diverged bit so the next
      * dispatch re-runs the compare against the now-updated reference. */
     uint32_t first_page = lo >> DIRTY_RAM_PAGE_SHIFT;
     uint32_t last_page  = (hi - 1u) >> DIRTY_RAM_PAGE_SHIFT;
     for (uint32_t page = first_page; page <= last_page; page++)
         text_diverged_bitmap[page >> 5] &= ~(1u << (page & 31u));
+}
+
+/* driver_personal C809 (#328, 06.12.): re-open text pages whose bytes are back in sync with the reference image.
+ * Every guarded write that once differed (BIOS clears before the EXE load, the mods runtime's engine-patch words before
+ * C209T blesses them, a plugin word that was put back) leaves the page's modified bit set for good, and every
+ * psx_mod_write_code_word marks its page dirty for good: each dispatch into such a page then compares all of the
+ * function's emitted ranges with the reference (memcmp, twice on the dirty route: psx_game_text_native_ok +
+ * psx_dispatch_game_compiled) although the bytes match - in the probe-74 Havana chase every text page 0x10000-0x96FFF was
+ * 'modified' and ~25 were dirty (~6 % of the emulation thread in dirty_ram_text_native_ok_ranges_from + memcmp).
+ * This clears the modified / dirty / diverged bits of a game-text page ONLY when all 4096 bytes equal the reference, i.e.
+ * exactly the state of a page no write ever touched (the fast path's own invariant: a later differing write sets the
+ * modified bit again; code loads mark it dirty again). Same rule as dirty_ram_clear_image_baseline (EXE-load false
+ * positives). Kernel window and the overlay region are left alone. Bumps g_dirty_ram_code_gen when it clears a dirty bit
+ * (interpreter site caches). Returns the number of pages re-opened. Host-only (native vs interpreter for the same bytes). */
+int dirty_ram_text_recheck_pages(void) {
+    if (!text_ref_image) return 0;
+    uint32_t lo = text_ref_lo, hi = text_ref_hi;
+    if (lo < DIRTY_RAM_KERNEL_TRACK_BYTES) lo = DIRTY_RAM_KERNEL_TRACK_BYTES;
+    uint32_t first = (lo + (1u << DIRTY_RAM_PAGE_SHIFT) - 1u) >> DIRTY_RAM_PAGE_SHIFT;   /* whole pages inside the image */
+    uint32_t last = hi >> DIRTY_RAM_PAGE_SHIFT;                                            /* exclusive */
+    int n = 0, gen = 0;
+    for (uint32_t page = first; page < last; page++) {
+        uint32_t bit = 1u << (page & 31u), w = page >> 5;
+        uint32_t phys = page << DIRTY_RAM_PAGE_SHIFT;
+        int mod = (text_modified_bitmap[w] & bit) != 0, dirty = (dirty_ram_bitmap[w] & bit) != 0;
+        int div = (text_diverged_bitmap[w] & bit) != 0;
+        if (!mod && !dirty && !div) continue;
+        if (phys_is_overlay_region(phys)) continue;
+        if (memcmp(ram + phys, text_ref_image + (phys - text_ref_lo), 1u << DIRTY_RAM_PAGE_SHIFT) != 0) continue;
+        text_modified_bitmap[w] &= ~bit;
+        text_diverged_bitmap[w] &= ~bit;
+        if (dirty) { dirty_ram_bitmap[w] &= ~bit; gen = 1; }
+        n++;
+    }
+    if (gen) g_dirty_ram_code_gen++;
+    if (n) s_c809_vc_epoch++;                                       /* C809 (#335) verdict cache */
+    return n;
 }
 
 uint64_t dirty_ram_text_native_blocked(void) { return g_text_native_blocked; }
@@ -898,6 +1053,7 @@ static uint32_t overlay_watch_bitmap[DIRTY_RAM_BITMAP_WORDS];
 static uint32_t overlay_page_gen[DIRTY_RAM_PAGE_COUNT];
 
 void dirty_ram_reset_for_boot(void) {
+    s_c809_vc_epoch++;                                              /* C809 (#335) verdict cache */
     memset(dirty_ram_bitmap, 0, sizeof(dirty_ram_bitmap));
     memset(text_modified_bitmap, 0, sizeof(text_modified_bitmap));
     memset(text_diverged_bitmap, 0, sizeof(text_diverged_bitmap));
@@ -950,6 +1106,7 @@ uint32_t overlay_watch_pagegen_sum(uint32_t phys, uint32_t len) {
  * fast path and run native code against restored bytes they were not validated
  * for — hang / freeze after the restored frame presents. */
 void dirty_ram_text_guard_resync_after_restore(void) {
+    s_c809_vc_epoch++;                                              /* C809 (#335) verdict cache: RAM was memcpy'd */
     /* text_diverged_bitmap is sticky: once a page's entry bytes fail the
      * reference compare, native stays blocked forever. That is correct for
      * forward sim, but after a savestate/RB rewind the restored RAM may

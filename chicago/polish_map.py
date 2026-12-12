@@ -204,6 +204,8 @@ def marks(ov: Overlay, bm: bytearray):
 
 def lump(d2_lev: str, base_lump: bytes) -> tuple[bytes, tuple]:
     ov = Overlay(d2_lev)
+    if os.environ.get("CHI_349_MP") == "1":          # #349: the arenas' own maps (d2overlay.mp_regs), default OFF
+        ov = __import__("d2overlay").mp_regs(ov, d2_lev)
     bm = bitmap(ov)
     marks(ov, bm)
     tiles = []

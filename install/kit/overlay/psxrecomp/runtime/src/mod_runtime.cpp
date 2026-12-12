@@ -975,6 +975,33 @@ int provider_version_get(void*, const char* package_id, int index,
     return 1;
 }
 
+/* driver_personal C776 (Infrastructure #295, optimisation): RuntimeMods.validation is only read for its diagnostics,
+ * but it was a full copy of the resolved plan, including every disc overlay's payload: for Driver 1 Pro that is every
+ * converted city level (16 files of 10-17 MB), held a second time in RAM for the whole session (~300 MB), and in the
+ * launcher after each Mods change. PSX_C776=1 (default OFF): the validation copy keeps everything but the overlay payloads
+ * (the plan keeps its own for the disc reads; no reader of validation.overlays[].payload exists). Host-only. */
+static bool c776_on() {
+    static int v = -1;
+    if (v < 0) {
+        const char* e = std::getenv("PSX_C776");
+        v = (e && e[0] == '1') ? 1 : 0;
+    }
+    return v == 1;
+}
+static void c776_drop_payloads(ModResolution& r) {
+    if (!c776_on()) return;
+    for (ModResolution::Overlay& o : r.overlays) std::vector<uint8_t>().swap(o.payload);
+}
+static void c776_set_validation(ModResolution& dst, ModResolution& plan) {
+    if (!c776_on()) { dst = plan; return; }
+    std::vector<std::vector<uint8_t>> keep;          /* move the payloads aside so the copy does not duplicate them */
+    keep.reserve(plan.overlays.size());
+    for (ModResolution::Overlay& o : plan.overlays) keep.push_back(std::move(o.payload));
+    dst = plan;
+    for (size_t i = 0; i < keep.size(); ++i) plan.overlays[i].payload = std::move(keep[i]);
+    c776_drop_payloads(dst);
+}
+
 template <typename Callback>
 int mutate(Callback callback) {
     std::string error;
@@ -983,8 +1010,11 @@ int mutate(Callback callback) {
         return 0;
     }
     if (!state().disc_path.empty())
+    {
         state().validation = state().manager.resolve(
             state().game_id, state().exe_sha256, state().disc_sha256);
+        c776_drop_payloads(state().validation);   /* driver_personal C776 */
+    }
     else
         state().validation = {};
     state().error.clear();
@@ -1164,7 +1194,7 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
     }
     ModResolution plan =
         s.manager.resolve(s.game_id, s.exe_sha256, s.disc_sha256);
-    s.validation = plan;
+    c776_set_validation(s.validation, plan);   /* driver_personal C776: was s.validation = plan; */
     if (!plan.ok) {
         s.error.clear();
         for (const std::string& item : plan.errors) {
@@ -1468,6 +1498,23 @@ extern "C" int psx_mod_option_value(const char* package_id,
     if (value.size() + 1 > (size_t)out_size) return 0;
     std::memcpy(out, value.c_str(), value.size() + 1);
     return 1;
+}
+
+/* driver_personal C778: has the player chosen this option (a value in the Mods state), or does the default apply? */
+extern "C" int psx_mod_option_is_set(const char* package_id,
+                                     const char* feature_id,
+                                     const char* option_id) {
+    using namespace PSXRecompV4;
+    if (!package_id || !feature_id || !option_id) return 0;
+    RuntimeMods& s = state();
+    if (!s.initialized) return 0;
+    const auto& sels = s.manager.selections();
+    const auto pk = sels.find(package_id);
+    if (pk == sels.end()) return 0;
+    if (pk->second.values.count(option_id)) return 1;   /* v1 (legacy) package-level values */
+    const auto ft = pk->second.features.find(feature_id);
+    if (ft == pk->second.features.end()) return 0;
+    return ft->second.values.count(option_id) ? 1 : 0;
 }
 
 extern "C" int psx_mod_current_resource_path(const char* resource_id,

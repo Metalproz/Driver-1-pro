@@ -129,3 +129,35 @@ class Overlay:
         if 0 <= px < self.w and 0 <= py < self.h:
             return self.px[py * self.w + px]
         return self.dummy & 15
+
+
+def mp_regs(ov: "Overlay", d2_path: str) -> "Overlay":
+    """#349 MAPS (CHI_349_MP=1 only, minimap / pause map): Driver 2's multiplayer map = one 64 x 64 4-bit picture per arena
+    (MAPS/REG<region>.<city>, REDRIVER2 overmap.c InitMultiplayerMap; same CLUT as the level's overlay), 1 pixel per cell:
+    WorldToMultiplayerMap col = (x - x0(R)) / 2048, row = 32 - (z - z0(R)) / 2048 (R = MissionHeader.region; the picture covers
+    regions R, R + 1, R - ra, R - ra + 1). Every arena of the level is painted at its place into ov's frame (same offsets /
+    scale, so the minimap / pause map keep the story city's calibrated frame); everything else = ov's empty colour."""
+    import inputs
+    from cityprofile import P, MP_349
+    from mapinfo import MapHeader, MAP
+    h = MapHeader.parse(Lev.parse(open(d2_path, "rb").read()).loadtime.get(MAP).data)
+    ra, gid = h.regions_across, {"CHICAGO": 0, "HAVANA": 1, "VEGAS": 2, "RIO": 3}[P.name]
+    m = MP_349[P.name]
+    regs = []
+    for reg, _name, _xz, _rot in tuple(m["arenas"]) + tuple(m.get("tracks", ())):
+        raw = inputs.read("d2_REG%d.%d" % (reg, gid))
+        x0 = ((reg % ra) * 32 - h.cells_across // 2) * 2048
+        z0 = ((reg // ra) * 32 - h.cells_down // 2) * 2048
+        regs.append((x0, z0, raw))
+    px = bytearray([ov.dummy & 15]) * (ov.w * ov.h)
+    for py in range(ov.h):
+        for qx in range(ov.w):
+            x, z = (qx - ov.xo - WINDOW) * ov.scale + ov.scale // 2, (ov.yo + WINDOW - py) * ov.scale - ov.scale // 2
+            for x0, z0, raw in regs:
+                c, r = (x - x0) // 2048, 32 - (z - z0) // 2048
+                if 0 <= c < 64 and 0 <= r < 64:
+                    b = raw[r * 32 + c // 2]
+                    px[py * ov.w + qx] = (b >> 4) if c & 1 else (b & 15)
+                    break
+    ov.px = px
+    return ov

@@ -8,6 +8,8 @@ quit the menu ignored up / down and restarted Chicago. Checks: the felony / dama
 stock bytes. Env: session.probe_env (PROBE / newest probe, RUN_ENV replaces its run_env, shell CHI_* win).
 NOEXE=1: end-user layout (game.toml exe -> missing file)."""
 import os, re, struct, time
+# #353 (C842): with CHI_353_MP=1 + packaged MP sets the D2 page has "Driver 2 MP maps" before "Driver 1 cities"
+D1ROW = 5 if os.environ.get("CHI_353_MP") == "1" and any(os.environ.get("CHI_%sMP_DAY" % k) for k in ("CHI", "HAV", "VEG", "RIO")) else 4
 from runner import session as _session
 dt = _session.dt
 
@@ -50,7 +52,7 @@ def menu_again(s, first, city, car):
     s.fe_press("cross"); time.sleep(1.5)
     on2 = first in D2
     if (city in D2) != on2:
-        for _ in range(4 if on2 else 7): s.fe_press("down", gap=0.6)
+        for _ in range(D1ROW if on2 else 7): s.fe_press("down", gap=0.6)
         s.fe_press("cross", gap=1.5)
     rows = D2 if city in D2 else D1
     for _ in range(rows[city]): s.fe_press("down", gap=0.6)

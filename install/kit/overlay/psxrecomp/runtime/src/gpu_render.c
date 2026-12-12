@@ -14,6 +14,7 @@
 #include "host_c201.h"   /* driver_personal C205 item 0: would-be GPU worker records / sync points */
 #include "gpu_sw_renderer.h"
 #include <stdio.h>
+void gpu_c777_mark_all(void);   /* driver_personal C777 (below) */
 
 static const GpuRenderBackend SW_BACKEND = {
     .name                          = "software",
@@ -289,6 +290,7 @@ void gr_worker_stop(const char *why) {
     if (!g_gr_worker_on) return;
     gr_fence_slow(-1);
     g_gr_worker_on = 0;
+    gpu_c777_mark_all();   /* C777 */
     atomic_store(&s_quit, 1);
     if (atomic_exchange(&s_sleeping, 0)) ReleaseSemaphore(s_sem, 1, NULL);
     ReleaseSemaphore(s_sem, 1, NULL);                     /* a worker about to sleep wakes up and sees quit */
@@ -334,6 +336,7 @@ void gr_worker_start(void) {
     s_thread = CreateThread(NULL, 0, wk_main, NULL, 0, NULL);
     if (!s_thread) { CloseHandle(s_sem); s_sem = NULL; s_off_why = "off (thread failed)"; return; }
     g_gr_worker_on = 1;
+    gpu_c777_mark_all();   /* C777: VRAM copies taken while the worker was off are re-read */
     static int reg;
     if (!reg) { reg = 1; atexit(wk_atexit); }
     for (int i = 0; i < 200 && !s_place[0]; i++) Sleep(1);
@@ -415,8 +418,81 @@ void gr_call(void (*fn)(void)) {
     fn();
 }
 
+/* driver_personal C777 (Infrastructure #297, optimisation; user 03.12. 'reduce the minimum requirements'): plugin VRAM reads
+ * without a GPU-worker fence every frame. In the Driver 2 cities on Vulkan the emulation thread waited for the worker every
+ * vblank (Chicago 2x: about 2.4 of 7.2 ms work per vblank, a simulated weak PC at 81-89 % speed) because plugins took the
+ * VRAM pointer (gpu_get_vram_ptr = a C205 fence: everything queued must be drawn first) only to look at a few small rects:
+ * C553's BIGSKY picture + CLUT (c273_vblank, every vblank), C373's font CLUT row (every in-game VSync), spc_slot_upload's
+ * check. PSX_C777=1 (default OFF): gpu_c777_rect(x, y, w, h) returns a host copy of the rect that equals what a fenced read
+ * would see now, and fences + re-reads only when a VRAM write that may touch it was ISSUED since the copy. Every write is
+ * issued here on the emulation thread before the worker runs it: fills / copies / CPU->VRAM blocks / single pixels by their
+ * rect, draws by the draw area they are clipped to (C777_DRAW: the slots meeting the current area), gr_init / worker start /
+ * stop / gpu_get_vram_ptr (its callers may write through it) mark everything. A CPU->VRAM transfer still being written by
+ * the guest keeps the rect dirty. Off, or the worker off (OpenGL, netplay, native-wide): NULL -> the caller's old fenced
+ * read. Guest-visible state and pictures are unchanged (same bytes, same decisions); host-only (no PS1 path involved: on a
+ * PS1 these are host-side plugin checks; see the host-only table). */
+#define C777_N 64
+#define C777_MAXPX (64 * 256)
+uint64_t g_c777_dirty = ~0ull, g_c777_da_hit;   /* bit i: slot i may be stale; slots meeting the draw area */
+#define C777_DRAW() (g_c777_dirty |= g_c777_da_hit)
+typedef struct { int x, y, w, h; uint32_t age; uint16_t *buf; } C777Slot;
+static C777Slot s_c777[C777_N];
+static int s_c777_used, s_c777_da[4] = { 0, 0, 1023, 511 };
+static uint32_t s_c777_tick;
+uint64_t g_c777_st_hits, g_c777_st_reads;
+static int c777_on(void) { static int v = -1; if (v < 0) { const char *e = getenv("PSX_C777"); v = e && e[0] == '1'; } return v; }
+static int c777_meets(const C777Slot *s, int x1, int y1, int x2, int y2) {   /* inclusive rects */
+    return s->buf && s->x <= x2 && x1 <= s->x + s->w - 1 && s->y <= y2 && y1 <= s->y + s->h - 1;
+}
+void gpu_c777_mark_all(void) { g_c777_dirty = ~0ull; }
+int gpu_c777_active(void) { return c777_on() && g_gr_worker_on; }   /* 1 = gpu_c777_rect answers */
+void gpu_c777_mark(int x, int y, int w, int h) {   /* a VRAM write to this rect was issued */
+    if (!s_c777_used || w <= 0 || h <= 0) return;
+    if (x < 0 || y < 0 || x + w > 1024 || y + h > 512) { g_c777_dirty = ~0ull; return; }   /* wraps: everything */
+    for (int i = 0; i < C777_N; i++) if (c777_meets(&s_c777[i], x, y, x + w - 1, y + h - 1)) g_c777_dirty |= 1ull << i;
+}
+static void c777_da_update(void) {   /* one pixel of margin around the draw area (clip rounding) */
+    uint64_t m = 0;
+    for (int i = 0; i < C777_N; i++)
+        if (c777_meets(&s_c777[i], s_c777_da[0] - 1, s_c777_da[1] - 1, s_c777_da[2] + 1, s_c777_da[3] + 1)) m |= 1ull << i;
+    g_c777_da_hit = m;
+}
+const uint16_t *gpu_c777_rect(int x, int y, int w, int h) {
+    extern const uint16_t *gpu_vram_raw_nosync(void);
+    extern int gpu_c777_xfer_open(void);
+    if (!c777_on()) return NULL;
+    if (!g_gr_worker_on) { g_c777_dirty = ~0ull; return NULL; }
+    if (x < 0 || y < 0 || w <= 0 || h <= 0 || x + w > 1024 || y + h > 512 || w * h > C777_MAXPX) return NULL;
+    int k = -1;
+    for (int i = 0; i < C777_N && k < 0; i++)
+        if (s_c777[i].buf && s_c777[i].x == x && s_c777[i].y == y && s_c777[i].w == w && s_c777[i].h == h) k = i;
+    if (k < 0) {                                       /* a new rect: a free slot, else the least recently used */
+        k = 0;
+        for (int i = 0; i < C777_N; i++) {
+            if (!s_c777[i].buf) { k = i; break; }
+            if (s_c777[i].age < s_c777[k].age) k = i;
+        }
+        uint16_t *b = (uint16_t *)realloc(s_c777[k].buf, (size_t)w * (size_t)h * sizeof(uint16_t));
+        if (!b) return NULL;
+        s_c777[k].buf = b; s_c777[k].x = x; s_c777[k].y = y; s_c777[k].w = w; s_c777[k].h = h;
+        g_c777_dirty |= 1ull << k;
+        s_c777_used = 1;
+        c777_da_update();
+    }
+    C777Slot *s = &s_c777[k];
+    s->age = ++s_c777_tick;
+    if (g_c777_dirty & (1ull << k)) {
+        C205_SYNC(C205_S_VRAMPTR, 0u); FENCE(C205_S_VRAMPTR);   /* = gpu_get_vram_ptr's fence, only now */
+        const uint16_t *v = gpu_vram_raw_nosync();
+        for (int r = 0; r < h; r++) memcpy(s->buf + (size_t)r * (size_t)w, v + (size_t)(y + r) * 1024u + (size_t)x, (size_t)w * 2u);
+        if (!gpu_c777_xfer_open()) g_c777_dirty &= ~(1ull << k);   /* a transfer still being written stays dirty */
+        g_c777_st_reads++;
+    } else g_c777_st_hits++;
+    return s->buf;
+}
+
 /* ---- Dispatch wrappers (one line each; forward to the active backend; worker: a record) ---- */
-void gr_init(uint16_t *vram)                         { FENCE(-1); g_b->init(vram); }
+void gr_init(uint16_t *vram)                         { FENCE(-1); gpu_c777_mark_all(); g_b->init(vram); }
 void gr_set_scale(int scale)                         { FENCE(-1); g_b->set_scale(scale); }
 int  gr_scale(void)                                  { return g_b->scale(); }   /* changes only in fenced calls */
 void gr_set_texture_filter(int bilinear)             { FENCE(-1); g_b->set_texture_filter(bilinear); }
@@ -455,22 +531,26 @@ void gr_set_perspective_triangle(int enabled, float q0, float q1, float q2) {
 }
 void gr_fill_rect(int x, int y, int w, int h, uint16_t c)  {
     C205_RECORD();
+    gpu_c777_mark(x, y, w, h);   /* C777 */
     if (g_gr_worker_on) { WK(OP_FILL, x, y, w, h, c); return; }
     g_b->fill_rect(x, y, w, h, c);
 }
 void gr_copy_rect(int sx, int sy, int dx, int dy, int w, int h) {
     C205_RECORD();
+    gpu_c777_mark(dx, dy, w, h);   /* C777 */
     if (g_gr_worker_on) { WK(OP_COPY, sx, sy, dx, dy, w, h); return; }
     g_b->copy_rect(sx, sy, dx, dy, w, h);
 }
 void gr_draw_flat_triangle(int x0, int y0, int x1, int y1, int x2, int y2, uint16_t c) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_FTRI, x0, y0, x1, y1, x2, y2, c); return; }
     g_b->draw_flat_triangle(x0, y0, x1, y1, x2, y2, c);
 }
 void gr_draw_gouraud_triangle(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1,
                               int x2, int y2, uint16_t c2) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_GTRI, x0, y0, c0, x1, y1, c1, x2, y2, c2); return; }
     g_b->draw_gouraud_triangle(x0, y0, c0, x1, y1, c1, x2, y2, c2);
 }
@@ -478,6 +558,7 @@ void gr_draw_textured_triangle(int x0, int y0, int u0, int v0, int x1, int y1, i
                                int x2, int y2, int u2, int v2,
                                uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_TTRI, x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2, clut_x, clut_y, texpage); return; }
     g_b->draw_textured_triangle(x0, y0, u0, v0, x1, y1, u1, v1, x2, y2, u2, v2,
                                 clut_x, clut_y, texpage);
@@ -488,6 +569,7 @@ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c
                                       uint16_t clut_x, uint16_t clut_y,
                                       uint16_t texpage, int raw) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) {
         WK(OP_STTRI, x0, y0, u0, v0, (int32_t)c0, x1, y1, u1, v1, (int32_t)c1, x2, y2, u2, v2, (int32_t)c2,
            clut_x, clut_y, texpage, raw);
@@ -498,28 +580,33 @@ void gr_draw_shaded_textured_triangle(int x0, int y0, int u0, int v0, uint32_t c
 }
 void gr_draw_flat_rect(int x, int y, int w, int h, uint16_t c) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_FRECT, x, y, w, h, c); return; }
     g_b->draw_flat_rect(x, y, w, h, c);
 }
 void gr_draw_textured_rect(int x, int y, int w, int h, int u, int v,
                            uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_TRECT, x, y, w, h, u, v, clut_x, clut_y, texpage); return; }
     g_b->draw_textured_rect(x, y, w, h, u, v, clut_x, clut_y, texpage);
 }
 void gr_draw_textured_rect_scaled(int x, int y, int w, int h, int u0, int v0, int u1, int v1,
                                   uint16_t clut_x, uint16_t clut_y, uint16_t texpage) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_TRECTS, x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage); return; }
     g_b->draw_textured_rect_scaled(x, y, w, h, u0, v0, u1, v1, clut_x, clut_y, texpage);
 }
 void gr_draw_line(int x0, int y0, int x1, int y1, uint16_t c) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_LINE, x0, y0, x1, y1, c); return; }
     g_b->draw_line(x0, y0, x1, y1, c);
 }
 void gr_draw_shaded_line(int x0, int y0, uint16_t c0, int x1, int y1, uint16_t c1) {
     C205_RECORD();
+    C777_DRAW();
     if (g_gr_worker_on) { WK(OP_SLINE, x0, y0, c0, x1, y1, c1); return; }
     g_b->draw_shaded_line(x0, y0, c0, x1, y1, c1);
 }
@@ -531,12 +618,14 @@ int gr_render_display_hires(uint32_t *o, int p, int dx, int dy, int dw, int dh) 
 }
 void gr_vram_write(int x, int y, uint16_t pixel) {
     C205_SYNC(C205_S_PIXEL, 2u);
+    gpu_c777_mark(x, y, 1, 1);   /* C777 */
     if (g_gr_worker_on) { WK(OP_VWRITE, x, y, pixel); return; }
     g_b->vram_write(x, y, pixel);
 }
 uint16_t gr_vram_read(int x, int y)                  { C205_SYNC(C205_S_READ, 2u); FENCE(C205_S_READ); return g_b->vram_read(x, y); }
 void gr_vram_transfer_in(int x, int y, int w, int h, const uint16_t *d)  {
     C205_SYNC(C205_S_XFER_IN, (uint32_t)(w > 0 && h > 0 ? w * h * 2 : 0));
+    gpu_c777_mark(x, y, w, h);   /* C777 */
 #ifdef _WIN32
     if (g_gr_worker_on && w > 0 && h > 0) {
         size_t bytes = (size_t)w * (size_t)h * sizeof(uint16_t);
@@ -557,6 +646,8 @@ void gr_vram_transfer_out(int x, int y, int w, int h, uint16_t *d)       {
     C205_SYNC(C205_S_XFER_OUT, (uint32_t)(w > 0 && h > 0 ? w * h * 2 : 0)); FENCE(C205_S_XFER_OUT);
     g_b->vram_transfer_out(x, y, w, h, d); }
 void gr_set_draw_area(int x1, int y1, int x2, int y2) {
+    s_c777_da[0] = x1; s_c777_da[1] = y1; s_c777_da[2] = x2; s_c777_da[3] = y2;   /* C777: draws are clipped to it */
+    if (s_c777_used) c777_da_update();
     if (g_gr_worker_on) { WK(OP_DAREA, x1, y1, x2, y2); return; }
     g_b->set_draw_area(x1, y1, x2, y2);
 }
@@ -584,11 +675,13 @@ void gr_wide_disable_target(void) {
 }
 void gr_wide_clear(int base_x, int y, int h, uint16_t color) {
     if (!g_b->wide_clear) return;
+    gpu_c777_mark_all();   /* C777 */
     if (g_gr_worker_on) { WK(OP_WCLEAR, base_x, y, h, color); return; }
     g_b->wide_clear(base_x, y, h, color);
 }
 void gr_wide_clear_margins(int base_x, int y, int h, uint16_t color, int sides) {
     if (!g_b->wide_clear_margins) return;
+    gpu_c777_mark_all();   /* C777 */
     if (g_gr_worker_on) { WK(OP_WCLEARM, base_x, y, h, color, sides); return; }
     g_b->wide_clear_margins(base_x, y, h, color, sides);
 }

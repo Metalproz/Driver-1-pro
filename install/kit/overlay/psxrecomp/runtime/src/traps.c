@@ -1528,7 +1528,7 @@ void psx_unknown_dispatch(CPUState* cpu, uint32_t addr, uint32_t phys) {
             }
             extern void psx_crash_trace_dump(const char *reason, void *seh_info);
             psx_crash_trace_dump("fail_fast_unknown_dispatch", NULL);
-            char msg[256];
+            char msg[512];   /* #338: 256 truncated the 290+ byte text */
             snprintf(msg, sizeof(msg),
                 "FAIL-FAST unknown dispatch: addr=0x%08X phys=0x%08X ra=0x%08X "
                 "a0=0x%08X a1=0x%08X — see psx_last_run_report.json\n"

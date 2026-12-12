@@ -51,7 +51,8 @@ typedef enum {
     LNG_ACTION_NONE = 0,   // still running
     LNG_ACTION_LAUNCH,     // boot the game with committed settings
     LNG_ACTION_QUIT,       // user quit
-    LNG_ACTION_RELAUNCH    // quit + host should exec rebuilt binary
+    LNG_ACTION_RELAUNCH,   // quit + host should exec rebuilt binary
+    LNG_ACTION_UNAVAILABLE // C853 (driver_personal #366): the GL 3 renderer could not start (caller: UNAVAILABLE)
 } LngAction;
 
 // Representative subset of the SNES pad for the rebind UI. This enum is the

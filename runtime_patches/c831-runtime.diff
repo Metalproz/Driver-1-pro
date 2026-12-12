@@ -1,0 +1,224 @@
+--- a/psxrecomp/runtime/src/gpu.c
++++ b/psxrecomp/runtime/src/gpu.c
+@@ -3951,6 +3951,24 @@
+     return s_c806;
+ }
+ void c806_set(int on) { s_c806 = on > 0 ? on : 0; }   /* > 1 = variant (test aid) */
++/* driver_personal C831 (#347, user 08.12.): texel-footprint filter for minified textures (C806 plan option 2), Vulkan + OpenGL
++ * texture shaders. Where one rendered pixel covers more than one texel (far cars / road / facades), the nearest sample is
++ * replaced by the average of 4 nearest samples spread over the pixel's footprint (CLUT-exact: after the palette lookup; the
++ * centre texel keeps cut-out + STP authority, only texels with the centre's STP bit are averaged, transparent ones skipped);
++ * magnified / 1:1 texels stay nearest. On only with PSX_C831_TEXFOOT=1 (runtime, default OFF) AND Mods 'Max Quality (PC only)'
++ * (gpu_hires_enable = that option's activation); only GP0 polygons whose vertices are PGXP-precise (GTE-projected 3D: HUD,
++ * fonts, sprites, menus never are) get the per-vertex flag (a_depth + 4 * mode). Off = the same vertex data = today's picture.
++ * Host-only (M8 note: the PS1 path / guest VRAM are unchanged). Test aid TCP pgxp {"c831":v}: 0 off, bit 0 on, bit 1 = every
++ * polygon (no precise gate), bit 2 = tint filtered pixels (debug). */
++extern int gpu_hires_enabled(void);
++static int s_c831 = -1;
++int c831_mode(int precise) {
++    if (s_c831 < 0) { const char *e = getenv("PSX_C831_TEXFOOT"); s_c831 = (e && e[0] == '1') ? 1 : 0; }
++    if (!(s_c831 & 1) || !gpu_hires_enabled()) return 0;
++    if (!precise && !(s_c831 & 2)) return 0;
++    return (s_c831 & 4) ? 2 : 1;
++}
++void c831_set(int v) { s_c831 = v > 0 ? v : 0; }
+ static int c802_quad_precise(const int idx[4]) {
+     static int mn = -1;
+     if (mn < 0) { const char *e = getenv("PSX_C802_MIN"); mn = (e && *e) ? atoi(e) : 4; if (mn < 1) mn = 1; if (mn > 4) mn = 4; }
+--- a/psxrecomp/runtime/src/gpu_hires.c
++++ b/psxrecomp/runtime/src/gpu_hires.c
+@@ -26,6 +26,7 @@
+ 
+ void gpu_hires_enable(void) { s_enabled = 1; }
+ int  gpu_hires_on(void) { return s_enabled && s_ready; }
++int  gpu_hires_enabled(void) { return s_enabled; }   /* C831 (#347): Mods 'Max Quality (PC only)' active (tables or not) */
+ 
+ static int ent_cmp(const void *a, const void *b) {
+     const HrEnt *p = a, *q = b;
+--- a/psxrecomp/runtime/include/gpu_hires.h
++++ b/psxrecomp/runtime/include/gpu_hires.h
+@@ -20,6 +20,7 @@
+ 
+ void gpu_hires_enable(void);                      /* turn the feature on (before or after the renderer starts) */
+ int  gpu_hires_on(void);                          /* 1 = enabled and at least one table loaded */
++int  gpu_hires_enabled(void);                     /* C831 (driver_personal #347): 1 = the Max Quality option activated it */
+ int  gpu_hires_load(const char *path);            /* add one <lev>.hrt.bin table; returns entries loaded */
+ /* a CPU upload of w x h halfwords at (x, y) (data = the uploaded words); re-matches and calls put */
+ void gpu_hires_upload(int x, int y, int w, int h, const uint16_t *data, gpu_hires_put_fn put);
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -5521,6 +5521,12 @@
+         extern void c806_set(int on);
+         c806_set(c806);
+     }
++    /* driver_personal C831 (#347) test aid: same-session A/B of PSX_C831_TEXFOOT ({"c831":v}, see gpu.c c831_mode) */
++    int c831 = json_get_int(json, "c831", -1);
++    if (c831 >= 0) {
++        extern void c831_set(int v);
++        c831_set(c831);
++    }
+     /* driver_personal C802 (#321) test aid: same-session A/B of PSX_C802 ({"c802":0|1}) */
+     int c802 = json_get_int(json, "c802", -1);
+     if (c802 >= 0) {
+--- a/psxrecomp/runtime/src/gpu_vk_renderer.c
++++ b/psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -4600,6 +4600,9 @@
+      * cracks between tile bands (the dark lower dome showed through). PSX_C657=1 (default OFF, host-only, M8 note): opaque
+      * textured polygons at rank 0 are drawn at depth 1.0 = they do not count as coverage (geo_tex.vert: raw flag + 2). */
+     const int bg657 = (poly && semi < 0 && c648_cover_on() && c657_on() && gpu_ll_rank() == 0) ? 2 : 0;
++    /* driver_personal C831 (#347): texel-footprint filter flag for GTE-projected polygons (gpu.c c831_mode; geo_tex.vert/.frag) */
++    extern int c831_mode(int precise);
++    const int foot831 = poly ? 4 * c831_mode(s_pc_valid) : 0;
+     int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
+     for (int i = 0; i < 3; i++) {
+         float *vp = s_tmap[s_tbase + s_tcount + i].v;
+@@ -4609,7 +4612,7 @@
+         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
+         vp[8]  = (float)base_x;  vp[9]  = (float)base_y;
+         vp[10] = (float)clut_x;  vp[11] = (float)clut_y;
+-        vp[12] = (float)depth;   vp[13] = (float)(rawtex + bg657);
++        vp[12] = (float)(depth + foot831);   vp[13] = (float)(rawtex + bg657);
+         vp[14] = (float)lim[0];  vp[15] = (float)lim[1];
+         vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
+         vp[18] = s_pq_valid ? s_pq[i] : 0.0f;   /* a_q; 0 = affine */
+--- a/psxrecomp/runtime/src/gpu_gl_renderer.c
++++ b/psxrecomp/runtime/src/gpu_gl_renderer.c
+@@ -1031,10 +1031,12 @@
+     "flat out int v_persp;\n"
+     "flat out ivec2 v_tpage; flat out ivec2 v_clut; flat out int v_depth;\n"
+     "flat out int v_raw; flat out ivec4 v_limits; flat out int v_semi;\n"
++    "flat out int v_foot;  /* driver_personal C831 (#347): texel-footprint filter mode, 0 = off */\n"
+     "void main(){ v_uv = a_uv; v_uv_p = a_uv; v_col = a_col;\n"
+     "  v_persp = (a_q > 0.0) ? 1 : 0;\n"
+     "  v_tpage = ivec2(a_tpage + 0.5); v_clut = ivec2(a_clut + 0.5);\n"
+     "  v_depth = int(a_depth + 0.5); v_raw = int(a_raw + 0.5);\n"
++    "  v_foot = v_depth >> 2; v_depth &= 3;  /* C831: a_depth = depth + 4 * mode */\n"
+     "  v_semi = int(a_semi + 0.5);\n"
+     "  v_limits = ivec4(floor(a_limits + 0.5));\n"
+     "  /* u_shift: align GL's center-sample grid with the PS1 integer grid (see\n"
+@@ -1063,6 +1065,7 @@
+     "flat in int v_raw;       /* 1 = no color modulation */\n"
+     "flat in ivec4 v_limits;  /* prim uv sampling bounds (inclusive, post-wrap) */\n"
+     "flat in int v_semi;      /* GP0 command has semi-transparency enabled */\n"
++    "flat in int v_foot;      /* driver_personal C831 (#347): 1 = texel-footprint filter, 2 = + debug tint */\n"
+     "uniform usampler2D u_vram;\n"
+     "uniform usampler2D u_hires;  /* C334: full-size texture indices, 4x4 per VRAM texel of x 512..1023 */\n"
+     "int g_hsu = -1, g_hsv = 0;\n"
+@@ -1110,6 +1113,7 @@
+     "   * AND this prim's packet carried full GTE projection provenance, so the\n"
+     "   * default is the PS1's affine (noperspective) mapping. */\n"
+     "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
++    "  vec2 fdx = dFdx(uv), fdy = dFdy(uv);  /* C831: footprint, uniform control flow (before any discard) */\n"
+     "  if (u_filter == 0) {\n"
+     "    if (v_depth == 0 && textureSize(u_hires, 0).x > 1) {\n"
+     "      g_hsu = clamp(int(fract(uv.x) * 4.0), 0, 3); g_hsv = clamp(int(fract(uv.y) * 4.0), 0, 3);\n"
+@@ -1118,6 +1122,22 @@
+     "    if (raw == 0) discard;\n"
+     "    rgb = col5(raw);\n"
+     "    stp = (raw >> 15) & 1;\n"
++    "    /* driver_personal C831 (#347): texel-footprint filter, same as geo_tex.frag (Vulkan) */\n"
++    "    if (v_foot != 0) {\n"
++    "      float L = max(length(fdx), length(fdy));\n"
++    "      float k = clamp((L - 1.0) * 2.0, 0.0, 1.0) * 0.25;\n"
++    "      if (k > 0.0) {\n"
++    "        vec3 acc = vec3(0.0); float n = 0.0;\n"
++    "        for (int i = 0; i < 4; i++) {\n"
++    "          vec2 us = uv + ((i & 1) != 0 ? fdx : -fdx) * k + ((i & 2) != 0 ? fdy : -fdy) * k;\n"
++    "          if (g_hsu >= 0) { g_hsu = clamp(int(fract(us.x) * 4.0), 0, 3); g_hsv = clamp(int(fract(us.y) * 4.0), 0, 3); }\n"
++    "          int c = fetch_texel(int(floor(us.x)), int(floor(us.y)));\n"
++    "          if (c != 0 && ((c >> 15) & 1) == stp) { acc += col5(c); n += 1.0; }\n"
++    "        }\n"
++    "        if (n > 0.0) rgb = acc / n;\n"
++    "        if (v_foot == 2) rgb = mix(rgb, vec3(1.0, 0.0, 1.0), 2.0 * k);\n"
++    "      }\n"
++    "    }\n"
+     "  } else {\n"
+     "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
+     "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
+@@ -2051,6 +2071,9 @@
+                                   int semi, const int *lim) {
+     int lim_buf[4];
+     int uv_buf[6];
++    /* driver_personal C831 (#347): texel-footprint filter flag for GTE-projected polygons (gpu.c c831_mode; TEX_VS / TEX_FS) */
++    extern int c831_mode(int precise);
++    const int foot831 = !lim ? 4 * c831_mode(s_pc_valid) : 0;
+     if (!lim) {
+         /* Poly path: exact sampled bounds from the ORIGINAL uvs, then the
+          * center-sampling mirror compensation (rect prims arrive with their
+@@ -2129,7 +2152,7 @@
+             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
+             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
+             vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */
+-            vp[12] = (float)depth;   vp[13] = (float)rawtex;        /* a_depth, a_raw */
++            vp[12] = (float)(depth + foot831); vp[13] = (float)rawtex;   /* a_depth (+ 4 * C831 mode), a_raw */
+             vp[14] = (float)lim[0];  vp[15] = (float)lim[1];        /* a_limits */
+             vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
+             vp[18] = semi >= 0 ? (float)(semi + 1) : 0.0f;          /* a_semi code */
+--- a/psxrecomp/runtime/shaders/geo_tex.vert
++++ b/psxrecomp/runtime/shaders/geo_tex.vert
+@@ -37,6 +37,7 @@
+ layout(location = 6) flat out ivec4 v_limits;
+ layout(location = 7) smooth out vec2 v_uv_p;   /* perspective-correct UV */
+ layout(location = 8) flat   out int  v_persp;
++layout(location = 9) flat   out int  v_foot;   /* driver_personal C831 (#347): texel-footprint filter mode (a_depth / 4), 0 = off */
+ 
+ void main() {
+     v_uv = a_uv; v_uv_p = a_uv; v_col = a_col;
+@@ -48,6 +49,8 @@
+     v_tpage = ivec2(a_tpage + 0.5);
+     v_clut  = ivec2(a_clut + 0.5);
+     v_depth = int(a_depth + 0.5);
++    v_foot  = v_depth >> 2;   /* C831: a_depth = depth + 4 * mode (gpu.c c831_mode); 0 when the filter is off */
++    v_depth &= 3;
+     /* driver_personal C657 (#221): a_raw + 2 = background (the sky dome, PSX_C657): depth 1.0 = not coverage for C648's band */
+     bool bg = a_raw > 1.5;
+     v_raw   = int(a_raw + 0.5) & 1;
+--- a/psxrecomp/runtime/shaders/geo_tex.frag
++++ b/psxrecomp/runtime/shaders/geo_tex.frag
+@@ -13,6 +13,7 @@
+ layout(location = 6) flat in ivec4 v_limits;  /* prim uv bounds (inclusive) */
+ layout(location = 7) smooth in vec2 v_uv_p;   /* perspective-correct UV */
+ layout(location = 8) flat   in int  v_persp;  /* 1 = use v_uv_p, else affine */
++layout(location = 9) flat   in int  v_foot;   /* driver_personal C831 (#347): 1 = texel-footprint filter, 2 = + debug tint */
+ 
+ layout(set = 0, binding = 0) uniform usampler2D u_vram;
+ /* C334 (driver_personal #106): full-size texture indices (gpu_hires.c), 4 x 4 sub-texels per VRAM texel of the
+@@ -72,6 +73,7 @@
+      * AND this prim's packet carried full GTE projection provenance, so the
+      * default is the PS1's affine (noperspective) mapping. */
+     vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;
++    vec2 fdx = dFdx(uv), fdy = dFdy(uv);   /* C831: footprint, taken in uniform control flow (before any discard) */
+     if (pc.u_filter == 0) {
+         if (v_depth == 0 && textureSize(u_hires, 0).x > 1) {
+             g_hsu = clamp(int(fract(uv.x) * float(HR_S)), 0, HR_S - 1);
+@@ -81,6 +83,30 @@
+         if (raw == 0) discard;
+         rgb = col5(raw);
+         stp = (raw >> 15) & 1;
++        /* driver_personal C831 (#347): texel-footprint filter (Mods 'Max Quality (PC only)' + PSX_C831_TEXFOOT). Minified
++         * pixel (footprint L > 1 VRAM texel; C334 full-size textures use the same VRAM-texel measure, so near cars stay as
++         * they are): average 4 nearest samples spread over the pixel's footprint (+-k dFdx +-k dFdy, k ramps 0 -> 1/4 over
++         * L 1 -> 1.5; C334 sub-texels per sample). CLUT-exact
++         * (colours after the palette lookup); the centre texel above keeps cut-out + STP authority; only texels with the centre's
++         * STP bit are averaged, transparent ones skipped (no halos). L <= 1 (magnified / 1:1) = the nearest texel unchanged. */
++        if (v_foot != 0) {
++            float L = max(length(fdx), length(fdy));
++            float k = clamp((L - 1.0) * 2.0, 0.0, 1.0) * 0.25;
++            if (k > 0.0) {
++                vec3 acc = vec3(0.0); float n = 0.0;
++                for (int i = 0; i < 4; i++) {
++                    vec2 us = uv + ((i & 1) != 0 ? fdx : -fdx) * k + ((i & 2) != 0 ? fdy : -fdy) * k;
++                    if (g_hsu >= 0) {
++                        g_hsu = clamp(int(fract(us.x) * float(HR_S)), 0, HR_S - 1);
++                        g_hsv = clamp(int(fract(us.y) * float(HR_S)), 0, HR_S - 1);
++                    }
++                    int c = fetch_texel(int(floor(us.x)), int(floor(us.y)));
++                    if (c != 0 && ((c >> 15) & 1) == stp) { acc += col5(c); n += 1.0; }
++                }
++                if (n > 0.0) rgb = acc / n;
++                if (v_foot == 2) rgb = mix(rgb, vec3(1.0, 0.0, 1.0), 2.0 * k);
++            }
++        }
+     } else {
+         /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base
+          * (cutout + STP authority), the neighbours lie toward the sub-texel

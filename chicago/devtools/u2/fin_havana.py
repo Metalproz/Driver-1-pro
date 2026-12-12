@@ -8,7 +8,7 @@ Plugin test aids used here (chicago/u2/u2_aids_b.c, CHI_U2_TEST only; they move 
   closing speed, Driver 1's physics makes the contact); 0 = off. Frame-exact from core frame ~2.
 - status +0xB8 = 2 with +0xB0 / +0xB4 (D1 x / z) / +0xBC (heading): the player's car (or Tanner) set there at once.
 Existing aids: +0xE0 (Tanner at a car's door, F.getin), +0xF8 (Tanner set down at a target, #89)."""
-import math, time
+import math, os, time
 
 A4, B0, B4, B8, BC, F8 = 0xA4, 0xB0, 0xB4, 0xB8, 0xBC, 0xF8
 
@@ -24,7 +24,7 @@ def chase_aid(s, F, mode, dist, why=""):
     F.U.poke(s, b + A4, 0xA5000000 | (mode & 0xFF) << 16 | (dist & 0xFFFF))
     if mode:
         F.aid(s, "chase " + ("follow" if mode == 1 else "ram"), why or "player car on the chase car's trail %d D2 behind" % dist)
-    s.wait_for(lambda: s.word(b + A4) >> 24 == 0, 5, "follow aid mode %d acknowledged" % mode, poll=0.03, fail=bool(mode))
+    s.wait_for(lambda: s.word(b + A4) >> 24 == 0, 15, "follow aid mode %d acknowledged" % mode, poll=0.03, fail=bool(mode))   # #332: 5 -> 15 s (M11's played intro is 158 frames ~5.3 s; the aid acts after it)
 
 
 def pose_car(s, F, x1, z1, h, why="", settle=True):
@@ -78,6 +78,12 @@ def tanner_at_target(s, F, i, look=0):
     F.U.poke(s, base(F, s) + F8, 0xA5000000 | (look & 4095) << 8 | 0xF0 | i)
     s.wait_for(lambda: s.word(base(F, s) + F8) == 0, 6, "Tanner at T%d" % i, fail=False)
     F.aid(s, "Tanner pose", "Tanner set down at T%d" % i)
+    if os.environ.get("CHI_C530", "0") == "1":     # #332: with C530 (probe default) a switch needs TRIANGLE (D2 SetupPressButton), as a player
+        for _ in range(3):
+            if s.wait_for(lambda: done(s, F, i) or F.U.status(s)["state"] != 1, 3, "T%d done (before a press)" % i, fail=False):
+                break
+            s.press("triangle", hold=0.2, gap=0.5)
+            F.aid(s, "press", "TRIANGLE at T%d (C530 switch press, a real pad press)" % i)
 
 
 def car_slot_of(s, F, i):
@@ -310,7 +316,8 @@ def m14(s, F):
             return math.hypot(a1[0] - a0[0], a1[2] - a0[2]) < 60
         s.wait_for(still, 30, "wrecked lead T%d at rest" % ti, fail=False)
         get_out(s, F)
-        for _ in range(3):
+        time.sleep(1.5)                              # #342: the door aid refuses (log ': 0') while C204 still plays the exit;
+        for _ in range(3):                           # TRIANGLE then took the player's own car beside Tanner (T not done)
             F.getin(s, k)
             if s.wait_for(lambda: done(s, F, ti), 8, "T%d done (wreck checked)" % ti, fail=False):
                 break

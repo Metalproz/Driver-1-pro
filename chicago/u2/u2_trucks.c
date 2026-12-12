@@ -52,6 +52,15 @@ static uint32_t u2_lorry_model(void) {                  /* Driver 1's model 1196
     if (psx_mod_read_half(m + 0xCu) != 144u || !psx_mod_read_word(m + 0x20u)) return 0;
     return m;
 }
+/* C792 (Infrastructure #311, 03.12., user probe 70 snap 20261203-234914 'the train is supposed to be way longer' + 'the hitboxes are
+ * there, the model is missing'): this frame cleared C240 extra records 0..7 every U2 mission frame in EVERY city (n = 0 outside
+ * Chicago), after u2_events2.c u2e2_records had set them (u2e2_after runs earlier in the same frame) -> Las Vegas M22's train drew
+ * only record 8 (the 9th carriage) while all 9 carriages kept their EventCop collision (u2e2_train_cop), and C512's parked
+ * carriages (records 0 / 1) vanished in every Vegas mission (still colliding). Same clash as C531 / C615 (bombs, helicopter).
+ * CHI_C792=1 (runtime, default OFF): the trucks clear only the records they set themselves (a bit per slot, as C615). PS1 path: the
+ * same mask as one guest word (no host-only part). */
+static uint32_t s_c792_own;
+static int c792_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C792"); v = e && *e == '1'; } return v; }
 /* GlobalTimeStep entry (after the mission frame): the trucks into the EventCop list + C240's draw records */
 static void u2_trucks_frame(void) {
     if (!u2_trucks_on()) return;
@@ -64,7 +73,12 @@ static void u2_trucks_frame(void) {
     }
     uint32_t cnt = psx_mod_read_word(U2_EVCOP_N);
     for (int k = 0; k < 8; k++) {
-        if (k >= n || !mdl) { c240_extra_set(k, 0u, 0, 0, 0, 0, 0u); continue; }
+        if (k >= n || !mdl) {
+            if (!c792_on() || (s_c792_own & (1u << k))) c240_extra_set(k, 0u, 0, 0, 0, 0, 0u);   /* C792: only its own records */
+            s_c792_own &= ~(1u << k);
+            continue;
+        }
+        s_c792_own |= 1u << k;
         int32_t x = u2_to_d1(s_u2.mc[k][0], 0), z = u2_to_d1(s_u2.mc[k][1], 1), rot = s_u2.mc[k][2];
         int32_t y = (int32_t)(((int64_t)-312 * s_d2sf_scale) >> 16);         /* event.c: vy -312 (cell objects keep D2's sign) */
         /* C316 (#98, user: "trucks blocking the road ... face a different direction than they should"): Driver 1's DrawEvents

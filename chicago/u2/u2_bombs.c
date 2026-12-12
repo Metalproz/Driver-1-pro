@@ -65,6 +65,7 @@ static void u2_bomb_visual(int what, int32_t x, int32_t y, int32_t z) {   /* hoo
             s_u2e2_fx_flash = d < 2500 ? 150 - d / 20 : 0;
             if (u2_log()) fprintf(stdout, "driver.chicago: U2 C585 f%d bang %d from the player: flash %d\n", (int)s_u2.frame, (int)d, (int)s_u2e2_fx_flash);
         }
+        c791_bang(x, y, z, what);                            /* C791 (#310): M23 = gamesnd.c ExplosionSound's mission sample (CHI_C791) */
     }
 }
 static void u2_add_explosion(int32_t x, int32_t y, int32_t z, int type) {   /* job_fx.c AddExplosion */

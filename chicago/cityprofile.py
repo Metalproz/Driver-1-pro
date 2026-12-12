@@ -327,3 +327,55 @@ CITY = os.environ.get("CHI_CITY", "CHICAGO").upper()
 if CITY not in PROFILES:
     raise SystemExit("CHI_CITY=%s: unknown city (known: %s)" % (CITY, ", ".join(PROFILES)))
 P = PROFILES[CITY]
+
+# #349 MAPS (Infrastructure 08.12., default OFF; NOTES '#349 Driver 2 multiplayer maps'): CHI_349_MP=1 turns CHI_CITY's profile
+# into its Driver 2 multiplayer level (DRIVER2/MLEVELS + MNLEVELS/<CITY>.LEV, REDRIVER2 system.c SetCityType CITYTYPE_MULTI_DAY /
+# _NIGHT; inputs.INPUTS_349). Same world frame as the story level (centre_d2 kept: D1 coordinates = the story city's), own model
+# numbering: every model-id based story fix is emptied (quay / rail / resident tables), no special spooling (REDRIVER2 spool.c
+# InitSpecSpool: none in 2P / GAME_SECRET), the water tile takes a relocated unnamed in-memory model (no free slot < 900; picked
+# offline: 0-11 placements, no instance / LOD use). Arenas (MISSIONS.BLK 2-player Take a Ride / CTF / checkpoint / secret starts,
+# region = MissionHeader.region, map.c: regions R, R+1, R-ra, R-ra+1): (region, D2 name, (x, z), heading); the first = the
+# packaged Take a Ride start. nocar: Driver 2 car models the MP CAR_MODELS lump lacks (their D1 slots take the special default).
+MP_349 = {
+    "CHICAGO": dict(day="d2_CHICAGO_mp.lev", night="d2_CHICAGO_mp_night.lev", water=255, nocar=(9,),
+                    arenas=((198, "River North", (-18449, -60129), 0), (104, "Cabrini Green", (87058, -455655), 0))),
+    "HAVANA": dict(day="d2_HAVANA_mp.lev", night="d2_HAVANA_mp_night.lev", water=414, nocar=(12,),
+                   arenas=((55, "Plaza", (-908, -224027), 0), (108, "Old Havana", (285896, -124058), 1025))),
+    "VEGAS": dict(day="d2_VEGAS_mp.lev", night="d2_VEGAS_mp_night.lev", water=29, nocar=(),
+                  arenas=((882, "Downtown", (152808, 699243), 0), (845, "Lakes", (-109210, 612355), 0),
+                          (942, "Ghost Town", (-53722, 870729), 3070), (977, "North Vegas", (176299, 870148), 0))),
+    "RIO": dict(day="d2_RIO_mp.lev", night="d2_RIO_mp_night.lev", water=669, nocar=(),
+                arenas=((203, "Centro", (126426, 316465), 3070), (135, "Flamengo", (173686, 1712), 3070)),
+                tracks=((156, "Mountain Track", (-211669, 114477), 0), (58, "Circuit", (-263727, -326151), 2050))),
+}
+# Survival per arena (beyond Driver 2): start = the arena's start, the one pursuing cop on a road lane of the same arena
+# (offline pick, devtest/infra349/s2/survcop.py); the package's row = the first arena, the plugin's start-point rows the others
+MP_349_SURVIVAL = {}
+# #353 (Infrastructure 09.12.): Survival per MP map = the first arena's start + one cop 3500-4545 D2 units away on a straight drivable
+# line (devtest/infra353/tools/survcop.py: 8 samples on the D2 surface, no water / void; 'behind' first, else the nearest turn of
+# it), facing the start. Rio Track (tracks) has none: its Survival row is grey (user request). Same tuple as C181_SURVIVAL.
+if os.environ.get("CHI_353_SURV", "1") != "0":
+    MP_349_SURVIVAL = {
+        "CHICAGO": ((-18449, -60129), 0, (-18449, -63629), 0),
+        "HAVANA": ((-908, -224027), 0, (-907, -228572), 0),
+        "VEGAS": ((152808, 699243), 0, (150282, 695463), 384),
+        "RIO": ((126426, 316465), 3070, (128379, 313560), 3710),
+    }
+if os.environ.get("CHI_349_MP") == "1" and P.name in MP_349:
+    import dataclasses as _dc
+    _m = MP_349[P.name]
+    _a = _m["arenas"][0]
+    _nc = set(_m["nocar"])
+    _sd = P.special_default if P.special_default not in _nc else next(s for s in P.specials if s not in _nc)
+    _st = {} if os.environ.get("CHI_START_" + P.name) else dict(start_d2=_a[2], start_rot=_a[3])
+    P = _dc.replace(P, lev_day=_m["day"], lev_night=_m["night"], water_model=_m["water"], water_relocate=True,
+                    quay_models=(), quay_rail_src=(), quay_drop=(), quay_ghost_2=(), quay_ghost_34=(), quay_spot=None,
+                    rail_inclines=frozenset(), rail_cuts=(), resident_models=(), special_by_area=(0,) * 20,
+                    specials=tuple(s for s in P.specials if s not in _nc), special_default=_sd,
+                    d1_from_d2={k: (_sd if v in _nc else v) for k, v in P.d1_from_d2.items()}, **_st)
+    PROFILES[P.name] = P
+    if P.name == "VEGAS":
+        PROFILES["LASVEGAS"] = P
+    if not os.environ.get("CHI_START_" + P.name):
+        C156_DRIVE[P.name] = (_a[2], _a[2], _a[3])     # MISSIONS.BLK 58-65 / 498-505: night = day point
+    C181_SURVIVAL[P.name] = MP_349_SURVIVAL.get(P.name)   # Survival in the first arena (beyond Driver 2: no MP Survival there)

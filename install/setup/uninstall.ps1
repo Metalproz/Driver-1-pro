@@ -64,7 +64,30 @@ try {
     $reg = $null
     try { $reg = (Get-ItemProperty -Path $RegKey -ErrorAction Stop).InstallLocation } catch { }
     if ($reg -and ([System.IO.Path]::GetFullPath($reg) -eq $Root)) { Remove-Item -Path $RegKey -Recurse -Force }
-    Remove-Item -Recurse -Force -LiteralPath $Root
+    # C820 B6 (#337): remove the whole folder only when it holds nothing but Driver 1 Pro's own entries (an older setup
+    # accepted any typed folder, e.g. D:\Games); otherwise remove just our entries and keep the folder with the rest
+    $known = @("CMakeLists.txt", "LICENSE", "LICENSE.txt", "LICENSE-psxrecomp.txt", "NOTICE.txt", "README-SETUP.txt", "README.md",
+               "README.txt", "VERSION", "VERSION.txt", "assets", "catalog_identity.json", "codegen_setup.c", "codegen_setup.h", "docs",
+               "framework_pins.txt", "game.toml", "game_options.toml", "mods", "project-manifest.toml", "psx_game_version.txt",
+               "psx_symbols.h", "psxrecomp", "recomp-ui", "seeds", "Driver_Recompiled.exe", "$AppName.exe", "$AppName files",
+               "bios.cfg", "driver1pro_install.txt", "driver1pro_release.txt", "driver1pro_files.txt", "driver1pro_defaults.env",
+               "driver_personal", "tools", "game", "disc", "generated", "saves", "setup_cache", "build-shell", "install_log.txt",
+               "settings.toml", "input.ini", "keybinds.ini", "imgui.ini", "version.txt", "installed-build.txt", ".quiver-version",
+               "selected_executable.txt", "lastplayed.txt", "uninstall.ps1", "Uninstall $AppName.bat", "_test_shell")
+    $other = @(Get-ChildItem -LiteralPath $Root -Force | Where-Object {
+        ($known -notcontains $_.Name) -and ($_.Name -notlike "psx_*.json") -and ($_.Name -notlike "psx_*.jsonl") -and ($_.Name -notlike "*.mcd") })
+    if ($other.Count -eq 0) {
+        Remove-Item -Recurse -Force -LiteralPath $Root
+    } else {
+        Get-ChildItem -LiteralPath $Root -Force | Where-Object { $other.Name -notcontains $_.Name } |
+            ForEach-Object { Remove-Item -Recurse -Force -LiteralPath $_.FullName }
+        if (-not $Quiet) {
+            [System.Windows.Forms.MessageBox]::Show("$AppName was removed. The folder also held other files; they were kept:`r`n$Root`r`n`r`n" +
+                ((($other | Select-Object -First 8).Name) -join "`r`n"), "Uninstall $AppName", "OK", "Information") | Out-Null
+        }
+        Remove-Item -Force -LiteralPath $MyInvocation.MyCommand.Path -ErrorAction SilentlyContinue
+        exit 0
+    }
 } catch {
     if (-not $Quiet) {
         [System.Windows.Forms.MessageBox]::Show("Some files could not be removed: $($_.Exception.Message)`r`nClose $AppName and try again, " +

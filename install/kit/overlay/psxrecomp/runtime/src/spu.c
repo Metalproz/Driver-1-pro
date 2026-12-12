@@ -116,6 +116,9 @@ extern uint64_t s_frame_count;
 static SpuEvent  s_events[SPU_EVENT_CAP];
 static uint32_t  s_event_idx = 0;
 static uint64_t  s_event_seq = 0;
+/* driver_personal C772 (#295): in-use part of the event ring (power of two <= SPU_EVENT_CAP; PSX_C772=1 trims it). */
+static uint32_t  s_c772_spu_ev_cap = SPU_EVENT_CAP;
+void spu_event_c772(unsigned log2) { if (log2 < 20u) s_c772_spu_ev_cap = 1u << log2; }
 
 /* CD input FIFO, fed by the CD-ROM XA decoder at 44.1 kHz stereo. */
 #define SPU_CD_RING_FRAMES (44100u * 8u)
@@ -154,7 +157,7 @@ typedef struct {
 static SpuVoice voices[SPU_VOICE_COUNT];
 
 static void spu_event_record(uint8_t kind, int voice, uint32_t addr) {
-    SpuEvent *e = &s_events[s_event_idx & (SPU_EVENT_CAP - 1u)];
+    SpuEvent *e = &s_events[s_event_idx & (s_c772_spu_ev_cap - 1u)];
     e->seq      = s_event_seq++;
     e->frame    = (uint32_t)s_frame_count;
     e->kind     = kind;
@@ -951,7 +954,7 @@ void spu_init(void) {
     memset(spu_ram, 0, sizeof(spu_ram));
     memset(spu_regs, 0, sizeof(spu_regs));
     memset(voices, 0, sizeof(voices));
-    memset(s_events, 0, sizeof(s_events));
+    memset(s_events, 0, (size_t)s_c772_spu_ev_cap * sizeof(s_events[0]));   /* C772: only the in-use part */
     transfer_addr = 0;
     key_on_count = 0;
     render_frames = 0;
@@ -1649,13 +1652,13 @@ uint64_t spu_event_total(void) { return s_event_seq; }
 
 uint32_t spu_event_get(SpuEvent* out, uint32_t max_count) {
     if (!out || max_count == 0) return 0;
-    uint64_t avail = s_event_seq < (uint64_t)SPU_EVENT_CAP
-                     ? s_event_seq : (uint64_t)SPU_EVENT_CAP;
+    uint64_t avail = s_event_seq < (uint64_t)s_c772_spu_ev_cap
+                     ? s_event_seq : (uint64_t)s_c772_spu_ev_cap;
     if ((uint64_t)max_count > avail) max_count = (uint32_t)avail;
     /* Most recent N, oldest first. */
-    uint32_t start = (s_event_idx + SPU_EVENT_CAP - max_count) & (SPU_EVENT_CAP - 1u);
+    uint32_t start = (s_event_idx + s_c772_spu_ev_cap - max_count) & (s_c772_spu_ev_cap - 1u);
     for (uint32_t i = 0; i < max_count; i++) {
-        out[i] = s_events[(start + i) & (SPU_EVENT_CAP - 1u)];
+        out[i] = s_events[(start + i) & (s_c772_spu_ev_cap - 1u)];
     }
     return max_count;
 }
@@ -1663,7 +1666,7 @@ uint32_t spu_event_get(SpuEvent* out, uint32_t max_count) {
 void spu_event_reset(void) {
     s_event_idx = 0;
     s_event_seq = 0;
-    memset(s_events, 0, sizeof(s_events));
+    memset(s_events, 0, (size_t)s_c772_spu_ev_cap * sizeof(s_events[0]));   /* C772: only the in-use part */
 }
 
 /* ---- boot snapshot: complete SPU register + voice state (LE field wire) ---- */

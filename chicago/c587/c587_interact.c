@@ -47,8 +47,8 @@ static int c587_snd_on(void) { static int v = -1; if (v < 0) { const char* e = g
  * motor, Las Vegas / Rio's lift motor) was copied to SPU address 0 whenever SPU 0 + len - 16 did not hold its tail = once per level:
  * SPU 0x0000..0x3090 (Havana: special door 9296 B, then motor 12432 B) / 0x2A80 (lift motor 10880 B) = libspu's 0x1000 silent block
  * + the first 8320 / 6768 B of Driver 1's crash sample (bank 0 s0 at 0x1010, 14096 B): every crash then played the garage door
- * sound and stopped after 0.8 s (end flag of the door sample at block 323). ON: a slot-less sample is never written. */
-static int c723_587_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C723"); v = e && *e == '1'; } return v; }
+ * sound and stopped after 0.8 s (end flag of the door sample at block 323). ON: a slot-less sample is never written.
+ * Always on since #338 (C816, 06.12.: a memory-safety fix; CHI_C723 no longer read, on for everyone via the defaults since probe 65). */
 
 /* ---- per-city data (event.c tables; points from MISSIONS.BLK) ---- */
 typedef struct { int32_t x, y, z; int flags, init, fin, vmin, vmax; uint32_t model; } C587Door;
@@ -495,15 +495,13 @@ static void c587_snd_vblank(void) {
     }
     uint32_t at[3] = { at0, at1, at2 };
     for (int k = 0; k < 3; k++)
-        if (c723_587_on() ? at[k] && s587_smp[k] && (memcmp(spu + at[k], s587_smp[k], 16) != 0
-                                                    || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)
-            : (at[k] && memcmp(spu + at[k], s587_smp[k], 16) != 0 || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)) {
+        if (at[k] && s587_smp[k] && (memcmp(spu + at[k], s587_smp[k], 16) != 0
+                                     || memcmp(spu + at[k] + s587_len[k] - 16u, s587_smp[k] + s587_len[k] - 16u, 16) != 0)) {
             memcpy(spu + at[k], s587_smp[k], s587_len[k]);
             /* C759 (#286, UBSan array-bounds): Havana's lift sample is k = 2: told[2] wrote past told[2 entries] into the next static
-             * (probe 69: c590_foam_flip.flip = the foam stops flipping; any other build: any other static). CHI_C759=1 (runtime,
-             * default OFF = as built) uses the 3-entry array. */
-            static int c759 = -1; if (c759 < 0) { const char* e = getenv("CHI_C759"); c759 = e && *e == '1'; }
-            static uint32_t told2[2], told3[3]; uint32_t* told = c759 ? told3 : told2;
+             * (probe 69: c590_foam_flip.flip = the foam stops flipping; any other build: any other static). The 3-entry array,
+             * always since #338 (C816; was CHI_C759=1, on for everyone via the defaults since probe 69). */
+            static uint32_t told[3];
             if (told[k] != at[k]) { told[k] = at[k];
                 fprintf(stdout, "driver.chicago: C587 %s sample (%u B) at SPU 0x%05X (block 0x%05X..0x%05X)\n", s587_vname[k],
                         (unsigned)s587_len[k], (unsigned)at[k], (unsigned)s_sx_reg[1][0], (unsigned)hi); }

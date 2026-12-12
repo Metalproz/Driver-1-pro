@@ -71,6 +71,9 @@ def zb_diff(a, b):
 def leg(s, tag, fps):
     time.sleep(2)
     s.check_city(D2CITY if not tag.endswith("_d1") else D1CITY, tag)
+    t0 = time.time()                                     # #332: fingerprint only once the level runs (a start at game frame 0 = stale slots)
+    while time.time() - t0 < 60 and (s.word(FC) or 0) < 30:
+        time.sleep(0.25)
     fps[tag + "_start"] = fingerprint(s)
     s.drive(LEG)
     s.screenshot(tag)

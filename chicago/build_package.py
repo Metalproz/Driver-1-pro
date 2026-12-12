@@ -457,6 +457,30 @@ def menu_patches():
     return out
 
 
+def c809_textref(img, base):
+    """C809 (Infrastructure #328, 06.12.): assets/c809_textref.bin = the C209T text-reference table of the recompiler input this
+    package is checked against (CHI_PATCHED_EXE, else disc/SLUS_008.42): 'C809', u32 count, count x (u32 address, u32 word) for
+    every text word where that exe differs from the stock Driver 1 exe. The compiled-in c209_textref.inc comes from the SHARED
+    disc exe, so probe exes with opt-in groups (probe 74: 68 words in 0x80030000-0x8003B000 + caves) were never blessed in
+    end-user installs and every function holding one ran in the interpreter, one instruction per dispatch (laptop S0d Havana
+    chase 110-160k interpreted instructions per game frame). The plugin reads this file only with CHI_C809_TR=1."""
+    import c209_textref
+    try:
+        stock, sbase = exe_patches.load_exe(c209_textref.stock_exe())
+    except Exception as e:                               # no stock exe on this PC: no table (the plugin keeps the compiled one)
+        print("C809 text reference: skipped (%s)" % str(e)[:80])
+        return
+    if sbase != base:
+        print("C809 text reference: skipped (load addresses differ)")
+        return
+    n = min(len(stock), len(img)) & ~3
+    rows = [(base + i, struct.unpack_from("<I", img, i)[0]) for i in range(0, n, 4) if stock[i:i + 4] != img[i:i + 4]]
+    os.makedirs(os.path.join(PKG, "assets"), exist_ok=True)
+    with open(os.path.join(PKG, "assets", "c809_textref.bin"), "wb") as f:
+        f.write(b"C809" + struct.pack("<I", len(rows)) + b"".join(struct.pack("<II", a & 0x1FFFFFFF, w) for a, w in rows))
+    print("C809 text reference: %d words (CHI_C809_TR=1 uses them)" % len(rows))
+
+
 def c709_patches():
     """C709 (Infrastructure #257, 27.11.): the Undercover apartment / answerphone screen was black with overlapping labels.
     Cause: exe_patches moved Driver 1's model pointer table (800 entries at 0x800A0E20) to NEW_BASE (feature model-table),
@@ -599,6 +623,21 @@ def c274_chairs(adir):
     print("c274: %s seats %d -> %s" % (cp_.P.name, len(recs), asset))
 
 
+def c786_nofloor(adir):
+    """C786 (Infrastructure #304 03.12., user probe 70: peds walking on the sea beside Havana's Malecon wall): Driver 2's
+    pavement surface runs past the drawn floor where a promenade meets the water; c786_floor.py lists the 64-unit pavement
+    points next to real water without a floor polygon (asset c786_nofloor.bin, read by the plugin's CHI_C786=1). Package
+    CHI_C786=1 only (default off: no file); from the player's D2 disc LEV (inputs)."""
+    asset = os.path.join(adir, "c786_nofloor.bin")
+    if os.path.exists(asset):
+        os.remove(asset)
+    if os.environ.get("CHI_C786") != "1":
+        return
+    import cityprofile as cp_
+    import c786_floor
+    c786_floor.build(inputs.path(cp_.P.lev_day), asset, log=lambda m: print("%s (%s)" % (m, cp_.P.name)))
+
+
 def c362_shadow(adir):
     """C362 (Infrastructure #117 11.11.): car_shadow.bin = Driver 2's shadow quad (cPoints after FixCarCos x 1.32, physics
     frame) of every model of the 4 Driver 2 cities (chicago/c362/carshadow.py; read from the player's D2 discs). The plugin
@@ -723,6 +762,11 @@ def city_assets(day, night, adir, xd_src=None):
     elif os.path.exists(lvl_asset):
         os.remove(lvl_asset)
     night_differs(d2ply and lvl_src, args, ".lvl.bin", os.path.join(adir, "dmg_levels_night.bin"))
+    if d2ply and lvl_src and os.environ.get("CHI_C790") == "1":   # C790 (#309): player damage rows vs the car pages
+        import c790_dmgrows
+        for q_, lev_ in ((lvl_asset, lvl_src[0][:-len(".lvl.bin")]), (os.path.join(adir, "dmg_levels_night.bin"), night)):
+            if lev_ and os.path.exists(q_):
+                c790_dmgrows.apply_file(q_, q_, lev_, c790_dmgrows.d2_source(lev_))
     for tag_, x_ in xd_src.items():                 # C101: the xd levels' specials (area placement differs)
         if d2ply and os.path.exists(x_ + ".spc.bin"):
             c687_copy(x_ + ".spc.bin", os.path.join(adir, "specials_xd_%s.bin" % tag_))
@@ -758,6 +802,7 @@ def city_assets(day, night, adir, xd_src=None):
     if d2ply:
         c129_roads(adir)                            # C129: D2 road lumps for the plugin's traffic core
         c274_chairs(adir)                           # C274: D2 seats for the seated peds (CHI_C274=0: none)
+        c786_nofloor(adir)                          # C786: no-floor pavement by the water (package CHI_C786=1 only)
         c362_shadow(adir)                           # C362: Driver 2's shadow quad per car model (plugin CHI_C362)
     for tag_, lev_ in (("day", args.chicago), ("night", args.night)):   # C42 r3 (c): regional specials per level
         spc_asset = os.path.join(adir, "specials_%s.bin" % tag_)   # (their area-page placement differs)
@@ -845,7 +890,8 @@ HAVANA_DIR = "havana"                           # M3: assets/havana/ = Havana's 
 # C206 v6 (Infrastructure #29 06.11., design/previews/README 'C206 v4' wiring + 'C206 v6' sources): the four D2 cities from Driver 2's
 # own front-end city select (DRIVER2/DATA/CITY.RAW + CITYBACK.RAW, read from the D2 disc through inputs / psxiso), + the two page
 # rows' covers D1CITIES (Driver 1's MLOAD.TIM) / D2CITIES (Driver 2's FELOAD.TIM)
-C206_NAMES = ("CHICAGO", "HAVANA", "VEGAS", "RIO", "NEWTOWN", "DESERT", "INTERVIEW", "D1CITIES", "D2CITIES")
+C206_NAMES = ("CHICAGO", "HAVANA", "VEGAS", "RIO", "NEWTOWN", "DESERT", "INTERVIEW", "D1CITIES", "D2CITIES",
+              "CHICAGO_MP", "HAVANA_MP", "VEGAS_MP", "RIO_MP", "RIO_TRACK")   # #353: the MP maps (only with MP sets)
 C206_GEN = os.path.join(HERE, "..", "design", "previews", "make_c206.py")
 C206_NT_REF = os.path.join(HERE, "work", "design_src", "c206", "newtown_user_ref.png")
 
@@ -880,6 +926,13 @@ main = getattr(m, "main6", None) or getattr(m, "main3", None) or getattr(m, "mai
 main()
 if no_nt:
     for f in Path(out).glob("NEWTOWN*"): f.unlink()
+if os.environ.get("CHI_353_PICS") == "1":   # #353 MAPS: the MP maps = Driver 2's loading screens LOAD<city>.TIM (v5: the window
+    # below the logo + the city's own sky strip, probe 42's pictures for the story rows before v6's city select); Rio Track = the
+    # left window of LOADRIO (the stadium / bay scene) with Rio's strip
+    for n, c in (("CHICAGO_MP", "CHICAGO"), ("HAVANA_MP", "HAVANA"), ("VEGAS_MP", "VEGAS"), ("RIO_MP", "RIO"), ("RIO_TRACK", None)):
+        key, x0, sky = m.V5_CITIES[c] if c else ("RIO", 20, m.V5_CITIES["RIO"][2])
+        idx, pal = m.v5_city(m.tim_rgb("DRIVER2/GFX/LOAD%s.TIM" % key, ("d2_disc1", "d2_disc2")), x0, sky)
+        m.save(idx, pal, Path(out), n)
 """
 
 
@@ -895,8 +948,11 @@ def c206_assets(adir: str) -> list:
     no_nt = not os.path.exists(C206_NT_REF) or os.environ.get("CHI_C206_NO_NEWTOWN") == "1"   # test: as if the image is missing
     tmp = tempfile.mkdtemp(prefix="c206_", dir=inputs.CACHE if os.path.isdir(inputs.CACHE) else None)
     try:
+        env_ = dict(os.environ)
+        if any(os.environ.get(k + "_DAY") for _n, _d, k in MP_CITIES):
+            env_["CHI_353_PICS"] = "1"                   # #353: + the MP maps' pictures
         r = subprocess.run([sys.executable, "-c", _C206_DRIVER, tmp, "1" if no_nt else "0", c206_bpp()],
-                           cwd=os.path.dirname(C206_GEN), capture_output=True, text=True)
+                           cwd=os.path.dirname(C206_GEN), capture_output=True, text=True, env=env_)
         if r.returncode:
             print("C206 previews: generator failed, rows keep LA's picture: %s" % (r.stderr or r.stdout).strip()[-400:])
             return []
@@ -1142,13 +1198,16 @@ def city_assets_mode(adir: str, day: str, night: str | None, out_json: str) -> N
     skies = [polish_sky.sky_bmps(n) for n in ("day", "night", "rain") + (("dawn", "dusk") if polish_sky.DAWNDUSK else ())] \
         if P.sky_raw else []                           # C174: + dawn / dusk at base + 3 / + 4 (CHI_POLISH_SKY_DAWNDUSK=1)
     pickle.dump(skies, open(out_json + ".skies", "wb"))
+    def _m353_track(p):                                # #353: Rio Track = the first MP track's start in THIS city's D1 frame
+        _t = (__import__("cityprofile").MP_349.get(p.name) or {}).get("tracks") if os.environ.get("CHI_349_MP") == "1" else None
+        return list(worldscale.to_d1(*_t[0][2])) + [int(_t[0][3])] if _t else None
     drv = __import__("cityprofile").drive_start(P)     # C156: Driver 2's Take a Drive start (day, night, heading)
     start, start_n = worldscale.to_d1(*drv[0]), worldscale.to_d1(*drv[1])
     sv = __import__("cityprofile").survival_start(P)   # C181: Survival start + cop in D1 units (None: no Survival)
     surv = list(worldscale.to_d1(*sv[0])) + [sv[1]] + list(worldscale.to_d1(*sv[2])) + [sv[3]] if sv else None
     json.dump({"city": P.name, "cars": cars, "surv": surv, "d2ply": bool(d2ply), "mm": list(mm) if mm else None,
                "stable_end": stable_pages_end(day), "start": list(start), "start_night": list(start_n), "water": P.water_level, "rot": drv[2],
-               "xd": xd_src}, open(out_json, "w"))
+               "xd": xd_src, **({"track": _m353_track(P)} if _m353_track(P) else {})}, open(out_json, "w"))
     print("%s assets -> %s (cars 0x%X, start %s)" % (P.label, adir, cars, start))
 
 
@@ -1158,11 +1217,17 @@ def city_assets_mode(adir: str, day: str, night: str | None, out_json: str) -> N
 # skies appended to SKY.BIN, D2 songs at the city's fixed song slots (Havana 10 / 11, Las Vegas 12 / 13, Rio 14 / 15).
 # Without a city's switch nothing of it is written (byte-identical package).
 EXTRA_CITIES = [("HAVANA", HAVANA_DIR, "CHI_HAVANA"), ("VEGAS", "vegas", "CHI_VEGAS"), ("RIO", "rio", "CHI_RIO")]
+# #353 MAPS (Infrastructure 09.12.; NOTES '#353'): Driver 2's multiplayer maps (MLEVELS / MNLEVELS, converted with CHI_349_MP=1) as
+# their own asset sets after the story cities: CHI_<KEY>_DAY (+ _NIGHT) -> assets/<dir>/ + <dir>.lev / <dir>_night.lev, the
+# parent city's skies / songs (no new SKY.BIN entries), set ids 4..7 in the plugin (s_d2c), Rio's set + assets/rio_mp/track.bin
+# = Rio Track (set 8: the same levels, the Mountain Track start). Without a key nothing of it is written (byte-identical).
+MP_CITIES = [("CHICAGO", "chicago_mp", "CHI_CHIMP"), ("HAVANA", "havana_mp", "CHI_HAVMP"), ("VEGAS", "vegas_mp", "CHI_VEGMP"),
+             ("RIO", "rio_mp", "CHI_RIOMP")]
 
 
-def extra_city_assets(name, dirn, key):
+def extra_city_assets(name, dirn, key, mp=False):
     """CHI_<key>_DAY (+ _NIGHT) -> assets/<dirn>/ (a subprocess with CHI_CITY=<name>: the converter modules bind the city
-    profile at import). None without the switch."""
+    profile at import). None without the switch. mp (#353): the city's multiplayer level (CHI_349_MP=1 profile)."""
     day = os.environ.get(key + "_DAY")
     if not day:
         return None
@@ -1171,6 +1236,8 @@ def extra_city_assets(name, dirn, key):
     out = os.path.join(adir, "city.json")
     os.makedirs(adir, exist_ok=True)
     env = dict(os.environ, CHI_CITY=name)
+    if mp:
+        env["CHI_349_MP"] = "1"
     for k in ("CHI_START", "CHI_COSMETICS_DAY", "CHI_COSMETICS_NIGHT", "CHI_LA_DAY_LEV", "CHI_NIGHT", "CHI_C367_SKYB_PKG"):
         env.pop(k, None)
     cmd = [sys.executable, os.path.abspath(__file__), "--city-assets", adir, "--day", day, "--json", out]
@@ -1182,6 +1249,9 @@ def extra_city_assets(name, dirn, key):
     os.remove(out + ".skies")
     info["day"], info["night"] = day, os.environ.get(key + "_NIGHT")
     info["name"], info["dir"] = name, dirn
+    if mp:
+        info["skies"] = []                               # #353: the parent city's skies (slot flags), none appended
+        info["mp"] = True
     return info
 
 
@@ -1190,6 +1260,12 @@ def extra_cities():
     got = []
     for name, dirn, key in EXTRA_CITIES:
         info = extra_city_assets(name, dirn, key)
+        if info:
+            got.append((dirn, info))
+        elif os.path.isdir(os.path.join(PKG, "assets", dirn)):
+            shutil.rmtree(os.path.join(PKG, "assets", dirn))
+    for name, dirn, key in MP_CITIES:                     # #353: the multiplayer maps after the story cities
+        info = extra_city_assets(name, dirn, key, mp=True)
         if info:
             got.append((dirn, info))
         elif os.path.isdir(os.path.join(PKG, "assets", dirn)):
@@ -1669,7 +1745,8 @@ def car_packs_assets(pkg):
         os.makedirs(c309_dir, exist_ok=True)
         for n in (["attract%d.trk" % k for k in range(400, 404)] + ["pallet0.bin", "pallet1.bin"]   # + C328 car palettes
                   + ["attract%d.%s" % (k, e) for k in range(400, 404) for e in ("fx", "ped")]          # + C328 round 3: particles /
-                  + ["fxtex0.bin", "fxtex1.bin"]):                                                     # tracks, peds, effect sprites
+                  + ["fxtex0.bin", "fxtex1.bin"]                                                       # tracks, peds, effect sprites
+                  + ["attract%d.c837.trk" % k for k in range(400, 404)]):  # + C837 (#355): REDRIVER2 'clear path' traffic tracks (runtime CHI_C837)
             t = os.path.join(os.environ["CHI_C309_TRACKS"], n)
             if os.path.exists(t):
                 shutil.copy2(t, c309_dir)
@@ -1736,6 +1813,20 @@ def car_packs_assets(pkg):
         out.append((stem + ".cpk").encode("ascii").ljust(32, b"\0")[:32] + nm.encode("latin-1", "replace").ljust(48, b"\0")[:47] + b"\0"
                    + bytes([game, city, model, flags]))
     open(os.path.join(dst, "index.bin"), "wb").write(b"".join(out))
+    if os.environ.get("CHI_C833_PAL") == "1":            # C833 / C834 (#350, default OFF): the packs' paint table (disc-derived)
+        try:
+            sys.path.insert(0, os.path.join(HERE, "c833"))
+            import c833_paint
+            print("C833: paints for %d packs" % c833_paint.build(dst))
+        except Exception as e:                           # never stops a package build
+            print("C833: no paint table (%s)" % (str(e).strip()[-200:] or type(e).__name__))
+    if os.environ.get("CHI_C851_PKG") == "1":            # C851 (#361, default OFF): emergency packs' siren + lamp points (disc-derived)
+        try:
+            sys.path.insert(0, os.path.join(HERE, "c851"))
+            import c851_data
+            print("C851: lamp points for %d packs + special sirens" % c851_data.build(dst))
+        except Exception as e:                           # never stops a package build
+            print("C851: no siren / lamp table (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     c715_flag = os.path.join(pkg, "assets", "c715_rows.bin")   # C715 (#265, CHI_C715=1): the exe / cosmetics-bin rows
     if c715_revlights.on():
         blob = c715_revlights.rows_blob(c715_packs)
@@ -1843,6 +1934,7 @@ def main():
                          "exe_patches.py --apply, then psxrecomp generate and rebuild"
                          % (patched, len(stale), len(plist), stale[0]))
     print("engine patches: %d (disc exe matches)" % len(plist))
+    c809_textref(img, base)                              # C809 (#328): text reference of THIS recompiler input (inert unless CHI_C809_TR=1)
 
     if args.chicago and (args.slot or os.environ.get("CHI_SLOT")):
         extras = extra_cities()                          # M3: Havana / Las Vegas / Rio (build switches CHI_<CITY>_DAY / _NIGHT)
@@ -2061,7 +2153,7 @@ def main():
                 prev_lba, prev_file = hl, ha
                 print("%s extra-draw %s: %s at LBA %d" % (hav["name"].capitalize(), tag_, os.path.basename(hav["xd"][tag_]), hl))
             city_levels[dirn] = (hav_entry, hav_night, hav_xd)
-        for _n, dirn, _k in EXTRA_CITIES:
+        for _n, dirn, _k in EXTRA_CITIES + MP_CITIES:
             if dirn in city_levels:
                 continue
             for ha in ("%s.lev" % dirn, "%s_night.lev" % dirn, "%s_xd_day.lev" % dirn, "%s_xd_night.lev" % dirn):
@@ -2158,20 +2250,25 @@ def main():
             f.write(struct.pack("<2i", *CHICAGO_START_NIGHT))   # words 55-56: the night start (C156; = day for Chicago)
         # C181: assets/survival.bin "SRV1" + 4 rows (city id 0 Chicago .. 3 Rio) {flag, x, z, heading, cop x, cop z, cop heading}
         # (D1 units; flag 0 = the city has no Survival -> its row stays grey in Survival)
-        sv_rows = [[0] * 7 for _ in range(4)]
+        sv_rows = [[0] * 7 for _ in range(9 if any(h.get("mp") for _d, h in extras) else 4)]   # #353: + sets 4..8
         _sv = __import__("cityprofile").survival_start(__import__("cityprofile").P)
         if _sv:
             sv_rows[0] = [1, *worldscale.to_d1(*_sv[0]), _sv[1], *worldscale.to_d1(*_sv[2]), _sv[3]]
         for dirn, hav in extras:
-            cid = 1 + [d for _n, d, _k in EXTRA_CITIES].index(dirn)
+            cid = (4 + [d for _n, d, _k in MP_CITIES].index(dirn)) if hav.get("mp") else 1 + [d for _n, d, _k in EXTRA_CITIES].index(dirn)
             if hav.get("surv"):
                 sv_rows[cid] = [1] + list(hav["surv"])
         with open(os.path.join(PKG, "assets", "survival.bin"), "wb") as f:
             f.write(b"SRV1" + b"".join(struct.pack("<7i", *r) for r in sv_rows))
         nsky = 13 + 3 + (1 if laday else 0)              # the first sky number after Chicago's (and LA day's)
+        sky_base = {"CHICAGO": 13 if sky else 0}          # #353: city -> its first sky (the MP sets reuse the parent's)
         for dirn, hav in extras:                         # M3: each extra city's sidecar, chicago_slot.bin's layout (55 ints);
             hav_entry, hav_night, hav_xd = city_levels[dirn]   # flags: bit 0 sky, bit 1 music, bits 8-15 its first sky
             hflags = (1 | nsky << 8 if sky and hav["skies"] else 0) | (2 if music else 0)   # number (day, +1 night, +2 rain)
+            if hav.get("mp"):
+                hflags = (1 | sky_base[hav["name"]] << 8 if sky_base.get(hav["name"]) else 0) | (2 if music else 0)
+            elif sky and hav["skies"]:
+                sky_base[hav["name"]] = nsky
             with open(os.path.join(PKG, "assets", dirn, "slot.bin"), "wb") as f:
                 f.write(struct.pack("<8I4i8I6I3I", *hav_entry, *LA_START, *hav["start"], *(hav_night or [0] * 8),
                                     *(hav["mm"] or [0] * 6), hflags, hav["stable_end"], hav["cars"]))
@@ -2179,7 +2276,14 @@ def main():
                 f.write(struct.pack("<i", -int(hav["water"])))   # word 53: the city's water surface (y up)
                 f.write(struct.pack("<i", int(hav.get("rot", 0))))   # word 54: the start heading (4096 = full turn)
                 f.write(struct.pack("<2i", *hav.get("start_night", hav["start"])))   # words 55-56: the night start (C156)
-            print("%s slot: skies from %d, cars 0x%X" % (hav["name"].capitalize(), nsky, hav["cars"]))
+            if hav.get("mp") and hav["name"] == "RIO":   # #353: Rio Track = Rio's MP set with the Mountain Track start
+                _t = hav["track"]                    # computed in the city's own process (its D1 offsets)
+                _tw = list(struct.unpack("<57i", open(os.path.join(PKG, "assets", dirn, "slot.bin"), "rb").read()))
+                _tw[10:12] = _t[:2]; _tw[54] = _t[2]; _tw[55:57] = _tw[10:12]
+                open(os.path.join(PKG, "assets", dirn, "track.bin"), "wb").write(struct.pack("<57i", *_tw))
+                print("Rio Track slot: start %s heading %d" % (_tw[10:12], _t[2]))
+            print("%s slot: skies from %d, cars 0x%X" % (hav["name"].capitalize() + (" MP" if hav.get("mp") else ""),
+                                                         (hflags >> 8) & 0xFF, hav["cars"]))
             nsky += len(hav["skies"]) if sky else 0
         c224_pages = C224 and os.environ.get("CHI_MENU_PAGES") == "1"   # C224: no classic-menu options in pages packages
         claim = onfoot_claim()

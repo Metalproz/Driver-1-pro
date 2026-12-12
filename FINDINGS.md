@@ -213,3 +213,14 @@ select is the section above (C701).
   music-like audio in V4.11) is referenced by neither build.
 - **Skies:** all three betas share DAYSKY (= retail 4), NIGHTSKY (= retail 5), RAINSKY and NRAINSKY (byte-identical across the
   builds). V4.11 adds a NEWYORK set: an earlier New York day skyline (closest retail sky 7, but sharper, without the haze copies).
+
+## Driver 2 multiplayer levels: a cut Chicago arena and stray Havana objects (Infrastructure #349, 08.12.)
+- **Chicago REG165 = a map without an arena:** both Driver 2 discs carry MAPS/REG165.0, a finished 64 x 64 multiplayer map
+  (overmap.c InitMultiplayerMap format) for Chicago region 165, but MLEVELS/MNLEVELS CHICAGO.LEV hold no geometry there and no
+  MISSIONS.BLK entry uses region 165. The 13 REG files otherwise match the 12 used arenas one to one, so region 165 looks like a
+  third Chicago arena that was cut late (map drawn, level and missions removed).
+- **Havana MP regions 157 / 158:** the Havana multiplayer level has 3 stray objects in regions 157 / 158, far from both arenas
+  (Plaza 55, Old Havana 108), with no map and no mission. Likely leftovers from an earlier arena layout.
+- Rio's secret race tracks (Mountain Track r156, Circuit r58) are also in the Rio multiplayer level (87 % / 99 % the same
+  geometry as the story level, where they sit behind gates); Driver 2 starts them from the main-menu cheats (FEmain.c
+  FE_MAKEVAR(12, ..) -> missions 480 / 482).

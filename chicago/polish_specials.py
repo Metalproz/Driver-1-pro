@@ -41,6 +41,16 @@ _C529_SHARE = os.environ.get("CHI_C529_LEV") == "1"
 if _C529_SHARE and _CITY.name == "RIO" and 12 not in SPECIALS:
     SPECIALS = SPECIALS + (12,)
     _NONREGIONAL.add(12)
+# C793 (Infrastructure #311, 04.12., user probe 70 M22: 'the rescued car shouldn't be an ambulance'): Driver 2 M22's car target T0
+# is model 2 (MISSIONS.BLK residentModels {4, 2, 3, 0, 10}: a civilian in Driver 2); our Las Vegas day civilian slots hold Driver 2's
+# Take a Drive set {0, 1, 3, 4} (night {0, 1, 2, 4}, C354), so the plugin sends model 2 (day) / 3 (night) to the special slot,
+# whose loaded special was the ambulance (model 9). CHI_C793=1 (Las Vegas): model 2 (day) / 3 (night) joins the specials asset (never
+# regional: SpecialByRegion only votes 8..12); the plugin (u2_plugin.c u2_spc_override, CHI_C793) loads the target's own model.
+# One model per level (the C150 car-box table holds 16 rows: 15 + 1): the day level (CHI_D2_LEV day / default) adds 2, night 3.
+if os.environ.get("CHI_C793") == "1" and _CITY.name == "VEGAS":
+    _m793 = 3 if os.environ.get("CHI_D2_LEV", "day").lower() == "night" else 2
+    if _m793 not in SPECIALS:
+        SPECIALS = SPECIALS + (_m793,)
 DEFAULT = _CITY.special_default  # Chicago: 10, the most common special (and D2's mission default residentModels[4])
 MARGIN = int(os.environ.get("CHI_SPECIALS_MARGIN", "0"))   # 1: also the areas loadable from its regions
 MAGIC = 0x53504331               # "1CPS"

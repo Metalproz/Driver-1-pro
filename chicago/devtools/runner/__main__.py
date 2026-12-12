@@ -10,7 +10,7 @@ shows <= 60 step lines + one verdict line per test.
 """
 from __future__ import annotations
 
-import importlib.util, json, sys, time, traceback
+import importlib.util, json, os, sys, time, traceback
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -58,7 +58,12 @@ def main(argv):
     if not argv or argv[0] == "list":
         for p in sorted(TESTS.glob("*.py")):
             if p.stem != "__init__":
-                doc = (load(p.stem).__doc__ or "").strip().splitlines()
+                env0 = dict(os.environ)                # #332: a test's import-time os.environ edits (PROBE ...) must not leak into the next
+                try:                                   # #332: one test failing at import must not end the list
+                    doc = (load(p.stem).__doc__ or "").strip().splitlines()
+                except Exception as e:
+                    doc = ["(import error: %s: %s)" % (type(e).__name__, str(e)[:80])]
+                os.environ.clear(); os.environ.update(env0)
                 print("%-24s %s" % (p.stem, doc[0] if doc else ""))
         return 0
     if argv[0] == "report":

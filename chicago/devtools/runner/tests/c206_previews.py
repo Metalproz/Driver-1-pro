@@ -11,6 +11,8 @@ C206 v6 (Infrastructure #29): the page rows show their covers ("Driver 2 cities"
 with LA's quad, arriving from above, by the page turn and by wrapping round from the first row; leaving restores LA2."""
 import glob, json, os, struct, sys, time
 from pathlib import Path
+# #353 (C842): with CHI_353_MP=1 + packaged MP sets the D2 page has "Driver 2 MP maps" before "Driver 1 cities"
+D1ROW = 5 if os.environ.get("CHI_353_MP") == "1" and any(os.environ.get("CHI_%sMP_DAY" % k) for k in ("CHI", "HAV", "VEG", "RIO")) else 4
 
 _DP = Path(__file__).resolve().parents[4]                     # driver_personal
 _PR = json.load(open(_DP / "probes.json", encoding="utf-8"))
@@ -76,7 +78,7 @@ def pick(s, prev, city, D1ROWS, D2ROWS, VARIANT):
     """city_switch.menu_again's steps from the reopened list (cursor on the first row of prev's page)"""
     on2 = prev in D2ROWS
     if (city in D2ROWS) != on2:
-        for _ in range(4 if on2 else 7):
+        for _ in range(D1ROW if on2 else 7):
             s.press("down", gap=0.6)
         s.press("cross", gap=1.5)
     for _ in range((D2ROWS if city in D2ROWS else D1ROWS)[city]):
@@ -156,6 +158,8 @@ def run(s):
         got = classify(s, P, la2)
         s.screenshot("hover_%d_%s" % (7 + r, name))
         s.check("hover %s" % name, got == n, got)
+        s.press("down", gap=0.6)
+    for _ in range(D1ROW - 4):                                 # #353: over "Driver 2 MP maps"
         s.press("down", gap=0.6)
     page_row(s, P, la2, "D1CITIES", "page 2 row 'Driver 1 cities' (from Rio)")
     s.press("cross", gap=1.5); time.sleep(1)                  # "Driver 1 cities" -> page 1, Miami

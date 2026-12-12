@@ -1,0 +1,3 @@
+# #365 (release 0.4.0): the installer kit is copied byte for byte onto the upstream tree and checked against
+# install/kit/overlay.json (make_release release gate); no end-of-line conversion for it (CRLF upstream files stay CRLF)
+install/kit/** -text

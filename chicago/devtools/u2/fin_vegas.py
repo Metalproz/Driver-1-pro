@@ -115,6 +115,12 @@ def tanner_at(s, k, look=0):
         time.sleep(0.5)
         p = s.pos()
         if math.hypot(p[0] - tx, p[2] - tz) < 800 or done(s, k):
+            if os.environ.get("CHI_C530", "0") == "1":   # #342 (as #332's fin_havana): with C530 (probe default) a switch needs TRIANGLE
+                for _ in range(3):                        # (D2 SetupPressButton); a point target is done before any press
+                    if s.wait_for(lambda: done(s, k) or st_(s).get("state") != 1, 3, "T%d done (before a press)" % k, fail=False):
+                        break
+                    s.press("triangle", hold=0.2, gap=0.5)
+                    FX.aid(s, "press", "TRIANGLE at T%d (C530 switch press, a real pad press)" % k)
             return True
         s.record("Tanner pose", detail="try %d: Tanner at %d %d, target %d at %d %d: again" % (i, p[0], p[2], k, tx, tz))
         time.sleep(1.0)

@@ -466,7 +466,9 @@ def auto(build_dir: str, check: bool) -> int:
     bound = binding_problem(os.path.abspath(build_dir))
     if bound:                                        # never build a package for another exe / code state
         auto_log("auto %s: skipped, package left as is: %s" % (build_dir, bound))
-        return 0
+        # C820 R7 (#337): an installed copy's Prepare check (CHI_PLAYER_RECIPE = backend.py only) must not call a stale
+        # binding 'ready': 10 = due, the backend's Prepare re-binds its current exe (backend.remark_if_stale) and builds
+        return 10 if (check and os.environ.get("CHI_PLAYER_RECIPE")) else 0
     # C671 (Infrastructure #233): the player's recipe = an approved probe (recipe.py). CHI_PLAYER_RECIPE (backend.py's Prepare)
     # names it; a package built from a recipe keeps it (its recipe_stamp.txt), so the game's prelaunch never falls back to
     # AUTO_RECIPE. Neither = the unchanged AUTO_RECIPE path below.

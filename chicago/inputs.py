@@ -100,6 +100,33 @@ INPUTS = {
     # recompiler input disc/SLUS_008.42 = exe_patches.py --apply of this file (checked by setup_chicago --check-exe)
     "d1_SLUS_008.42": (("d1",), "SLUS_008.42", 555008, "eee7d0579fff820950579ec1fad85c46"),
 }
+# #349 MAPS (Infrastructure 08.12., default OFF): Driver 2's multiplayer levels (REDRIVER2 system.c SetCityType
+# CITYTYPE_MULTI_DAY / _NIGHT: MLEVELS / MNLEVELS) and the arenas' 64 x 64 maps (overmap.c InitMultiplayerMap: MAPS/REG<region>.<city>),
+# the same files on both Driver 2 discs. Added to INPUTS only with CHI_349_MP=1 (INPUTS is part of every level key).
+INPUTS_349 = {
+    "d2_CHICAGO_mp.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MLEVELS/CHICAGO.LEV", 1734656, "720ffa51a1bf0d2aee84b65358d7c3f4"),
+    "d2_CHICAGO_mp_night.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MNLEVELS/CHICAGO.LEV", 1724416, "2b7a825a65e076b71742638c03adae57"),
+    "d2_HAVANA_mp.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MLEVELS/HAVANA.LEV", 1863680, "fe415c733fc64f61d3d96a3a95824075"),
+    "d2_HAVANA_mp_night.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MNLEVELS/HAVANA.LEV", 1816576, "bcdf025ee9b0f5bf3d1b167669939590"),
+    "d2_VEGAS_mp.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MLEVELS/VEGAS.LEV", 2359296, "011dbc1905e47f15d8f4283761f6122b"),
+    "d2_VEGAS_mp_night.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MNLEVELS/VEGAS.LEV", 2336768, "d0fb60cabb86d353a85520d4f7a83f9b"),
+    "d2_RIO_mp.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MLEVELS/RIO.LEV", 2570240, "7166c4d6f2985af80d935c732e6e7e22"),
+    "d2_RIO_mp_night.lev": (("d2_disc1", "d2_disc2"), "DRIVER2/MNLEVELS/RIO.LEV", 2562048, "b8120c44a409cb14ad6d56da14bf45bd"),
+    "d2_REG198.0": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG198.0", 2048, "5c9b6a0b9837948638de7ea6621aaf0d"),
+    "d2_REG104.0": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG104.0", 2048, "0ef565868c78fc64eea17f0340b0a8e2"),
+    "d2_REG55.1": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG55.1", 2048, "9fc59d59f76487cc132ad7aaca13aa49"),
+    "d2_REG108.1": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG108.1", 2048, "5bd5baa6933dbc8d06fe16a96a4ff565"),
+    "d2_REG882.2": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG882.2", 2048, "5c9cf077814347f3c2198457b6b92cd8"),
+    "d2_REG845.2": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG845.2", 2048, "ef001679284e4565991895a9d6e38d17"),
+    "d2_REG942.2": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG942.2", 2048, "9f95677fbae8af910cb3fbe249c1acf0"),
+    "d2_REG977.2": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG977.2", 2048, "a57131619ade79e9fa74b3b963be3f1f"),
+    "d2_REG203.3": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG203.3", 2048, "baab22bfbd810230b1423e9c172ccc64"),
+    "d2_REG135.3": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG135.3", 2048, "3a7a22bc72ca347257db18ae0ded48e4"),
+    "d2_REG156.3": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG156.3", 2048, "686d6631acbb70683e289f5a4963cd35"),
+    "d2_REG58.3": (("d2_disc1", "d2_disc2"), "DRIVER2/MAPS/REG58.3", 2048, "2ebd5278ab84554b23b447a984fa0efc"),
+}
+if os.environ.get("CHI_349_MP") == "1":
+    INPUTS.update(INPUTS_349)
 # work mode: inputs that never lived in chicago/work
 WORK_PATHS = {"d1_SLUS_008.42": os.path.join(APP, "disc", "SLUS_008.42.orig")}
 

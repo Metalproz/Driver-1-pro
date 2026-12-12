@@ -37,6 +37,7 @@ layout(location = 5) flat out int   v_raw;
 layout(location = 6) flat out ivec4 v_limits;
 layout(location = 7) smooth out vec2 v_uv_p;   /* perspective-correct UV */
 layout(location = 8) flat   out int  v_persp;
+layout(location = 9) flat   out int  v_foot;   /* driver_personal C831 (#347): texel-footprint filter mode (a_depth / 4), 0 = off */
 
 void main() {
     v_uv = a_uv; v_uv_p = a_uv; v_col = a_col;
@@ -48,6 +49,8 @@ void main() {
     v_tpage = ivec2(a_tpage + 0.5);
     v_clut  = ivec2(a_clut + 0.5);
     v_depth = int(a_depth + 0.5);
+    v_foot  = v_depth >> 2;   /* C831: a_depth = depth + 4 * mode (gpu.c c831_mode); 0 when the filter is off */
+    v_depth &= 3;
     /* driver_personal C657 (#221): a_raw + 2 = background (the sky dome, PSX_C657): depth 1.0 = not coverage for C648's band */
     bool bg = a_raw > 1.5;
     v_raw   = int(a_raw + 0.5) & 1;

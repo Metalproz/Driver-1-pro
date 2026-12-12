@@ -1,0 +1,223 @@
+--- a/psxrecomp/runtime/src/pgxp.cpp
++++ b/psxrecomp/runtime/src/pgxp.cpp
+@@ -37,6 +37,7 @@
+ 
+ #include <cstdlib>
+ #include <cstring>
++#include "mod_memory.h"
+ 
+ /* gte.cpp — position-cache fallback tier (ambiguity-gated, G1.4 exact table) */
+ extern "C" int gte_geometry_correction_lookup(uint32_t packed,
+@@ -67,6 +68,17 @@
+ #define PGXP_REG_LO        33
+ 
+ static PGXPValue *s_ram = nullptr;            /* lazily allocated, ~10 MB     */
++/* driver_personal C781 (#298): shadow for the mod GPU-DMA aperture (KUSEG 0x00F00000, 1 MiB: Extra draw / Nightmare
++ * primitive buffers). Without it every Extra-draw world primitive had no PGXP source at all (0 % dataflow, perspective
++ * never armed: C416's no_source). Lazily allocated (5 MB) only with PSX_C781=1. */
++static PGXPValue *s_ap = nullptr;
++static int s_c781 = -1;                        /* PSX_C781 (read once); test aid: TCP pgxp {"c781":0|1} */
++extern "C" int c781_on(void) {
++    if (s_c781 < 0) { const char *e = std::getenv("PSX_C781"); s_c781 = (e && *e && *e != '0') ? 1 : 0; }
++    return s_c781;
++}
++/* driver_personal C781 (#298): the runtime gate of the generated PGXP_* hook macros (pgxp_hooks.h, PSX_C781_HOOKS build) */
++extern "C" { int g_pgxp_cpu_hooks = 0; }
+ static PGXPValue  s_scratch[PGXP_SCRATCH_WORDS];
+ static PGXPValue  s_gpr[34];                  /* 32 GPRs + HI + LO            */
+ static PGXPValue  s_gte[32];                  /* GTE data registers           */
+@@ -82,6 +94,7 @@
+ static int g_pgxp_active = 0;
+ static inline void recompute_active(void) {
+     g_pgxp_active = (s_enabled && s_suppress == 0) ? 1 : 0;
++    g_pgxp_cpu_hooks = (g_pgxp_active && c781_on()) ? 1 : 0;   /* C781 (#298) */
+ }
+ 
+ static PGXPStats s_stats;
+@@ -95,6 +108,7 @@
+     if (++s_gen == 0) {
+         /* generation wrapped: physically clear so stale slots can't revive */
+         if (s_ram) std::memset(s_ram, 0, PGXP_RAM_WORDS * sizeof(PGXPValue));
++        if (s_ap) std::memset(s_ap, 0, (PSX_MOD_GPU_DMA_APERTURE_SIZE >> 2) * sizeof(PGXPValue));   /* C781 */
+         std::memset(s_scratch, 0, sizeof(s_scratch));
+         std::memset(s_gpr, 0, sizeof(s_gpr));
+         std::memset(s_gte, 0, sizeof(s_gte));
+@@ -111,6 +125,10 @@
+         else
+             enabled = 0;                      /* fail closed: stay faithful   */
+     }
++    if (enabled && !s_ap && c781_on()) {      /* C781 (#298): aperture shadow; on failure the aperture stays untracked */
++        s_ap = (PGXPValue *)std::calloc(PSX_MOD_GPU_DMA_APERTURE_SIZE >> 2, sizeof(PGXPValue));
++        if (s_ap) resized = 1;
++    }
+     /* Re-applying configuration must not invalidate every live shadow. */
+     if (s_enabled == (enabled ? 1 : 0) && !resized)
+         return;
+@@ -121,10 +139,37 @@
+ 
+ extern "C" int pgxp_enabled(void) { return s_enabled; }
+ 
+-extern "C" void pgxp_set_cpu_mode(int enabled) { s_cpu_mode = enabled ? 1 : 0; }
++/* C781 (#298): the user's / config's cpu_mode + tolerance are kept; with C781 on the effective values are cpu-mode on (the
++ * hooks need vertex repacking through ALU ops; PSX_C781_CPU=0 = memory mode only, test aid) and no tolerance clamp (every
++ * vertex carries its own shadow now: 98 % precise at the NY spot vs 24 % under the 0.5 px clamp, which only bounded seams
++ * between MIXED precise / native neighbours; PSX_C781_TOL=<px> test aid). */
++static int   s_user_cpu_mode = 0;
++static float s_user_tolerance = 0.5f;
++static void c781_apply(void) {
++    if (c781_on()) {
++        const char *e = std::getenv("PSX_C781_CPU");
++        s_cpu_mode = (e && *e == '0') ? 0 : 1;
++        const char *t = std::getenv("PSX_C781_TOL");
++        s_tolerance = (t && *t) ? (float)std::atof(t) : -1.0f;
++        if (s_enabled && !s_ap)
++            s_ap = (PGXPValue *)std::calloc(PSX_MOD_GPU_DMA_APERTURE_SIZE >> 2, sizeof(PGXPValue));
++    } else {
++        s_cpu_mode = s_user_cpu_mode;
++        s_tolerance = s_user_tolerance;
++    }
++    recompute_active();
++}
++extern "C" void c781_set(int on) { s_c781 = on ? 1 : 0; c781_apply(); }   /* test aid (debug server 'pgxp') */
++extern "C" void pgxp_set_cpu_mode(int enabled) {
++    s_user_cpu_mode = enabled ? 1 : 0;
++    c781_apply();
++}
+ extern "C" int  pgxp_cpu_mode(void) { return s_cpu_mode; }
+ 
+-extern "C" void  pgxp_set_tolerance(float pixels) { s_tolerance = pixels; }
++extern "C" void  pgxp_set_tolerance(float pixels) {
++    s_user_tolerance = pixels;
++    c781_apply();
++}
+ extern "C" float pgxp_tolerance(void) { return s_tolerance; }
+ 
+ extern "C" void pgxp_suppress_begin(void) {
+@@ -157,6 +202,8 @@
+         return s_ram ? &s_ram[(m & 0x1FFFFCu) >> 2] : nullptr;
+     if ((m & 0xFFFFFC00u) == 0x1F800000u)      /* scratchpad                  */
+         return &s_scratch[(m & 0x3FCu) >> 2];
++    if (s_ap && s_c781 > 0 && m - PSX_MOD_GPU_DMA_APERTURE_BASE < PSX_MOD_GPU_DMA_APERTURE_SIZE)   /* C781 (#298): GPU-DMA aperture */
++        return &s_ap[(m - PSX_MOD_GPU_DMA_APERTURE_BASE) >> 2];
+     return nullptr;
+ }
+ 
+--- a/psxrecomp/runtime/src/gpu.c
++++ b/psxrecomp/runtime/src/gpu.c
+@@ -3463,6 +3463,7 @@
+ /* Enable perspective UVs only when every position word came from an exact
+  * SWC2 projection store at that same DMA packet address. This preserves the
+  * association through ordering-table reordering and rejects CPU-built UI. */
++extern int c781_on(void);   /* driver_personal C781 (#298), pgxp.cpp */
+ static void prepare_texture_triangle(int i0, int i1, int i2) {
+     gr_set_perspective_triangle(0, 0.0f, 0.0f, 0.0f);
+     s_texcorr.attempts++;
+@@ -3480,14 +3481,16 @@
+             static int on = -1;
+             if (on < 0) { const char *e = getenv("PSX_C416_APERTURE"); on = !(e && *e == '0'); }
+             s_c416.aperture++;
+-            if (on) { s_texcorr.no_source++; return; }
++            /* driver_personal C781 (#298): with PSX_C781=1 the aperture has its own PGXP shadow (pgxp.cpp s_ap), so its
++             * packets look up their real address below (no RAM alias) and get perspective like RAM packets. */
++            if (on && !c781_on()) { s_texcorr.no_source++; return; }
+             c416_ap = 1;
+         }
+     }
+     int indices[3] = { i0, i1, i2 };
+     uint16_t z[3];
+     for (int i = 0; i < 3; i++) {
+-        uint32_t addr = (gp0_cmd_source_addr + (uint32_t)indices[i] * 4u) & 0x1FFFFCu;
++        uint32_t addr = (gp0_cmd_source_addr + (uint32_t)indices[i] * 4u) & ((c416_ap && c781_on()) ? 0x1FFFFFFCu : 0x1FFFFCu);   /* C781: aperture keeps its address */
+         if (!gte_precision_load_word(addr, gp0_cmd_buf[indices[i]], NULL, NULL, &z[i]) ||
+             z[i] == 0) {
+             s_texcorr.no_depth++;
+--- a/psxrecomp/runtime/src/gpu_vk_renderer.c
++++ b/psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -4038,6 +4038,31 @@
+     ensure_room(3);
+     push_vert(ax, ay, ca); push_vert(bx, by, cb_); push_vert(cx, cy, cc);
+ }
++/* driver_personal C781 (#298, user 03.12. probe 70 'wobbles on the ground', NY day): Driver 1 draws the road's lane / centre
++ * lines as their own UNTEXTURED quads on top of the road (thin: about 1 native px wide in the distance). C547 grew every
++ * opaque untextured triangle by its margin with no coverage test (C648_COVER covers textured triangles only): each thin
++ * line triangle got 3x wider and its sharp corners mitred out up to 3x the margin -> the regular sawtooth / zigzag along
++ * every road line in our Vulkan renderer (the guest 1x frame, OpenGL and C547 off all draw straight lines). PSX_C781=1:
++ * no seam growth for a slender untextured triangle (smallest altitude < PSX_C781_THIN native px, default 2, or < 1/4 of its
++ * longest edge = a line piece near the camera): a T-junction sliver beside such a piece is invisible anyway; =0 test aid: no
++ * growth for any untextured triangle. Textured triangles (the ground itself) keep C547 / C648 unchanged. Host-only. */
++extern int c781_on(void);
++static int c781_thin(const float *x, const float *y) {
++    if (!c781_on()) return 0;
++    static float thr = -1.0f;
++    if (thr < 0.0f) { const char *e = getenv("PSX_C781_THIN"); thr = (e && *e) ? (float)atof(e) : 2.0f; if (thr < 0.0f) thr = 0.0f; }
++    if (thr == 0.0f) return 1;
++    float area2 = fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
++    float m = 0.0f;
++    for (int k = 0; k < 3; k++) {
++        int j = (k + 1) % 3;
++        float dx = x[j] - x[k], dy = y[j] - y[k], l = dx * dx + dy * dy;
++        if (l > m) m = l;
++    }
++    if (!(m > 0.0f)) return 0;
++    float lm = sqrtf(m), alt = area2 / lm;          /* smallest altitude = 2 * area / longest edge */
++    return alt < thr || alt < 0.25f * lm;           /* thin, or line-like (near lane segments are wider than thr) */
++}
+ /* C547: a GP0 polygon triangle (flat / gouraud): seam-closed when opaque (rects and lines keep tri3) */
+ static void tri3p(float ax,float ay,const float ca[3],
+                   float bx,float by,const float cb_[3],
+@@ -4045,7 +4070,7 @@
+     float e = s_semi_en ? 0.0f : c547_native();
+     if (e > 0.0f) {
+         float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy }, o[3][2];
+-        if (!c597_rect_half(x, y) && c547_offsets(x, y, e, o)) {
++        if (!c597_rect_half(x, y) && !c781_thin(x, y) && c547_offsets(x, y, e, o)) {
+             ax += o[0][0]; ay += o[0][1]; bx += o[1][0]; by += o[1][1]; cx += o[2][0]; cy += o[2][1];
+         }
+     }
+--- a/psxrecomp/runtime/include/pgxp_hooks.h
++++ b/psxrecomp/runtime/include/pgxp_hooks.h
+@@ -78,6 +78,17 @@
+ #define PGXP_ALU(instr, res, s1, s2)             psx_pgxp_alu(cpu, (instr), (res), (s1), (s2))
+ #define PGXP_MULDIV(instr, hi, lo, s1, s2)       psx_pgxp_muldiv(cpu, (instr), (hi), (lo), (s1), (s2))
+ #define PGXP_COP2(instr, val, addr)              psx_pgxp_cop2(cpu, (instr), (val), (addr))
++#elif defined(PSX_C781_HOOKS) && PSX_C781_HOOKS
++/* driver_personal C781 (#298): the base exe carries the hooks behind ONE runtime word (g_pgxp_cpu_hooks, set only when
++ * PSX_C781=1 and PGXP is on): off = one global load + branch per guest load / store / ALU op, on = the pgxp variant's
++ * dataflow (CPU-copied / CPU-built vertices keep their sub-pixel position + depth -> Steady 3D + perspective reach the
++ * ground). Host-only (no guest-visible effect: hooks only write shadows). */
++extern int g_pgxp_cpu_hooks;
++#define PGXP_LOAD(instr, addr, val)              ((void)(g_pgxp_cpu_hooks ? (psx_pgxp_load(cpu, (instr), (addr), (val)), 0) : 0))
++#define PGXP_STORE(instr, addr, val)             ((void)(g_pgxp_cpu_hooks ? (psx_pgxp_store(cpu, (instr), (addr), (val)), 0) : 0))
++#define PGXP_ALU(instr, res, s1, s2)             ((void)(g_pgxp_cpu_hooks ? (psx_pgxp_alu(cpu, (instr), (res), (s1), (s2)), 0) : 0))
++#define PGXP_MULDIV(instr, hi, lo, s1, s2)       ((void)(g_pgxp_cpu_hooks ? (psx_pgxp_muldiv(cpu, (instr), (hi), (lo), (s1), (s2)), 0) : 0))
++#define PGXP_COP2(instr, val, addr)              ((void)(g_pgxp_cpu_hooks ? (psx_pgxp_cop2(cpu, (instr), (val), (addr)), 0) : 0))
+ #else
+ #define PGXP_LOAD(instr, addr, val)              ((void)0)
+ #define PGXP_STORE(instr, addr, val)             ((void)0)
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -5489,6 +5489,12 @@
+     int cm = json_get_int(json, "cpu_mode", -1);
+     if (cm >= 0)
+         pgxp_set_cpu_mode(cm != 0);
++    /* driver_personal C781 (#298) test aid: same-session A/B of PSX_C781 ({"c781":0|1}) */
++    int c781 = json_get_int(json, "c781", -1);
++    if (c781 >= 0) {
++        extern void c781_set(int on);
++        c781_set(c781 != 0);
++    }
+     /* tolerance is fractional (sub-pixel), so scan it directly — json_get_int
+      * would truncate 0.5 to 0. */
+     const char *p = strstr(json, "\"tolerance\"");
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -19,6 +19,9 @@
+ set(PSX_DEBUG_TOOLS ON CACHE BOOL "TCP debug server + heartbeat" FORCE)
+ include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
+ 
++# driver_personal C781 (#298): generated PGXP_* hooks behind one runtime word (pgxp_hooks.h)
++add_compile_definitions(PSX_C781_HOOKS=1)
++
+ psxrecomp_add_game_runtime(psx-runtime
+     # ENABLE_NETPLAY_IF_PRESENT
+     # NETPLAY_LOBBY_URL "ws://netplay.retcomm.net:8765"

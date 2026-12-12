@@ -118,6 +118,10 @@ uint32_t psx_mod_display_height(void);
  */
 int psx_mod_option_value(const char* package_id, const char* feature_id,
                          const char* option_id, char* out, uint32_t out_size);
+/* driver_personal C778: 1 when the player's Mods state holds a value for this option (chosen by the player, also when
+ * it equals the default), 0 when the manifest default applies. */
+int psx_mod_option_is_set(const char* package_id, const char* feature_id,
+                          const char* option_id);
 /*
  * Read the committed owner-selected path for a resource declared by the
  * package feature whose trusted plugin is currently running. Returns 0 when

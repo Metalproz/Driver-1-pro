@@ -315,6 +315,29 @@ static void staging_destroy(VkBuffer buf, VkDeviceMemory mem) {
 }
 
 static VkSwapchainKHR   s_swapchain;
+/* driver_personal C818 (Infrastructure #338, 06.12.; renderer fault fix, always on): a minimised window reports a 0 x 0
+ * surface, where no swapchain can exist. Old: OUT_OF_DATE -> destroy -> one create with 0 x 0 fails -> s_swapchain NULL ->
+ * the next vkAcquireNextImageKHR on a NULL handle (access violation on the GPU worker). Now: no swapchain while the window
+ * has no size (acquire_present skips the present and retries once per frame), recreated when it has one again; a present
+ * that says OUT_OF_DATE recreates before the next acquire; VK_ERROR_DEVICE_LOST (driver reset / TDR) stops the present path
+ * and tells the player once (log + message box; never in hidden / headless test copies) instead of a frozen picture with
+ * the game still running. Host-only (M8: the PS1 has no swapchain). PSX_C818_LOST_TEST=<file> (test aid): presents
+ * report DEVICE_LOST once the file exists. */
+static int              s_c818_paused;     /* 1 = no swapchain: the window has no size (minimised) */
+static int              s_c818_recreate;   /* 1 = the last present said OUT_OF_DATE */
+static int              s_c818_lost;       /* 1 = VK_ERROR_DEVICE_LOST seen: no more presents */
+/* C818 test aid PSX_C818_ZERO_TEST=<file>: while the file exists the swapchain layer sees what a minimised window gives
+ * (acquire answers OUT_OF_DATE once, the surface reports 0 x 0); PSX_C818_ZERO_RAW_TEST=1 also passes the first 0 x 0 to
+ * vkCreateSwapchainKHR like the old code did and logs the driver's answer. A hidden test window cannot be minimised from
+ * outside (SDL keeps its size and state), so this is how the minimise path is exercised invisibly. */
+static int c818_zero_test(void) {
+    static int on = -1; static const char *path;
+    if (on < 0) { path = getenv("PSX_C818_ZERO_TEST"); on = path && *path; }
+    if (!on) return 0;
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
+}
 static VkFormat         s_sc_format;
 static VkExtent2D       s_sc_extent;
 static int              s_sc_readable;   /* driver_personal C198: swapchain has TRANSFER_SRC (present_shot) */
@@ -741,7 +764,8 @@ static void vk_gpu_sync_internal(void);   /* drain queue + reclaim work pool/sta
 /* driver_personal C761 (Infrastructure #289, 30.11.; host-only): reuse the work command buffers. vkResetCommandPool returns a
  * pool's buffers to the initial state but never frees the buffer objects (only vkFreeCommandBuffers / vkDestroyCommandPool
  * do), and begin_oneshot_raw allocated a new one for every work submit, so their number grew without a bound.
- * CHI_C761=1 (default OFF): each epoch pool keeps a list of the buffers it allocated; the cursor goes back to 0 only where
+ * Always on since #338 (C816, 06.12.: a leak fix; was CHI_C761=1, on for everyone through the defaults file since probe 69):
+ * each epoch pool keeps a list of the buffers it allocated; the cursor goes back to 0 only where
  * that pool is reset (= after its present fence was waited, or with the queue idle), so a buffer is never begun again while
  * pending. No locks needed: the pools are used by one thread at a time (the GPU worker, or the main thread after GR_FENCE),
  * exactly like the vkAllocateCommandBuffers / vkResetCommandPool calls this replaces. At most C761_MAX buffers per pool: if
@@ -753,10 +777,9 @@ static uint32_t s_c761_have[2], s_c761_cur[2];
 static struct { uint32_t alloc, begin, reset, full, hi; uint64_t total, t; } s_c761;   /* CHI_C761_LOG=1: one line per second */
 static int c761_on(void) {
     static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("CHI_C761");
-        on = (e && *e == '1') ? 1 : 0;
-        if (on) fprintf(stdout, "vulkan: C761 work command buffers reused\n");
+    if (on < 0) {   /* C816 (#338): unconditional (CHI_C761 no longer read) */
+        on = 1;
+        fprintf(stdout, "vulkan: C761 work command buffers reused\n");
     }
     return on;
 }
@@ -1203,6 +1226,20 @@ static int create_swapchain(void) {
 #endif
         ext.width = (uint32_t)w; ext.height = (uint32_t)h;
     }
+    /* C818: clamp to the surface limits (no-op where currentExtent is defined); 0 x 0 = minimised: no swapchain for now */
+    if (caps.maxImageExtent.width && ext.width > caps.maxImageExtent.width) ext.width = caps.maxImageExtent.width;
+    if (caps.maxImageExtent.height && ext.height > caps.maxImageExtent.height) ext.height = caps.maxImageExtent.height;
+    if (ext.width < caps.minImageExtent.width) ext.width = caps.minImageExtent.width;
+    if (ext.height < caps.minImageExtent.height) ext.height = caps.minImageExtent.height;
+    if (c818_zero_test()) ext.width = ext.height = 0;   /* test aid: a minimised window's surface */
+    static int c818_raw_told;
+    const char *c818_rawe = getenv("PSX_C818_ZERO_RAW_TEST");
+    const int c818_raw = c818_rawe && *c818_rawe == '1' && !c818_raw_told && (ext.width == 0 || ext.height == 0);
+    if ((ext.width == 0 || ext.height == 0) && !c818_raw) {
+        if (!s_c818_paused) fprintf(stdout, "psxrecomp: vulkan: window has no size (minimised): presents paused (C818)\n"), fflush(stdout);
+        s_c818_paused = 1;
+        return 0;
+    }
     s_sc_extent = ext;
 
     uint32_t img_count = caps.minImageCount + 1;
@@ -1224,8 +1261,22 @@ static int create_swapchain(void) {
     ci.compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
     ci.presentMode = choose_present_mode();
     ci.clipped = VK_TRUE;
-    if (p_vkCreateSwapchainKHR(s_dev, &ci, NULL, &s_swapchain) != VK_SUCCESS)
+    if (c818_raw) {   /* C818 test aid: what the old code asked the driver for (a 0 x 0 swapchain) */
+        c818_raw_told = 1;
+        VkSwapchainKHR t = VK_NULL_HANDLE;
+        VkResult rr = p_vkCreateSwapchainKHR(s_dev, &ci, NULL, &t);
+        fprintf(stdout, "psxrecomp: vulkan: C818 raw test: vkCreateSwapchainKHR(%ux%u) = %d, handle %s (old code: s_swapchain = this, next acquire on it)\n",
+                ext.width, ext.height, (int)rr, t ? "set" : "NULL"); fflush(stdout);
+        if (rr == VK_SUCCESS && t) p_vkDestroySwapchainKHR(s_dev, t, NULL);
+        s_swapchain = VK_NULL_HANDLE; s_c818_paused = 1;
+        return 0;
+    }
+    if (p_vkCreateSwapchainKHR(s_dev, &ci, NULL, &s_swapchain) != VK_SUCCESS) {
+        s_swapchain = VK_NULL_HANDLE;   /* C818: never acquire on what a failed create left behind */
         return vk_die("vkCreateSwapchainKHR failed");
+    }
+    if (s_c818_paused) fprintf(stdout, "psxrecomp: vulkan: swapchain recreated %ux%u: presents resumed (C818)\n", ext.width, ext.height), fflush(stdout);
+    s_c818_paused = 0;
 
     s_sc_count = 0;
     p_vkGetSwapchainImagesKHR(s_dev, s_swapchain, &s_sc_count, NULL);
@@ -2062,16 +2113,62 @@ void vk_renderer_shutdown(void) {
 void vk_renderer_set_present_mode(int mode) { s_present_mode_req = mode; }
 
 /* ---- present ----------------------------------------------------------- */
+/* C818: VK_ERROR_DEVICE_LOST: stop presenting, log, tell the player once (a detached thread: the GPU worker never blocks on
+ * the box; hidden / headless test copies log only). No device rebuild: every VRAM image, pipeline and cache would have to
+ * be remade mid-game with the guest VRAM contents lost; a restart is the honest fix. */
+static int c818_box_thread(void *u) {
+    (void)u;
+    SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_ERROR, "Driver 1 Pro - graphics driver reset",
+        "The graphics driver stopped responding (Vulkan device lost), so the picture can no longer be updated.\n\n"
+        "Please close and restart the game. If this happens again, choose OpenGL as the renderer in the settings.", NULL);
+    return 0;
+}
+static void c818_device_lost(const char *where) {
+    if (s_c818_lost) return;
+    s_c818_lost = 1;
+    fprintf(stdout, "psxrecomp: vulkan: device lost (%s): presents stopped, restart needed (C818)\n", where);
+    fflush(stdout);
+    const char *h = getenv("PSX_HIDDEN_WINDOW"), *hl = getenv("PSX_HEADLESS");
+    if ((h && *h == '1') || (hl && *hl && *hl != '0')) {
+        fprintf(stdout, "psxrecomp: vulkan: C818 device-lost message not shown (hidden / headless copy)\n"); fflush(stdout);
+        return;
+    }
+    SDL_Thread *t = SDL_CreateThread(c818_box_thread, "c818-box", NULL);
+    if (t) SDL_DetachThread(t);
+}
+static VkResult c818_test_lost(VkResult r) {   /* PSX_C818_LOST_TEST=<file>: a present reports DEVICE_LOST once the file exists (test aid) */
+    static int on = -1; static const char *path;
+    if (on < 0) { path = getenv("PSX_C818_LOST_TEST"); on = path && *path; }
+    if (!on) return r;
+    FILE *f = fopen(path, "rb");
+    if (!f) return r;
+    fclose(f);
+    return VK_ERROR_DEVICE_LOST;
+}
+/* C818: (re)create the swapchain if there is none (minimised before) or the last present said OUT_OF_DATE. 1 = usable. */
+static int c818_swapchain_ready(void) {
+    if (s_c818_lost) return 0;
+    if (s_c818_recreate && s_swapchain) {
+        s_c818_recreate = 0;
+        p_vkDeviceWaitIdle(s_dev);
+        destroy_swapchain();
+    }
+    if (s_swapchain) return 1;
+    return create_swapchain() && s_swapchain;
+}
 /* Acquire a swapchain image, run `record` (which leaves it in
  * PRESENT_SRC_KHR-ready state), submit, present. record may be NULL for a
  * blank (the image is cleared to black). Returns 1 on success. */
 static int acquire_present(VkImage *out_sc, VkCommandBuffer *out_cb,
                            uint32_t *out_idx, uint32_t *out_frame) {
     uint32_t fr = s_frame_idx % VK_FRAMES;
+    if (!c818_swapchain_ready()) return 0;          /* C818: minimised (no swapchain) / device lost: no present */
     const uint64_t c647_to = c647_timeout_ns();   /* C647 (#220): UINT64_MAX = the old blocking calls */
     c647_tick();
     uint64_t fence_start = SDL_GetPerformanceCounter();
-    if (p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, c647_to) == VK_TIMEOUT) {
+    const VkResult c818_fr = p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, c647_to);
+    if (c818_fr == VK_ERROR_DEVICE_LOST) { c818_device_lost("fence"); return 0; }
+    if (c818_fr == VK_TIMEOUT) {
         s_c647_skip_f++;
         if (!s_c647_t_skip0) s_c647_t_skip0 = SDL_GetPerformanceCounter();
         return 0;                                 /* C647: the GPU has not finished frame fr yet: skip this present */
@@ -2098,18 +2195,28 @@ static int acquire_present(VkImage *out_sc, VkCommandBuffer *out_cb,
     }
     uint32_t img_idx = 0;
     uint64_t acquire_start = SDL_GetPerformanceCounter();
-    VkResult r = p_vkAcquireNextImageKHR(s_dev, s_swapchain, c647_to,
-                                         s_sem_acquire[fr], VK_NULL_HANDLE, &img_idx);
+    static int c818_zt_prev;   /* test aid: a minimise starts = the driver's OUT_OF_DATE (no real acquire) */
+    const int c818_zt = c818_zero_test(), c818_edge = c818_zt && !c818_zt_prev;
+    c818_zt_prev = c818_zt;
+    VkResult r = c818_edge ? VK_ERROR_OUT_OF_DATE_KHR
+                           : p_vkAcquireNextImageKHR(s_dev, s_swapchain, c647_to,
+                                                     s_sem_acquire[fr], VK_NULL_HANDLE, &img_idx);
     s_perf_cur.acquire_us += perf_elapsed_us(acquire_start);
     c647_note(C647_K_ACQ, perf_elapsed_us(acquire_start));
     if (r == VK_TIMEOUT || r == VK_NOT_READY) { s_c647_skip_a++; if (!s_c647_t_skip0) s_c647_t_skip0 = SDL_GetPerformanceCounter(); return 0; }   /* C647: no free image yet: skip */
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         p_vkDeviceWaitIdle(s_dev);
         destroy_swapchain();
-        if (!create_swapchain()) return 0;
+        if (!create_swapchain()) return 0;   /* C818: 0 x 0 = s_swapchain stays NULL; c818_swapchain_ready retries */
         return 0;  /* skip this frame; next one uses the new swapchain */
     }
+    if (r == VK_ERROR_DEVICE_LOST) { c818_device_lost("acquire"); return 0; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return 0;
+    if (img_idx >= s_sc_count) {   /* C818: never index past s_sc_images (a driver fault; the spec forbids it) */
+        static int told; if (!told++) fprintf(stdout, "psxrecomp: vulkan: acquire returned image %u of %u (C818)\n", img_idx, s_sc_count);
+        s_c818_recreate = 1;
+        return 0;
+    }
     p_vkResetFences(s_dev, 1, &s_fence[fr]);
     p_vkResetCommandBuffer(s_cmd[fr], 0);
     VkCommandBufferBeginInfo bi = { VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO };
@@ -2387,7 +2494,7 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     si.commandBufferCount = 1; si.pCommandBuffers = &cb;
     si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_sem_render[fr];
     uint64_t psub_start = SDL_GetPerformanceCounter();
-    p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]);
+    if (p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]) == VK_ERROR_DEVICE_LOST) c818_device_lost("submit");   /* C818 */
     c647_note(C647_K_PSUB, perf_elapsed_us(psub_start));   /* C647 (#220) */
     s_fence_gen[fr]++;   /* C205 item 3 */
 
@@ -2396,7 +2503,9 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     pi.swapchainCount = 1; pi.pSwapchains = &s_swapchain;
     pi.pImageIndices = &img_idx;
     uint64_t present_start = SDL_GetPerformanceCounter();
-    p_vkQueuePresentKHR(s_queue, &pi);
+    const VkResult c818_pr = c818_test_lost(p_vkQueuePresentKHR(s_queue, &pi));
+    if (c818_pr == VK_ERROR_OUT_OF_DATE_KHR) s_c818_recreate = 1;              /* C818: recreate before the next acquire */
+    else if (c818_pr == VK_ERROR_DEVICE_LOST) c818_device_lost("present");     /* C818 */
     c647_note(C647_K_PRES, perf_elapsed_us(present_start));   /* C647 (#220) */
     s_c647_t_skip0 = 0;   /* C647: a present went out: the skip streak ends */
     if (s_pcache_dirty && ++s_pcache_quiet >= 180u) vk_pcache_save();   /* C205 item 2 */
@@ -2451,7 +2560,35 @@ int vk_renderer_c598_mode(void) {
     }
     return s_c598_req;
 }
-typedef struct { float src_org[2], src_size[2], inv_img[2]; int dst_size[2]; int mode, linear; } AaPush;   /* 40 bytes */
+typedef struct { float src_org[2], src_size[2], inv_img[2]; int dst_size[2]; int mode, linear; float span, thr; } AaPush;   /* 48 bytes */
+/* driver_personal C806 (Infrastructure #326, user probe 74 06.12. 'the cars in the distance still show distorted'): two present
+ * faults that smear / break small far detail (distant cars most), both in OUR Vulkan present (Beetle / the guest frame clean):
+ *   (a) C598 'Smooth edges' (FXAA, mode 1) ran per WINDOW pixel on bilinear in-between samples of the rendered image, with an
+ *       8-px search span: each window pixel chose its own edge direction from blurred neighbours, and tiny high-contrast detail
+ *       (a far car: windows, chrome, wheels) was dragged up to 4 rendered px along it = melted / hairy far cars. Fix: FXAA on
+ *       the rendered pixel grid, then scaled (aa.comp mode 3), search span PSX_C806_SPAN (default 2 rendered px),
+ *       edge threshold PSX_C806_THR (default 0.25 of the local max luma; C598: 0.125) so texture detail is left as drawn.
+ *   (b) an internal image LARGER than the window (4x = 2048 x 960 into a 1280..1480 px wide window) was shrunk by the plain
+ *       2-tap linear / nearest blit: whole rendered columns were skipped = thin far detail broken up / shimmering. Fix: the
+ *       box resolve (aa.comp mode 2, the supersampling path) whenever the shown rect is minified; FXAA is not needed then.
+ * PSX_C806=1 (runtime, default OFF; test aid TCP pgxp {"c806":0|1}). Host-only (present path; guest VRAM unchanged). */
+extern int c806_on(void);   /* gpu.c (always built; OpenGL uses it too) */
+static float c806_span(void) {
+    static float sp = -1.0f;
+    if (sp < 0.0f) { const char *e = getenv("PSX_C806_SPAN"); sp = (e && *e) ? (float)atof(e) : 2.0f; if (sp < 0.0f || sp > 8.0f) sp = 2.0f; }
+    int v = c806_on();                      /* test aid: pgxp {"c806":v}, v > 1 = (span << 4) | (thr*256 << 8) | fx */
+    return v > 1 && ((v >> 4) & 15) ? (float)((v >> 4) & 15) : sp;
+}
+static float c806_thr(void) {
+    static float t = -1.0f;
+    if (t < 0.0f) { const char *e = getenv("PSX_C806_THR"); t = (e && *e) ? (float)atof(e) : 0.25f; if (t <= 0.0f || t > 1.0f) t = 0.25f; }
+    int v = c806_on();
+    return v > 1 && ((v >> 8) & 255) ? (float)((v >> 8) & 255) / 256.0f : t;
+}
+static int c806_fx(void) {                  /* FXAA path: 3 = rendered grid (default), 1 = per window pixel (C598's) */
+    int v = c806_on();
+    return v > 1 && (v & 15) ? (v & 15) : 3;
+}
 static VkImage s_aa_img; static VkDeviceMemory s_aa_mem; static VkImageView s_aa_view;
 static int s_aa_w, s_aa_h, s_aa_bad;
 static VkSampler s_aa_samp; static VkDescriptorSetLayout s_aa_dsl; static VkDescriptorPool s_aa_pool;
@@ -2507,7 +2644,7 @@ static int aa_ready(int w, int h) {
         }
         if (cm) p_vkDestroyShaderModule(s_dev, cm, NULL);
         if (!ok) { aa_free_all(); s_aa_bad = 1; fprintf(stdout, "psxrecomp: C598 edge smoothing unavailable (pipeline)\n"); return 0; }
-        fprintf(stdout, "psxrecomp: C598 edge smoothing on (mode %d, internal scale %d)\n", vk_renderer_c598_mode(), s_scale);
+        fprintf(stdout, "psxrecomp: C598 edge smoothing on (mode %d, internal scale %d, C806 %d)\n", vk_renderer_c598_mode(), s_scale, c806_on());
     }
     if (s_aa_img && (s_aa_w != w || s_aa_h != h)) { p_vkDeviceWaitIdle(s_dev); aa_free(); }
     if (!s_aa_img) {
@@ -2526,9 +2663,9 @@ static int aa_ready(int w, int h) {
     return 1;
 }
 /* record: VRAM rect -> s_aa_img (window size), ready as TRANSFER_SRC for the 1:1 blit; VRAM back in TRANSFER_SRC */
-static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw, int dh, int linear) {
-    int mode = vk_renderer_c598_mode() >= 2 ? 2 : 1;
-    if (mode == 2 && dw > 0) {                     /* C648: rendered px per window px (seam margin under supersampling) */
+static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw, int dh, int linear, int mode) {
+    if (mode <= 0) mode = vk_renderer_c598_mode() >= 2 ? 2 : 1;
+    if (mode == 2 && vk_renderer_c598_mode() >= 2 && dw > 0) {   /* C648: rendered px per window px (seam margin under supersampling; not C806's box) */
         float r = (float)sw / (float)dw;
         s_c648_ratio = r < 1.0f ? 1.0f : (r > 4.0f ? 4.0f : r);
     }
@@ -2539,7 +2676,9 @@ static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw
     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_aa_pipe);
     p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_aa_pl, 0, 1, &s_aa_ds, 0, NULL);
     AaPush pp = { { (float)sx, (float)sy }, { (float)sw, (float)sh },
-                  { 1.0f / (float)(VRAM_W * s_scale), 1.0f / (float)(VRAM_H * s_scale) }, { dw, dh }, mode, linear ? 1 : 0 };
+                  { 1.0f / (float)(VRAM_W * s_scale), 1.0f / (float)(VRAM_H * s_scale) }, { dw, dh }, mode, linear ? 1 : 0,
+                  (mode == 3 || (mode == 1 && c806_on())) ? c806_span() : 0.0f,
+                  (mode == 3 || (mode == 1 && c806_on())) ? c806_thr() : 0.0f };
     p_vkCmdPushConstants(cb, s_aa_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pp, &pp);
     p_vkCmdDispatch(cb, (uint32_t)((dw + 7) / 8), (uint32_t)((dh + 7) / 8), 1);
     img_barrier(cb, s_aa_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -2664,8 +2803,13 @@ int vk_renderer_present_vram(int disp_x, int disp_y, int w, int h,
     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
 
     int aw = dst[1].x - dst[0].x, ah = dst[1].y - dst[0].y;
-    if (vk_renderer_c598_mode() && w > 0 && h > 0 && aw > 0 && ah > 0 && aa_ready(aw, ah)) {   /* C598 (#200) */
-        aa_record(cb, disp_x * S, disp_y * S, w * S, h * S, aw, ah, linear);
+    int aam = vk_renderer_c598_mode() >= 2 ? 2 : (vk_renderer_c598_mode() ? 1 : 0);
+    if (c806_on() && aam != 2 && w > 0 && h > 0) {   /* C806 (#326): minified -> box resolve; FXAA on the rendered grid */
+        int minified = w * S > aw || h * S > ah;
+        aam = minified ? 2 : (aam == 1 ? c806_fx() : 0);
+    }
+    if (aam && w > 0 && h > 0 && aw > 0 && ah > 0 && aa_ready(aw, ah)) {   /* C598 (#200) */
+        aa_record(cb, disp_x * S, disp_y * S, w * S, h * S, aw, ah, linear, aam);
         blit.srcOffsets[0].x = 0; blit.srcOffsets[0].y = 0;
         blit.srcOffsets[1].x = aw; blit.srcOffsets[1].y = ah;
         p_vkCmdBlitImage(cb, s_aa_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
@@ -4038,6 +4182,31 @@ static void tri3(float ax,float ay,const float ca[3],
     ensure_room(3);
     push_vert(ax, ay, ca); push_vert(bx, by, cb_); push_vert(cx, cy, cc);
 }
+/* driver_personal C781 (#298, user 03.12. probe 70 'wobbles on the ground', NY day): Driver 1 draws the road's lane / centre
+ * lines as their own UNTEXTURED quads on top of the road (thin: about 1 native px wide in the distance). C547 grew every
+ * opaque untextured triangle by its margin with no coverage test (C648_COVER covers textured triangles only): each thin
+ * line triangle got 3x wider and its sharp corners mitred out up to 3x the margin -> the regular sawtooth / zigzag along
+ * every road line in our Vulkan renderer (the guest 1x frame, OpenGL and C547 off all draw straight lines). PSX_C781=1:
+ * no seam growth for a slender untextured triangle (smallest altitude < PSX_C781_THIN native px, default 2, or < 1/4 of its
+ * longest edge = a line piece near the camera): a T-junction sliver beside such a piece is invisible anyway; =0 test aid: no
+ * growth for any untextured triangle. Textured triangles (the ground itself) keep C547 / C648 unchanged. Host-only. */
+extern int c781_on(void);
+static int c781_thin(const float *x, const float *y) {
+    if (!c781_on()) return 0;
+    static float thr = -1.0f;
+    if (thr < 0.0f) { const char *e = getenv("PSX_C781_THIN"); thr = (e && *e) ? (float)atof(e) : 2.0f; if (thr < 0.0f) thr = 0.0f; }
+    if (thr == 0.0f) return 1;
+    float area2 = fabsf((x[1] - x[0]) * (y[2] - y[0]) - (x[2] - x[0]) * (y[1] - y[0]));
+    float m = 0.0f;
+    for (int k = 0; k < 3; k++) {
+        int j = (k + 1) % 3;
+        float dx = x[j] - x[k], dy = y[j] - y[k], l = dx * dx + dy * dy;
+        if (l > m) m = l;
+    }
+    if (!(m > 0.0f)) return 0;
+    float lm = sqrtf(m), alt = area2 / lm;          /* smallest altitude = 2 * area / longest edge */
+    return alt < thr || alt < 0.25f * lm;           /* thin, or line-like (near lane segments are wider than thr) */
+}
 /* C547: a GP0 polygon triangle (flat / gouraud): seam-closed when opaque (rects and lines keep tri3) */
 static void tri3p(float ax,float ay,const float ca[3],
                   float bx,float by,const float cb_[3],
@@ -4045,7 +4214,7 @@ static void tri3p(float ax,float ay,const float ca[3],
     float e = s_semi_en ? 0.0f : c547_native();
     if (e > 0.0f) {
         float x[3] = { ax, bx, cx }, y[3] = { ay, by, cy }, o[3][2];
-        if (!c597_rect_half(x, y) && c547_offsets(x, y, e, o)) {
+        if (!c597_rect_half(x, y) && !c781_thin(x, y) && c547_offsets(x, y, e, o)) {
             ax += o[0][0]; ay += o[0][1]; bx += o[1][0]; by += o[1][1]; cx += o[2][0]; cy += o[2][1];
         }
     }
@@ -4431,6 +4600,9 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
      * cracks between tile bands (the dark lower dome showed through). PSX_C657=1 (default OFF, host-only, M8 note): opaque
      * textured polygons at rank 0 are drawn at depth 1.0 = they do not count as coverage (geo_tex.vert: raw flag + 2). */
     const int bg657 = (poly && semi < 0 && c648_cover_on() && c657_on() && gpu_ll_rank() == 0) ? 2 : 0;
+    /* driver_personal C831 (#347): texel-footprint filter flag for GTE-projected polygons (gpu.c c831_mode; geo_tex.vert/.frag) */
+    extern int c831_mode(int precise);
+    const int foot831 = poly ? 4 * c831_mode(s_pc_valid) : 0;
     int bx0 = xs[0], bx1 = xs[0], by0 = ys[0], by1 = ys[0];
     for (int i = 0; i < 3; i++) {
         float *vp = s_tmap[s_tbase + s_tcount + i].v;
@@ -4440,7 +4612,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
         vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2]; vp[7] = 1.0f;
         vp[8]  = (float)base_x;  vp[9]  = (float)base_y;
         vp[10] = (float)clut_x;  vp[11] = (float)clut_y;
-        vp[12] = (float)depth;   vp[13] = (float)(rawtex + bg657);
+        vp[12] = (float)(depth + foot831);   vp[13] = (float)(rawtex + bg657);
         vp[14] = (float)lim[0];  vp[15] = (float)lim[1];
         vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
         vp[18] = s_pq_valid ? s_pq[i] : 0.0f;   /* a_q; 0 = affine */

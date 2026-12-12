@@ -410,6 +410,15 @@ extern "C" void c129_set_confused(int i) {
     CAR_DATA* cp = &car_data[i];
     CIV_STATE_SET_CONFUSED(cp);
 }
+// [C782 #302] CHI_C782 (runtime, default OFF): Driver 2's cop-model unpark guard on Driver 1's model index (d2civ_ctrl.cpp CivControl)
+extern "C" void c129_set_c782(int on) { c129_c782 = on ? 1 : 0; }
+// [C782 #302] a driven car back to Driver 2's parked state (PingInCivCar's parked ping-in: THRUST_STOP + CTRL_PARKED), for a
+// parked police-model car that a re-sync (rewind / restore / restart: InitCivState = drive) would otherwise pull out
+extern "C" void c129_set_parked(int i) {
+    if (i < 0 || i >= MAX_CARS || car_data[i].controlType != CONTROL_TYPE_CIV_AI) return;
+    car_data[i].ai.c.thrustState = CIV_AI_THRUST_STOP;
+    car_data[i].ai.c.ctrlState = CIV_AI_CTRL_PARKED;
+}
 extern "C" int c129_state(int i, int* ctrl, int* thr, int* road, int* lane, int* maxspd) {
     if (i < 0 || i >= MAX_CARS) return 0;
     CAR_DATA* cp = &car_data[i];

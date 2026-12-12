@@ -138,6 +138,57 @@ static int c762_on(const wchar_t* subdir) {
     return 0;
 }
 
+/* ---- #336: default-OFF switches CHI_C821 / CHI_C822 (environment, else driver1pro_defaults.env) ------------------- */
+static int d1p_switch(const wchar_t* subdir, const wchar_t* wname, const char* name) {
+    wchar_t v[16];
+    DWORD n = GetEnvironmentVariableW(wname, v, 16);
+    if (n > 0 && n < 16) return v[0] == L'1';
+    wchar_t p[BIG];
+    _snwprintf(p, BIG - 1, L"%ls\\driver1pro_defaults.env", subdir);
+    p[BIG - 1] = 0;
+    HANDLE h = CreateFileW(p, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) return 0;
+    static char buf[65536];
+    DWORD got = 0;
+    ReadFile(h, buf, sizeof(buf) - 1, &got, NULL);
+    CloseHandle(h);
+    buf[got] = 0;
+    const size_t k = strlen(name);
+    for (char* line = buf; line && *line;) {
+        char* next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        while (*line == ' ' || *line == '\t') ++line;
+        if (strncmp(line, name, k) == 0) {
+            char* q = line + k;
+            while (*q == ' ' || *q == '\t') ++q;
+            if (*q == '=') {
+                ++q;
+                while (*q == ' ' || *q == '\t') ++q;
+                return *q == '1';
+            }
+        }
+        line = next;
+    }
+    return 0;
+}
+
+static int c821_ascii(const wchar_t* s) {
+    for (; *s; ++s)
+        if (*s > 127) return 0;
+    return 1;
+}
+
+static int c822_writable(const wchar_t* dir) {   /* only 'access denied' counts as not writable */
+    wchar_t t[BIG];
+    _snwprintf(t, BIG - 1, L"%ls\\d1p_write_check.tmp", dir);
+    t[BIG - 1] = 0;
+    HANDLE h = CreateFileW(t, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS,
+                           FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+    if (h == INVALID_HANDLE_VALUE) return GetLastError() != ERROR_ACCESS_DENIED;
+    CloseHandle(h);
+    return 1;
+}
+
 static void mkdirs_for(const wchar_t* file) {   /* create the parent folders of a path (no-op when they exist) */
     wchar_t d[BIG];
     wcsncpy(d, file, BIG - 1);
@@ -351,6 +402,18 @@ int WINAPI wWinMain(HINSTANCE hi, HINSTANCE hp, PWSTR cl, int show) {
         }
     }
     if (exists(inner)) {
+        if (!c821_ascii(subdir) && d1p_switch(subdir, L"CHI_C821", "CHI_C821")) {   /* #336; default OFF */
+            say(L"The path of this folder has letters the build tools cannot handle (like \u00fc, \u00e9 or \u00f1).\n\n"
+                L"Move the whole folder (with 'Driver 1 Pro.exe' and the folder 'Driver 1 Pro files') to a folder whose "
+                L"path has only English letters, for example C:\\Games, and start it there.");
+            return 1;
+        }
+        if (d1p_switch(subdir, L"CHI_C822", "CHI_C822") && !c822_writable(subdir)) {   /* #336; default OFF */
+            say(L"Driver 1 Pro cannot save anything in this folder: Windows does not let it write here (for example "
+                L"inside 'Program Files').\n\nMove the whole folder (with 'Driver 1 Pro.exe' and the folder 'Driver 1 Pro "
+                L"files') to a folder of your own, for example Documents or C:\\Games, and start it there.");
+            return 1;
+        }
         if (run(inner, subdir)) return 0;
         say(L"Driver 1 Pro could not be started.\n\nIf Windows or your antivirus blocked it, allow 'Driver 1 Pro.exe' "
             L"in the folder 'Driver 1 Pro files' and try again.");

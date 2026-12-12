@@ -1,6 +1,8 @@
 """cheats 7 'cars only very close after NY -> Chicago': Take a Ride FIRST (default ny), quit to the menu, Take a Ride
 SECOND (default chicago); after each: primitive buffers in use, limit words, car LOD, far cars drawn."""
 import math, os, struct, time
+# #353 (C842): with CHI_353_MP=1 + packaged MP sets the D2 page has "Driver 2 MP maps" before "Driver 1 cities"
+D1ROW = 5 if os.environ.get("CHI_353_MP") == "1" and any(os.environ.get("CHI_%sMP_DAY" % k) for k in ("CHI", "HAV", "VEG", "RIO")) else 4
 from pathlib import Path
 SESSION = dict(day="var_polish_cheats6_day.lev", night="var_polish_cheats6_night.lev", s4=True)
 W = dict(XR=0x80093404, XDD=0x80093408, XOBJ=0x80093418, XPB0=0x80093420, XPBN=0x80093428, BUF0=0x800BDFAC,
@@ -27,7 +29,7 @@ def menu_again(s, first, city):
     s.press("cross"); time.sleep(1.5)
     on2 = first in D2ROWS
     if (city in D2ROWS) != on2:                         # turn the page: page row 7 on page 1, 4 on page 2
-        for _ in range(4 if on2 else 7):
+        for _ in range(D1ROW if on2 else 7):
             s.press("down", gap=0.6)
         s.press("cross", gap=1.5)
     rows = D2ROWS if city in D2ROWS else D1ROWS

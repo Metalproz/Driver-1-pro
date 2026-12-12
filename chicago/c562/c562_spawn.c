@@ -67,7 +67,7 @@ static int c561_car(void) {
     if (d1 >= 0) { for (int i = 0; i < s_cars_n; i++) if (cm_is_d1_own(i, d1)) return i; return -1; }
     if (s_car_sel >= 0 && s_car_sel < s_cars_n) return s_car_sel;
     for (int i = 0; i < s_cars_n; i++)
-        if (s_cars[i].game == 2u && (int)s_cars[i].city == s_assets_city && (s_cars[i].flags & 0x80u)) return i;
+        if (s_cars[i].game == 2u && (int)s_cars[i].city == d2_parent(s_assets_city) && (s_cars[i].flags & 0x80u)) return i;   /* #353: MP = its city */
     return -1;
 }
 static int c561_group(void) {
@@ -176,7 +176,7 @@ static int c560_pick(int idx) {                            /* called on the car'
     if (!c560_on() || idx < 0 || idx >= s_cars_n) return idx;
     int d1 = c561_mission_row() ? c561_d1_city() : cm_d1_city();
     if (d1 >= 0) return cm_is_d1_own(idx, d1) ? -1 : idx;
-    if (s_cars[idx].game == 2u && (int)s_cars[idx].city == s_assets_city && (s_cars[idx].flags & 0x80u) && chicago_active()) return -1;
+    if (s_cars[idx].game == 2u && (int)s_cars[idx].city == d2_parent(s_assets_city) && (s_cars[idx].flags & 0x80u) && chicago_active()) return -1;
     return idx;
 }
 
@@ -221,11 +221,66 @@ static const C562Spot s_c562_spots[] = {
     { 10, "Red Rocks",           10392,   56835, 1024 },
 };
 #define C562_NSPOTS ((int)(sizeof s_c562_spots / sizeof s_c562_spots[0]))
+/* C780 (Infrastructure #299, 03.12., user: "add 4 more extra spawn options for every map, besides desert and newtown and
+ * interview"; CHI_C780=1, default OFF): the 8 cities get rows 5-8 after C562's three (Newtown / Desert keep 4 rows, Interview
+ * none). Points = the middle of a traffic road (the level's ROADBOUNDS, Driver 1's AI road network: traffic spawns there),
+ * right lane (750 off the centre line), facing along the road towards the city's road centre; Driver 2 names from Driver 2's
+ * own map labels (overlay map), Driver 1 names from what the start shows. Same parse rewrite as C562 (PS1-native data: the
+ * '0x13 x z' + '0x34 heading' operands; host-only: the rows / table). Beyond Driver 2: Take a Drive has one fixed start. */
+static int c780_on(void) { static int v = -1; if (v < 0) v = c56x_flag("CHI_C780"); return v; }
+/* C835 (Infrastructure #350, user 08.12. 'the new spawn areas in free ride need to be available in survival gamemode too';
+ * CHI_C835=1, needs CHI_C780=1, default OFF): Survival gets C780's rows 5-8 too (the 8 cities; same parse rewrite, its cop
+ * 6000 behind like C562's rows). Beyond Driver 1 (Survival has one start per city). */
+static int c835_on(void) { static int v = -1; if (v < 0) v = c56x_flag("CHI_C835"); return v; }
+static const C562Spot s_c780_spots[] = {
+/*@C780TABLE@*/
+    { 0, "Causeway",              -8250,   135000, 2048 },
+    { 0, "Downtown North",         9000,  -121500, 1024 },
+    { 0, "North Beach",          -91500,   395250, 1024 },
+    { 0, "Miami River",          249750,  -228750,    0 },
+    { 1, "Marin",                534750,  -315000, 3072 },
+    { 1, "Embarcadero",         -478500,   645750, 1024 },
+    { 1, "Telegraph Hill",      -501000,  -108000, 1024 },
+    { 1, "Russian Hill",        -137250,    75000,    0 },
+    { 2, "Beverly Hills",       -312750,   -74250, 2048 },
+    { 2, "Freeway",             -159000,  -267750, 1024 },
+    { 2, "Warehouse District",   169500,   -57000, 3072 },
+    { 2, "Hillside",             131250,  -318750,    0 },
+    { 4, "Riverside",           -358500,   319500, 2048 },
+    { 4, "West Side Highway",   -207000,   -16500,    0 },
+    { 4, "East River",           113250,  -141750, 3072 },
+    { 4, "Upper West Side",     -124500,   307500, 2048 },
+    { 5, "Gold Coast",           144750,   220500, 2048 },
+    { 5, "Ukrainian Village",   -419250,   288750, 2048 },
+    { 5, "Lincoln Park",         -48000,   441750, 1024 },
+    { 5, "Chinatown",             -6000,  -782876, 1024 },
+    { 6, "East Havana",          504000,   386250, 3072 },
+    { 6, "Vedado",              -291750,    90750, 2048 },
+    { 6, "Revolucion",            19798,  -249001,    0 },
+    { 6, "Old Havana",           558000,   -18000, 2048 },
+    { 7, "Lakeside",            -168750,   297000, 2048 },
+    { 7, "Flamingo",             188999,  -236202, 3072 },
+    { 7, "Lower Strip",           90859,  -588000,    0 },
+    { 7, "Downtown",             368600,   450750, 3072 },
+    { 8, "Flamengo",             325516,   165800, 2048 },
+    { 8, "Botafogo",              95054,  -158999,    0 },
+    { 8, "Leblon",              -212100,  -574750, 1024 },
+    { 8, "Lagoa",               -134999,  -203924, 1024 },
+};
+#define C780_NSPOTS ((int)(sizeof s_c780_spots / sizeof s_c780_spots[0]))
 static int s_c562_pick, s_c562_map = -1, s_c562_surv, s_c562_logged;
-static const C562Spot* c562_spot(int map, int slot) {      /* slot 1..3 = the map's rows 2..4 */
+static const C562Spot* m353_spot(int set, int slot);       /* #353 (chicago/m353/m353_maps.c): an MP set's other arenas */
+static int m353_cop(const C562Spot* sp, int32_t* cx, int32_t* cz, int32_t* crot);
+/* the start-point map of the highlighted row: wx map numbering, an MP set = 100 + set (#353) */
+static int c562_map_now(void) { int set = m353_row_set(); return set >= 0 ? 100 + set : wx_map_of_row(); }
+static const C562Spot* c562_spot(int map, int slot) {      /* slot 1..3 = the map's rows 2..4 (C780: 4..7 = rows 5..8) */
     int k = 0;
+    if (map >= 100) return m353_spot(map - 100, slot);   /* #353 */
     for (int i = 0; i < C562_NSPOTS; i++)
         if (s_c562_spots[i].map == map && ++k == slot) return &s_c562_spots[i];
+    if (slot < 4 || k < 3 || !c780_on()) return NULL;     /* C780: only after the map's three C562 rows */
+    for (int i = 0; i < C780_NSPOTS; i++)
+        if (s_c780_spots[i].map == map && ++k == slot) return &s_c780_spots[i];
     return NULL;
 }
 static int c562_game(void) {                               /* 1 Free Ride (Take a Ride, type 0x17), 2 Survival, 0 other */
@@ -235,21 +290,22 @@ static int c562_game(void) {                               /* 1 Free Ride (Take 
 }
 static int c562_screen(void) {
     if (!c562_on() || !s_slot_enabled || s_classic || c561_mission_row() || !c562_game()) return 0;
-    return c562_spot(wx_map_of_row(), 1) != NULL;
+    return c562_spot(c562_map_now(), 1) != NULL;
 }
 static int c562_nslots(void) {
-    int m = wx_map_of_row(), n = 1;
-    while (n < 4 && c562_spot(m, n)) n++;
+    int m = c562_map_now(), n = 1;
+    int g = c562_game();
+    while (n < (c780_on() && (g == 1 || (g == 2 && c835_on())) ? 8 : 4) && c562_spot(m, n)) n++;   /* C780: Free Ride up to 8 rows (CM_ROWS >= 10); C835: Survival too */
     return n;
 }
 static const char* c562_slot_name(int k) {
-    const C562Spot* sp = k > 0 ? c562_spot(wx_map_of_row(), k) : NULL;
+    const C562Spot* sp = k > 0 ? c562_spot(c562_map_now(), k) : NULL;
     return sp ? sp->name : "Default Spawn";
 }
 static const char* c562_title(void) { return "Choose where to start"; }
 static void c562_dn_open(void) { s_c562_pick = 0; s_c562_map = -1; s_c561_d2pick = 0; }
 static void c562_choose(int k) {
-    s_c562_pick = k; s_c562_map = wx_map_of_row(); s_c562_surv = c562_game() == 2; s_c562_logged = 0;
+    s_c562_pick = k; s_c562_map = c562_map_now(); s_c562_surv = c562_game() == 2; s_c562_logged = 0;
     const C562Spot* sp = k > 0 ? c562_spot(s_c562_map, k) : NULL;
     fprintf(stdout, "driver.chicago: C562 start point %d (%s) map %d %s\n", k + 1, sp ? sp->name : "Default Spawn", s_c562_map,
             s_c562_surv ? "Survival" : "Free Ride");
@@ -272,6 +328,7 @@ static int c562_mission_ok(uint32_t m) {
         if (m != 0x7Cu) return 0;
     }
     if (map == 2) return s_virtual == V_LA;
+    if (map >= 100) return d2_id_of(s_virtual) == map - 100;   /* #353: the MP set */
     if (map >= 5 && map <= 8) return d2_id_of(s_virtual) == map - 5;
     if (map == 9) return s_virtual == V_NEWTOWN;
     if (map == WXM_DESERT) return s_virtual == V_TRAIN;
@@ -285,7 +342,8 @@ static void c562_parse(uint32_t parsed, uint32_t a0, uint32_t a1) {
     int32_t ux, uz, ur;
     if (u2_start(&ux, &uz, &ur) || c309_start(&ux, &uz, &ur)) return;   /* a Driver 2 mission / demo owns its start */
     double a = 2.0 * 3.14159265358979 * (double)sp->rot / 4096.0;
-    int32_t cx = sp->x - (int32_t)lround(6000.0 * sin(a)), cz = sp->z - (int32_t)lround(6000.0 * cos(a));
+    int32_t cx = sp->x - (int32_t)lround(6000.0 * sin(a)), cz = sp->z - (int32_t)lround(6000.0 * cos(a)), crot = sp->rot;
+    if (s_c562_map >= 100) m353_cop(sp, &cx, &cz, &crot);   /* #353: an arena whose 'behind' is water: its own cop point */
     int st = 0, cop = 0;
     for (uint32_t p = a0; p + 16u < a1; p += 4u) {
         uint32_t op = psx_mod_read_word(p);
@@ -294,7 +352,7 @@ static void c562_parse(uint32_t parsed, uint32_t a0, uint32_t a1) {
             psx_mod_write_word(p + 16u, (uint32_t)sp->rot);
             st = 1;
         } else if (s_c562_surv && !cop && op == 0x14u && psx_mod_read_word(p + 4u) == 1u) {
-            psx_mod_write_word(p + 8u, (uint32_t)sp->rot); psx_mod_write_word(p + 12u, (uint32_t)cx); psx_mod_write_word(p + 16u, (uint32_t)cz);
+            psx_mod_write_word(p + 8u, (uint32_t)crot); psx_mod_write_word(p + 12u, (uint32_t)cx); psx_mod_write_word(p + 16u, (uint32_t)cz);
             cop = 1;
         }
     }

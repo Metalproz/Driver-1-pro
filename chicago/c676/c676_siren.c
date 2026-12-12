@@ -64,6 +64,7 @@ static void c676_pack_siren(const uint8_t** smp, uint32_t* sz, uint32_t* rate, u
     uint32_t n; const uint8_t* c = pack_chunk("INFO", &n);
     if (!c || n < 8u || !c676_load((int)le32(c + 4))) return;
     *smp = s_c676_buf; *sz = s_c676_sz; *rate = s_c676_rate; *loop = s_c676_loop;
+    c851_pack_siren(smp, sz, rate, loop);            /* C851 (#361): a siren special's own siren (C676's buffer stays loaded: c676_active) */
 }
 /* the siren in slot 27 and the player in cop mode: Driver 1's horn-hold rule (C191) must not touch channel 4 */
 static int c676_active(uint32_t at) {

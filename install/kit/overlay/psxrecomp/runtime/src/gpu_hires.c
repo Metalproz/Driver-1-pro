@@ -26,6 +26,7 @@ static int s_mcache_n;
 
 void gpu_hires_enable(void) { s_enabled = 1; }
 int  gpu_hires_on(void) { return s_enabled && s_ready; }
+int  gpu_hires_enabled(void) { return s_enabled; }   /* C831 (#347): Mods 'Max Quality (PC only)' active (tables or not) */
 
 static int ent_cmp(const void *a, const void *b) {
     const HrEnt *p = a, *q = b;

@@ -104,6 +104,7 @@ static const uint8_t FONT8[59][8] = {
 #if !defined(PSX_HAS_RBENGINE_SNAP)
 
 void psx_rewind_set_depth(uint32_t depth) { (void)depth; }
+void psx_rewind_set_depth_exact(uint32_t depth) { (void)depth; }
 void psx_rewind_set_interval(uint32_t interval) { (void)interval; }
 void psx_rewind_set_enabled(int enabled) { (void)enabled; }
 void psx_rewind_apply_enabled(int on) { (void)on; }
@@ -239,6 +240,16 @@ void psx_rewind_set_depth(uint32_t depth)
     /* Apply immediately if prefs are already resolved (reconfigure path). */
     if (s_enabled >= 0)
         s_depth = (uint32_t)s_depth_pref;
+}
+
+/* driver_personal C778: exact count (clamped 4..RW_MAX_DEPTH), not snapped to the UI choices. */
+void psx_rewind_set_depth_exact(uint32_t depth)
+{
+    if (depth < 4u) depth = 4u;
+    if (depth > RW_MAX_DEPTH) depth = RW_MAX_DEPTH;
+    s_depth_pref = (int)depth;
+    if (s_enabled >= 0)
+        s_depth = depth;
 }
 
 void psx_rewind_set_interval(uint32_t interval)

@@ -92,9 +92,18 @@ static int8_t s_c309_map[24];                                /* Driver 2 car slo
 static uint32_t s_c309_fc_last = 0xFFFFFFFFu;
 static int32_t c309_i32(const uint8_t* p) { return (int32_t)((uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24); }
 static int16_t c309_i16(const uint8_t* p) { return (int16_t)((uint16_t)p[0] | (uint16_t)p[1] << 8); }
+static int c837_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C837"); v = e && *e == '1'; } return v; }   /* C837 (#355, c837_demo.c): Driver 2's recorded traffic in the C665 demos, default OFF */
+static int s_c837_trk[4];                                  /* C837: track d = the forced-path recording (attract40N.c837.trk) */
+static int c837_live(void); static void c837_begin(int d);
 static const char* c309_path(int d) {
     static char b[512];
     const char* e = getenv("CHI_C309_DIR");                 /* test aid: a track folder (default: the package's assets/c309/) */
+    if (c837_on()) {                                         /* C837: the forced-path recording when the package has it */
+        snprintf(b, sizeof b, "%s/attract40%d.c837.trk", e && *e ? e : ASSET_ROOT "c309", d);
+        FILE* cf = fopen(b, "rb");
+        if (cf) { fclose(cf); s_c837_trk[d & 3] = 1; return b; }
+    }
+    s_c837_trk[d & 3] = 0;
     snprintf(b, sizeof b, "%s%sattract40%d.trk", e && *e ? e : ASSET_ROOT "c309", (e && *e) ? "/" : "/", d);
     return b;
 }
@@ -156,6 +165,11 @@ static void c309_player_car(const C309Trk* t) {
         if (s_cars[i].game == 2 && s_cars[i].city == (uint8_t)t->level && s_cars[i].model == (uint8_t)type) {
             s_c309_car_save = s_car_sel;
             if (s_car_sel != i) pack_select(i);
+            s_c837p_idx = -1; s_c837p_v = 0;                  /* C837 (#355): the recorded paint (c833_paint.c c837_tex_block) */
+            for (int c = 0; c837_on() && c < f[26]; c++) {
+                const uint8_t* q = f + C309_FRM_B + C309_CAR_B * c;
+                if (q[1] == 1) { s_c837p_idx = i; s_c837p_v = q[3] <= 5 ? q[3] : 0; }
+            }
             return;
         }
 }
@@ -251,23 +265,48 @@ static void c649_skid(void) {
                 spin ? "wheelspin" : "slide", (int)rear, (unsigned)out, (unsigned)psx_mod_read_word(cb + 0x1Cu));
     s_c649_skid_last = skid;
 }
+/* C829 (Infrastructure #345, user 08.12.): Driver 2's demos only in the IDLE attract demo. The main menu's Car Chases rows (Play Chase
+ * 1-4) enter the same dispatcher demo branch (mode 7, MISSION 1..4 -> 0xB4..0xB7, demo word 0x80096844 = 1) as the idle start
+ * (FRONTEND 0x801C0C74: main-menu idle counter 0x801CDE68 reaches 1500 -> 0x801C1160), so C309's pool replaced every 2nd Car Chases
+ * pick too (Play Chase 2 / 4 -> Driver 2 demo, mission 0x7C). FRONTEND's frame present calls VSync with ra & 0x1FFFFFFF = 0x001C1200
+ * on every screen: its LAST screen word 0x801CDE5C (1 = main menu) + idle counter are kept here; the pool only takes a start whose last
+ * menu frame was the main menu with the idle counter near 1500 (Driver 1's own idle rule), every other demo start (Car Chases) plays
+ * Driver 1's own chase untouched (no pool turn, no rotation step). CHI_C829=1 (default OFF until proven); CHI_C829_LOG=1 logs each
+ * decision. PS1 path: the same test in the guest pool routine (two FRONTEND words), no host data. */
+static int c829_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C829"); v = e && *e == '1'; } return v; }
+static int c829_log(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C829_LOG"); v = e && *e == '1'; } return v; }
+static uint32_t s_c829_scr = 0xFFFFFFFFu, s_c829_idle;     /* FRONTEND's last presented frame: screen word + main-menu idle counter */
+static void c829_fe_frame(struct CPUState* cpu) {
+    if ((cpu->gpr[31] & 0x1FFFFFFFu) != 0x001C1200u || psx_mod_read_word(0x80096844u) != 0u) return;
+    s_c829_scr = psx_mod_read_word(0x801CDE5Cu); s_c829_idle = psx_mod_read_word(0x801CDE68u);
+}
+static int c829_idle_start(void) { return s_c829_scr == 1u && s_c829_idle >= 1400u && s_c829_idle <= 1600u; }
 static void c309_vsync_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
     c621_engine_vol();                                        /* C621 round 6: the demo car's engine audible (CHI_C621_SND) */
     c649_skid();                                              /* C649: the demo car's skid / burnout sound (CHI_C649_SND) */
     if ((c649_on() || c665_live()) && s_c309_run >= 0 && s_c309_frame == 0 && psx_mod_read_word(0x80096844u) == 1u)
         psx_mod_write_word(0x80009010u, 0x1234u);              /* C649: Driver 2 srand(0x1234) (main.c InitGameVariables) until the first frame */
+    if (c829_on() || c829_log()) c829_fe_frame(cpu);              /* C829: remember FRONTEND's last frame (screen + idle) */
     if (psx_mod_read_word(0x80096844u) == 0u) s_c359_decided = 0;
     if ((s_c309_run >= 0 || s_c309_armed >= 0) && psx_mod_read_word(0x80096844u) == 0u) {   /* back in the menus */
         s_c309_armed = -1;
         if (s_c309_run >= 0) c309_end("menu");
         if (s_c309_car_save != -2) { if (s_car_sel != s_c309_car_save) pack_select(s_c309_car_save); s_c309_car_save = -2; }
+        s_c837p_idx = -1; s_c837p_v = 0;                       /* C837 (#355): the demo paint ends with the demo */
     }
     if (cpu->gpr[31] != 0x80050BFCu || !c309_on() || !s_slot_enabled || s_classic) return;
     if (psx_mod_read_word(0x80096844u) != 1u || s_c309_armed >= 0 || s_c309_run >= 0) return;
     uint32_t m = psx_mod_read_word(MISSION_NUMBER);
     if (m < 0xB4u || m > 0xB7u) return;                      /* Driver 1's four attract missions only (not the credits) */
     if (c359_pool_fix()) { if (s_c359_decided) return; s_c359_decided = 1; }
+    if (c829_on() || c829_log()) {                           /* C829: Car Chases rows keep Driver 1's own chase */
+        int idle = c829_idle_start();
+        if (c829_log()) { fprintf(stdout, "driver.chicago: C829 demo start mission %u: last menu screen %u idle %u now screen %u idle %u -> %s\n", (unsigned)m,
+                (unsigned)s_c829_scr, (unsigned)s_c829_idle, (unsigned)psx_mod_read_word(0x801CDE5Cu), (unsigned)psx_mod_read_word(0x801CDE68u),
+                idle ? "idle attract (pool)" : (c829_on() ? "menu pick (Driver 1's own)" : "menu pick (pool, C829 off)")); fflush(stdout); }
+        if (c829_on() && !idle) return;
+    }
     int k = s_c309_rot++;
     const char* pool = getenv("CHI_C309_POOL");
     const char* force = getenv("CHI_C309_FORCE");          /* test aid: always this Driver 2 demo (0..3) */
@@ -1435,7 +1474,7 @@ static void c309_post_physics_entry(struct CPUState* cpu, uint32_t address) {
 /* Driver 1's spawn picker: no candidates while a Driver 2 demo runs (its traffic = the puppets) */
 static void c309_pick_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
-    if (s_c309_run >= 0 && !c649_traffic_live() && !c665_live()) psx_mod_write_word(0x80096FD4u, 0u);   /* (C665: C129's traffic) */   /* (C649 TRAFFIC: Driver 2's PingIn feeds it) */
+    if (s_c309_run >= 0 && !c649_traffic_live() && (!c665_live() || c837_live())) psx_mod_write_word(0x80096FD4u, 0u);   /* (C837: the recorded traffic) */   /* (C665: C129's traffic) */   /* (C649 TRAFFIC: Driver 2's PingIn feeds it) */
 }
 /* the player car's paint (Driver 2 palette 0..4 -> Driver 1's palette word 0x80096990: 1 = base, 2..5 = variants): Driver 1
  * draws car 0 with palette word 0 (base); C204's taken-car way (c204_drawcar_entry): the word around car 0's body draw */

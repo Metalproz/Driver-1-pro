@@ -4,6 +4,8 @@ bare wheels). Checks after the Newtown load: the hook's script copy (MISSION_SAF
 no police car (model 1) on the road after DRIVE s, the log's C50 / C79 lines. FROM (default rio) = the D2 row first;
 BACKS (default 2) = triangle presses after the Day choice."""
 import os, re, struct, time
+# #353 (C842): with CHI_353_MP=1 + packaged MP sets the D2 page has "Driver 2 MP maps" before "Driver 1 cities"
+D1ROW = 5 if os.environ.get("CHI_353_MP") == "1" and any(os.environ.get("CHI_%sMP_DAY" % k) for k in ("CHI", "HAV", "VEG", "RIO")) else 4
 
 SESSION = dict(day="var_polish_cheats6_day.lev", night="var_polish_cheats6_night.lev", s4=True)
 FROM = os.environ.get("FROM", "rio")
@@ -49,7 +51,7 @@ def run(s):
     state(s, "list (page 2, cursor on the D2 row)")
     for _ in range(D2ROWS[FROM]):
         s.press("up", gap=0.6)                          # back to the first row
-    for _ in range(4):
+    for _ in range(D1ROW):
         s.press("down", gap=0.6)                        # page 2: "Driver 1 cities"
     s.press("cross", gap=1.5)
     for _ in range(5):

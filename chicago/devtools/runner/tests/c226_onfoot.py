@@ -208,7 +208,12 @@ def run_take(s):
         s.poke32(c24 + 0x114 + 4 * z, v)
     wait_frames(s, 4)
     clean = s.word(0x800A1AB0); npoly = struct.unpack("<H", s.ram(clean + 0xE, 2))[0]
-    by = s.ram(PANEL_AI + 0x96 * 24, npoly)
+    src = PANEL_AI + 0x96 * 24
+    if os.environ.get("CHI_C803") == "1":              # C803 (#322): car 24's bytes live in the C803 block (what its draw reads)
+        ls = [l for l in log_text(s).splitlines() if "C803 block at" in l]
+        if ls:
+            src = int(ls[-1].split("C803 block at ")[1].split()[0], 16) + 100
+    by = s.ram(src, npoly)
     vals = sorted(set(by))
     s.record("C226b car 24 damage bytes", detail="%d polys, values %s, nonzero %d" % (npoly, [hex(v) for v in vals], sum(1 for x in by if x)))
     n, dev = tk.dents(s, 24, 0)

@@ -51,6 +51,9 @@ static int k_door_ix(const U2Door* d) { return (int)(d - u2e2_doors); }
 static int32_t c_boat_start_z(void);
 static int32_t u2e2_iabs(int32_t v) { return v < 0 ? -v : v; }
 static int32_t u2e2_rd(uint32_t a);
+static void c789_deck_frame(void);                 /* C789 (#307, u2_c789.c): ferry 1's deck / ramps sail with it (CHI_C789) */
+static int c789_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[3][3], int32_t np[3]);
+static int c796d_owns(int* on);                    /* C796 (a) (#318, u2_c796d.c): car 0 stepped by Driver 2's physics (CHI_C796_D2PHYS) */
 /* the door slots start closed (InitDoor): rot = final, flags 0x200; called when a mission's state is new (rot 0 + flags 0) */
 static void u2e2_init_doors(void) {
     int c = u2e2_city();
@@ -242,6 +245,7 @@ static int u2e2_onboat(int c, int32_t x2, int32_t z2, int32_t* dist) {   /* even
  * (as C235's leaves) so the hook's slope is the deck's. Returns the plane (pl unchanged when not ours). */
 static int32_t s_u2e2_zb[3];
 static int s_u2e2_pdbg[3];
+static uint8_t s_u2e2_ring[16][12]; static unsigned s_u2e2_rk;   /* the answered boat planes (a ring: a query's plane stays valid) */
 static const uint8_t* u2e2_plane(const uint8_t* pl, int32_t x2, int32_t z2, int32_t vy2) {
     (void)vy2;
     int c = u2e2_city();
@@ -269,8 +273,7 @@ static const uint8_t* u2e2_plane(const uint8_t* pl, int32_t x2, int32_t z2, int3
         h = height + sn * dist / cs - lift - vy;
         b = cs * 4; cc = -sn * 4;                                /* height rises with dist */
     }
-    static uint8_t ring[16][12]; static unsigned rk;
-    uint8_t* o = ring[rk++ & 15u];
+    uint8_t* o = s_u2e2_ring[s_u2e2_rk++ & 15u];       /* C796 (#307): file scope (c796_boat_plane) */
     /* #89 r4: D2's own form - the deck height direct (d ^ 0x40000000, sdHeightOnPlane returns it as is). Round 1-3 wrote a
      * tilted plane in local coordinates ((z - 512) & 0xFFFF) + 512: at a 65536 wrap (Rio's boat crosses z 393728) the
      * hook's +32 finite difference jumped by tan(pitch) x 65536 (~1000): the cars bounced */
@@ -295,6 +298,7 @@ static void u2e2_carry(int32_t z2_before) {
         uint32_t a = U2_CAR(k);
         int32_t x = (int32_t)psx_mod_read_word(a + 0x18u), z = (int32_t)psx_mod_read_word(a + 0x20u), dist;
         int32_t bit = 1 << k;
+        {   int on0; if (k == 0 && c796d_owns(&on0)) { if (on0) now |= bit; continue; } }   /* C796 (a) (#318): its carry is inside the sim step */
         int on = (x || z) && !(k == 0 && foot) && u2e2_onboat(c, u2_to_d2(x, 0), u2_to_d2(z, 1), &dist);
         if (on) {
             now |= bit;
@@ -603,6 +607,44 @@ static uint32_t u2e2_model_ok(uint32_t id) {               /* a resident model p
 }
 /* Tanner touching a carriage (its box: TRAIN's collision box 985 x 4831 D1, centred) = killed (objcoll.c pad != 0) */
 static int s_u2e2_killed;
+/* C794 (Infrastructure #311, 04.12., user probe 70 M22: 'once the train crashes with a car, they are supposed to be swung like
+ * crashed from the train'): Driver 2 (REDRIVER2 objcoll.c CheckScenaryCollisions, original path ENABLE_GAME_FIXES 0): a car
+ * box-touching an EventCop entry with pad != 0 (the moving Vegas train) runs CarBuildingCollision and then gets
+ * linearVelocity[2] -= 700000 (ExBoxDamage = 0 before it), every frame of contact = the car is thrown along the train's travel
+ * (-z); REDRIVER2's ENABLE_GAME_FIXES moves the same 700000 into bcollide.c's strike velocity ('[A] Vegas train velocity').
+ * Ours: Driver 1 collides with the carriages as buildings (EventCop pad 1) and nothing more - cars just stop / block. CHI_C794=1
+ * (runtime, default OFF): every live car (slots 0..24, Tanner on foot excluded: he dies on contact) whose box (D1 car-car box
+ * half 186 x 520 + 40, turned by its matrix) overlaps a carriage box (TRAIN colBox half 492 x 2415 D1) gets velocity z
+ * (+0x48, same unit as D2's linearVelocity) -= 700000 x 1.32 (D1 = D2 x 1.32; not below -2 x that while still touching) and
+ * is woken (+0x108; a parked record's physics counter +10 reset, as a hit does). PS1 path: the same word
+ * writes in the guest (box test + one add per car), nothing host-only. */
+static int c794_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C794"); v = e && *e == '1'; } return v; }
+static void c794_push(int32_t tx) {
+    if (!c794_on() || !s_u2.vt_on) return;
+    static int lg = -1; if (lg < 0) { const char* e = getenv("CHI_C794_LOG"); lg = e && *e == '1'; }
+    int foot = chi_c204_u2_foot();
+    for (int k = 0; k < 25; k++) {
+        if (k == 0 && foot) continue;
+        uint32_t a = U2_CAR(k);
+        int32_t cx = u2e2_rd(a + 0x18u), cz = u2e2_rd(a + 0x20u);
+        if (!(cx | cz)) continue;
+        int32_t fx = (int16_t)psx_mod_read_half(a + 8u), fz = (int16_t)psx_mod_read_half(a + 20u);   /* forward (x, z) x 4096 */
+        int32_t ex = (labs(fx) * 560 + labs(fz) * 226) >> 12, ez = (labs(fz) * 560 + labs(fx) * 226) >> 12;   /* its half extents */
+        if (labs(cx - tx) >= 492 + ex) continue;
+        for (int c = 0; c < 9; c++) {
+            if (labs(cz - u2_to_d1(s_u2.vt_z[c], 1)) >= 2415 + ez) continue;
+            /* a parked record (state 1, Driver 1's dispatcher 0x8001A30C) gets physics only for 20 frames after its counter
+             * (record +10) was reset (a hit does that): reset it, so the train's shove moves it like a car it hit */
+            if (k >= 1 && k <= U2_NTRAFFIC && psx_mod_read_byte(U2_REC(k - 1) + 1u) == 1u) psx_mod_write_byte(U2_REC(k - 1) + 10u, 0);
+            if (u2e2_rd(a + 0x48u) > -2 * 924000)        /* (a car still held in contact is not shoved past twice D2's kick) */
+                psx_mod_write_word(a + 0x48u, (uint32_t)(u2e2_rd(a + 0x48u) - 924000));
+            if (!psx_mod_read_word(a + 0x108u)) psx_mod_write_word(a + 0x108u, 1u);
+            if (lg) fprintf(stdout, "driver.chicago: C794 f%d car %d hit by carriage %d at (%d, %d): vz -> %d\n", (int)s_u2.frame, k, c,
+                            (int)cx, (int)cz, (int)u2e2_rd(a + 0x48u));
+            break;
+        }
+    }
+}
 static int u2e2_tanner_killed(void) { return s_u2e2_killed || (s_u2.magic == U2_MAGIC && s_u2.det_kill); }   /* #89 r3: + HEY_MOMMA */
 static void u2e2_train_cop(void) {
     s_u2e2_killed = 0;
@@ -628,6 +670,7 @@ static void u2e2_train_cop(void) {
         cnt++;
     }
     psx_mod_write_word(0x800971D0u, cnt);
+    c794_push(x);                                          /* C794 (#311): cars touching the moving train are flung along it */
     if (chi_c204_u2_foot())
         for (int k = 0; k < 9; k++)
             if (labs(px - x) < 492 + 119 && labs(pz - u2_to_d1(s_u2.vt_z[k], 1)) < 2415 + 119) s_u2e2_killed = 1;
@@ -1115,6 +1158,7 @@ static void u2e2_frame(void) {
         s_u2e2_pend = 1; s_u2e2_pend_z0 = z0; s_u2e2_pend_z1 = s_u2.boat_z; }   /* #89 r4: carried after the physics */
     u2e2_boat_models();
     u2e2_boat_relink();                            /* #89 r2: the stand-in's cell object follows the boat */
+    c789_deck_frame();                             /* C789 (#307): ferry 1's deck / ramps follow it too (CHI_C789) */
     u2e2_step_heli();
     u2e2_step_train();
     {   static int fo = -1; if (fo < 0) { const char* e = getenv("CHI_U2E2_FOLLOW"); fo = e && *e == '1'; }
@@ -1181,6 +1225,7 @@ static void u2e2_after(void) {
  * RotMatrixX / Y / Z(rotation) by flags & 0x30; the stand-in is drawn with yang = finalRotation / 64 already) */
 static int u2e2_xform(uint32_t model, int32_t x, int32_t y, int32_t z, double T[3][3], int32_t np[3]) {
     if (!u2e2_on() || !s_u2_run || !u2_on() || !s_u2_guest) return 0;
+    if (model == 1484u || model == 1468u || model == 1469u || model == 1227u || model == 1228u || model == 1234u) { u2_state_load(); return c789_xform(model, x, y, z, T, np); }   /* C789 / C796 (#307) */
     int hit = -1;
     for (int k = 0; k < U2E2_NDOORS; k++) if (u2e2_doors[k].model == model) { hit = k; break; }
     if (hit < 0) {

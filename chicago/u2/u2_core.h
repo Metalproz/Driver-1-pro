@@ -69,6 +69,7 @@ enum { TGT_POINT = 1, TGT_CAR = 2, TGT_EVENT = 3, TGT_P2START = 4, TGT_MULTICAR 
 #define TIMER_PAUSED     0x4
 #define TIMER_COMPLETE_ON_OUT 0x8
 #define TIMER_BOMB_COUNTDOWN  0x10
+#define TIMER_BOMB_TRIGGERED  0x20       /* C791: dr2types.h TIMER_FLAG_BOMB_TRIGGERED (mdraw.c DrawTimer hides the timer) */
 #define MTF_BOMB_TIMER   0x1000
 #define MTF_BOMB_COUNTDOWN 0x2000
 #define MTF_COMPLETE_ON_OUT 0x4000
@@ -209,6 +210,15 @@ typedef struct U2State {
     /* C456 (#159, u2_c386.c; appended): the chase car's last heading (yaw damper), handbrake-turn frames / damped frames
      * (statistics), the thrust factor's learnt value (x 1000) */
     int32_t c456_ph, c456_hb, c456_dmp, c456_pad[5];
+    /* C791 (#310, u2_c791.c; appended): M23's bomb-car ending (mission.c SetMissionComplete with TIMER_FLAG_BOMB_COUNTDOWN ->
+     * event.c DetonatorTimer's gCurrentMissionNumber == 23 branch). c791_on = CHI_C791 (the binding sets it before every core frame);
+     * c791_t = detonator.timer (0 idle), c791_cnt = its static count, cameraDelay (delay / type), the special camera (0 none, 1 SET,
+     * 2 SET2) with camera_position x / y / z and camera_angle vx / vy (D2), rememberCameraAngle, eventHaze, Driver 1's camera height */
+    int32_t c791_on, c791_t, c791_cnt, c791_delay, c791_dtype, c791_cam, c791_cx, c791_cy, c791_cz, c791_pitch, c791_yaw,
+            c791_rax, c791_ray, c791_haze, c791_y1, c791_pad[3];
+    /* C789 (#307, u2_c789.c; appended): mission.c gStopCops {radius, pos.vx, pos.vz} (D2 units; radius 0 = none), set by a point
+     * target's TARGET_FLAG_POINT_STOP_COPS_TRIGGER (CHI_C789); u2_load zeroes it (= InitialiseMissionDefaults) */
+    int32_t c789_stop[3], c789_pad;
 } U2State;
 
 /* what the binding tells the core every frame (Driver 2 units) */

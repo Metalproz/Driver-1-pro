@@ -118,6 +118,7 @@ void AttemptUnPark(CAR_DATA * cp)
 
 int sideMul = 10;
 int c129_c576 = 0;              // [C576 #192] CHI_C576 STOP_AT_NODE approach floor gain (0 = Driver 2 exactly; plugin sets it)
+int c129_c782 = 0;              // [C782 #302] CHI_C782: CivControl's 'never unpark the cop model' on Driver 1's model index (plugin sets it)
 int c129_c576min = 24000;       // [C576 #192] its minimum (wheel_speed units, ~6 D2 units / frame)
 int c129_dnode[MAX_CARS + 2];   // [C576 #192] test aid: distToNode at the last CivAccelTrafficRules
 int c129_yobst[MAX_CARS + 2];   // [C576 #192] test aid: the car a YIELD-state car waits for (-1 none), read by the plugin log
@@ -672,7 +673,10 @@ int CivControl(CAR_DATA* cp)
 			cp->ai.c.changeLaneIndicateCount--;
 
 		if (cp->ai.c.ctrlState == CIV_AI_CTRL_PARKED && cp->ai.c.thrustState == CIV_AI_THRUST_STOP &&
-			cp->totalDamage < 4 && (cp->ap.model != 3 && (Random2(0) + (25 - cp->id) * 16 & 0xff8) == 0xf00))
+			cp->totalDamage < 4 && (cp->ap.model != (c129_c782 ? 1 : 3) && (Random2(0) + (25 - cp->id) * 16 & 0xff8) == 0xf00))
+			// [C782 #302] Driver 2's model 3 = residentCarModels[3] = the police car (civ_ai.c 3580-3581: a parked cop body never
+			// unparks); ap.model here is Driver 1's index (c129_mirror: car +2), whose police model is 1 and whose model 3 is a
+			// civilian -> with CHI_C782 the test reads Driver 1's police model (0 = the verbatim index, today's behaviour)
 		{
 			AttemptUnPark(cp);
 		}

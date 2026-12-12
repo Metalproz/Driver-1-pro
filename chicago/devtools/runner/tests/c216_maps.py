@@ -11,6 +11,8 @@ city + car (a stale address from the previous map plays other data). Default SEQ
 NOEXE=1: end-user layout (game.toml exe -> missing file: the text guard arms from the disc, as in probe folders)."""
 import os, re, json, time, struct
 from runner import session as _session
+# #353 (C842): with CHI_353_MP=1 + packaged MP sets the D2 page has "Driver 2 MP maps" before "Driver 1 cities"
+D1ROW = 5 if os.environ.get("CHI_353_MP") == "1" and any(os.environ.get("CHI_%sMP_DAY" % k) for k in ("CHI", "HAV", "VEG", "RIO")) else 4
 dt = _session.dt
 ENV = _session.probe_env()          # #50: PROBE / newest entry; RUN_ENV replaces its run_env; shell CHI_* win
 if "take" in os.environ.get("SEQ", ""): ENV["CHI_C204_TEST_BRING"] = "1111"
@@ -93,7 +95,7 @@ def menu_again(s, first, city, car=0):
     on2 = first in D2
     s.wait_city_list()                                    # C238 r2 (#55): rows by the cursor, not by press counts
     if (city in D2) != on2:
-        s.cursor_to(4 if on2 else 7, "page turn")
+        s.cursor_to(D1ROW if on2 else 7, "page turn")
         s.fe_press("cross", gap=1.5)
     rows = D2 if city in D2 else D1
     s.cursor_to(rows[city], city)

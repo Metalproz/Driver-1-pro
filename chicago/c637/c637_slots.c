@@ -141,7 +141,7 @@ static void c650_light(struct CPUState* cpu) {
     if (m < 1u || m > 4u) return;
     for (uint32_t k = 0; k < 3u; k++) psx_mod_write_byte(col + k, 0);
     static uint32_t n;
-    if (c650_log_on_() && ((++n & (n - 1u)) == 0u)) fprintf(stdout, "driver.chicago: C650 police bus light bar off: %u lights (car %u)\n", (unsigned)n, (unsigned)car);
+    if (c650_log_on_() && (++n, (n & (n - 1u)) == 0u)) fprintf(stdout, "driver.chicago: C650 police bus light bar off: %u lights (car %u)\n", (unsigned)n, (unsigned)car);
 }
 static void c637_mark(uint32_t sa, int d1, uint8_t val) {   /* the texel rects of polygon group sa into s_c637_free */
     static const uint32_t cnt[7] = { 0x10, 0x18, 0x00, 0x08, 0x30, 0x20, 0x28 }, ptr[7] = { 0x14, 0x1C, 0x04, 0x0C, 0x34, 0x24, 0x2C };

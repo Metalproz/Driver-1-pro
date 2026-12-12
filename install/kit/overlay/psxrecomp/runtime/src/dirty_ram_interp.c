@@ -221,6 +221,9 @@ uint32_t g_dirty_ram_exec_page_bitmap[DIRTY_RAM_EXEC_PAGE_BITMAP_WORDS] = {0};
 uint32_t g_dirty_ram_dispatch_pc_bitmap[DIRTY_RAM_EXEC_BITMAP_WORDS] = {0};
 
 DirtyRamBlockLogEntry g_dirty_ram_block_log[DIRTY_RAM_BLOCK_LOG_CAP] = {0};
+/* driver_personal C772 (#295): the in-use part of the always-on block log (power of two <= the array). The array is
+ * static BSS: only the pages the ring writes become resident, so a smaller in-use part = less RAM. */
+uint32_t              g_c772_block_cap = DIRTY_RAM_BLOCK_LOG_CAP;
 uint64_t              g_dirty_ram_block_log_seq = 0;
 DirtyRamFlowLogEntry  g_dirty_ram_flow_log[DIRTY_RAM_FLOW_LOG_CAP] = {0};
 uint64_t              g_dirty_ram_flow_log_seq = 0;
@@ -2966,7 +2969,7 @@ static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_
     if (!g_insn_log_frozen) {
         uint64_t s = g_dirty_ram_block_log_seq++;
         DirtyRamBlockLogEntry *e =
-            &g_dirty_ram_block_log[s & (DIRTY_RAM_BLOCK_LOG_CAP - 1u)];
+            &g_dirty_ram_block_log[s & (g_c772_block_cap - 1u)];
         e->seq    = s;
         e->target = addr;
         e->ra     = cpu->gpr[31];
@@ -4028,4 +4031,23 @@ int ls_get_func_json(char *buf, int buflen) {
     }
     p += snprintf(buf + p, buflen - p, "]}");
     return p;
+}
+
+/* driver_personal C772 (#295, optimisation): PSX_C772=1 (default OFF) trims the always-on diagnostic rings that a
+ * player never reads but that stay resident for the whole session (~300 MiB of RAM after two minutes of play):
+ * dirty-RAM block log 4M -> 128K entries (224 -> 7 MiB), audio PCM taps 95 s -> 11.9 s (4 x 16 -> 4 x 2 MiB), audio
+ * event ring 512K -> 64K entries (32 -> 4 MiB), SPU event ring 1M -> 64K entries (32 -> 2 MiB). Readers (debug server, freeze / crash dumps) see the same rings, just
+ * shorter. Called once from main() after the shipped default switches are loaded, before the first block runs.
+ * Host-only (no guest change). */
+extern void audio_trace_c772(unsigned pcm_log2, unsigned ev_log2);
+extern void spu_event_c772(unsigned log2);
+void psx_c772_startup(void)
+{
+    const char* e = getenv("PSX_C772");
+    if (!e || e[0] != '1') return;
+    if (g_c772_block_cap > (1u << 17)) g_c772_block_cap = 1u << 17;
+    audio_trace_c772(19u, 16u);
+    spu_event_c772(16u);
+    fprintf(stderr, "psxrecomp C772: diagnostic rings trimmed (block log %u entries, audio taps 2^19 frames, "
+            "audio events 2^16, SPU events 2^16)\n", g_c772_block_cap);
 }

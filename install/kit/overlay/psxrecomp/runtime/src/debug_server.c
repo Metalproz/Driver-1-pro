@@ -18,6 +18,7 @@
 #include <time.h>
 #include "host_c201.h"   /* driver_personal C205 item 0: HPROF buckets */
 #include "debug_server.h"
+extern uint32_t g_c772_block_cap;   /* driver_personal C772: in-use part of the dirty-RAM block log */
 #include "psx_bss.h"
 #include "nd_intro_ot.h"
 #include "latency_ring.h"
@@ -3079,15 +3080,20 @@ static void handle_dirty_ram_stats(int id, const char *json)
     extern uint32_t dirty_ram_text_diverged_bitmap_word(uint32_t word_index);
     extern void dirty_ram_text_exact_mismatch_stats(uint64_t *count,
                                                      uint32_t out[5]);
-    (void)json;
+    /* C809 (#335) test aid: {"min":N} lists only per-PC rows with >= N interpreted insns (the 32 KB reply otherwise
+     * truncates the table in hash order); c809_vc_hits / c809_vc_fills = PSX_C809_VCACHE verdict cache counters. */
+    long long min_insns = json ? json_get_int(json, "min", 0) : 0;
+    extern void dirty_ram_c809_vc_stats(uint64_t *hits, uint64_t *fills);
+    uint64_t vc_hits = 0, vc_fills = 0;
+    dirty_ram_c809_vc_stats(&vc_hits, &vc_fills);
 
     char buf[32 * 1024];
     int n = snprintf(buf, sizeof(buf),
-             "{\"id\":%d,\"ok\":true,\"blocks_run\":%llu,"
+             "{\"id\":%d,\"ok\":true,\"c809_vc_hits\":%llu,\"c809_vc_fills\":%llu,\"blocks_run\":%llu,"
              "\"insns_run\":%llu,\"aborts\":%llu,"
              "\"guard_yields\":%llu,\"native_handoffs\":%llu,"
              "\"dirty_bitmap\":\"0x%08X\",\"per_pc\":[",
-             id,
+             id, (unsigned long long)vc_hits, (unsigned long long)vc_fills,
              (unsigned long long)g_dirty_ram_blocks_run,
              (unsigned long long)g_dirty_ram_insns_run,
              (unsigned long long)g_dirty_ram_aborts,
@@ -3099,6 +3105,7 @@ static void handle_dirty_ram_stats(int id, const char *json)
     for (int i = 0; i < DIRTY_RAM_PC_TABLE_SIZE; i++) {
         DirtyRamPcEntry *e = &g_dirty_ram_pc_table[i];
         if (e->pc == 0 || e->hits == 0) continue;
+        if (min_insns > 0 && (long long)e->insns < min_insns) continue;
         n += snprintf(buf + n, sizeof(buf) - n,
                       "%s{\"pc\":\"0x%08X\",\"hits\":%llu,\"insns\":%llu,"
                       "\"entries\":%llu}",
@@ -3193,10 +3200,10 @@ static void handle_dirty_block_log(int id, const char *json)
     if (json_get_str(json, "target_hi", buf, sizeof(buf))) target_hi = hex_to_u32(buf);
     int count = json_get_int(json, "count", 256);
     if (count < 1) count = 1;
-    if (count > (int)DIRTY_RAM_BLOCK_LOG_CAP) count = DIRTY_RAM_BLOCK_LOG_CAP;
+    if (count > (int)g_c772_block_cap) count = (int)g_c772_block_cap;
 
     uint64_t total = g_dirty_ram_block_log_seq;
-    uint64_t avail = (total < DIRTY_RAM_BLOCK_LOG_CAP) ? total : DIRTY_RAM_BLOCK_LOG_CAP;
+    uint64_t avail = (total < g_c772_block_cap) ? total : g_c772_block_cap;
     uint64_t scan_start = (total > avail) ? (total - avail) : 0;
 
     /* Generous response buffer — 16K log entries * ~96 chars/entry < 2 MB. */
@@ -3218,7 +3225,7 @@ static void handle_dirty_block_log(int id, const char *json)
     for (uint64_t i = 0; i < avail && emitted < count; i++) {
         uint64_t seq = total - 1 - i;
         DirtyRamBlockLogEntry *e =
-            &g_dirty_ram_block_log[seq & (DIRTY_RAM_BLOCK_LOG_CAP - 1u)];
+            &g_dirty_ram_block_log[seq & (g_c772_block_cap - 1u)];
         if (e->target < target_lo || e->target >= target_hi) continue;
         if (pos > BUF_SZ - 256) break;
         pos += snprintf(out + pos, BUF_SZ - pos,
@@ -3359,12 +3366,12 @@ static void handle_dirty_block_dump_file(int id, const char *json)
     FILE *f = fopen(path, "w");
     if (!f) { send_fmt("{\"id\":%d,\"ok\":false,\"error\":\"open failed\"}\n", id); return; }
     uint64_t total = g_dirty_ram_block_log_seq;
-    uint64_t avail = (total < DIRTY_RAM_BLOCK_LOG_CAP) ? total : DIRTY_RAM_BLOCK_LOG_CAP;
+    uint64_t avail = (total < g_c772_block_cap) ? total : g_c772_block_cap;
     fputc('[', f);
     int first = 1, count = 0;
     for (uint64_t s = total - avail; s < total; s++) {
         DirtyRamBlockLogEntry *e =
-            &g_dirty_ram_block_log[s & (DIRTY_RAM_BLOCK_LOG_CAP - 1u)];
+            &g_dirty_ram_block_log[s & (g_c772_block_cap - 1u)];
         fprintf(f,
             "%s{\"seq\":%llu,\"target\":\"0x%08X\",\"ra\":\"0x%08X\","
             "\"a0\":\"0x%08X\",\"a1\":\"0x%08X\",\"a2\":\"0x%08X\",\"a3\":\"0x%08X\","
@@ -5488,6 +5495,44 @@ static void handle_pgxp(int id, const char *json)
     int cm = json_get_int(json, "cpu_mode", -1);
     if (cm >= 0)
         pgxp_set_cpu_mode(cm != 0);
+    /* driver_personal C781 (#298) test aid: same-session A/B of PSX_C781 ({"c781":0|1}) */
+    int c781 = json_get_int(json, "c781", -1);
+    if (c781 >= 0) {
+        extern void c781_set(int on);
+        c781_set(c781 != 0);
+    }
+    /* driver_personal C809 (#328) test aid: same-session A/B of PSX_C809_PGXP ({"c809":0|1}) */
+    /* C809 (#335) test aid: live A/B of PSX_C809_VAR ({"c809var":0|1}) and PSX_C809_VCACHE ({"c809vc":0|1}) */
+    {
+        int v = json_get_int(json, "c809var", -1), c = json_get_int(json, "c809vc", -1);
+        extern void dirty_ram_c809_var_set(int on);
+        extern void dirty_ram_c809_vc_set(int on);
+        if (v >= 0) dirty_ram_c809_var_set(v != 0);
+        if (c >= 0) dirty_ram_c809_vc_set(c != 0);
+    }
+    int c809 = json_get_int(json, "c809", -1);
+    if (c809 >= 0) {
+        extern void c809_pgxp_set(int on);
+        c809_pgxp_set(c809 != 0);
+    }
+    /* driver_personal C806 (#326) test aid: same-session A/B of PSX_C806 ({"c806":0|1}; present path, Vulkan + OpenGL) */
+    int c806 = json_get_int(json, "c806", -1);
+    if (c806 >= 0) {
+        extern void c806_set(int on);
+        c806_set(c806);
+    }
+    /* driver_personal C831 (#347) test aid: same-session A/B of PSX_C831_TEXFOOT ({"c831":v}, see gpu.c c831_mode) */
+    int c831 = json_get_int(json, "c831", -1);
+    if (c831 >= 0) {
+        extern void c831_set(int v);
+        c831_set(c831);
+    }
+    /* driver_personal C802 (#321) test aid: same-session A/B of PSX_C802 ({"c802":0|1}) */
+    int c802 = json_get_int(json, "c802", -1);
+    if (c802 >= 0) {
+        extern void c802_set(int on);
+        c802_set(c802 != 0);
+    }
     /* tolerance is fractional (sub-pixel), so scan it directly — json_get_int
      * would truncate 0.5 to 0. */
     const char *p = strstr(json, "\"tolerance\"");
@@ -13514,8 +13559,8 @@ void debug_server_freeze_dump_dirty_block_json(FILE *f, uint32_t max_count)
     if (!f) { return; }
 
     uint64_t total = g_dirty_ram_block_log_seq;
-    uint64_t avail = (total < (uint64_t)DIRTY_RAM_BLOCK_LOG_CAP)
-                     ? total : (uint64_t)DIRTY_RAM_BLOCK_LOG_CAP;
+    uint64_t avail = (total < (uint64_t)g_c772_block_cap)
+                     ? total : (uint64_t)g_c772_block_cap;
     uint64_t want  = ((uint64_t)max_count < avail) ? (uint64_t)max_count : avail;
     uint64_t start = total - want;
 
@@ -13523,7 +13568,7 @@ void debug_server_freeze_dump_dirty_block_json(FILE *f, uint32_t max_count)
     int first = 1;
     for (uint64_t s = start; s < total; s++) {
         const DirtyRamBlockLogEntry *e =
-            &g_dirty_ram_block_log[s & (DIRTY_RAM_BLOCK_LOG_CAP - 1u)];
+            &g_dirty_ram_block_log[s & (g_c772_block_cap - 1u)];
         if (e->seq != s) { continue; }
         fprintf(f,
             "%s{\"seq\":%llu,\"target\":\"0x%08X\",\"ra\":\"0x%08X\","

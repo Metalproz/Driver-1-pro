@@ -1,0 +1,71 @@
+--- a/psxrecomp/runtime/src/gpu.c
++++ b/psxrecomp/runtime/src/gpu.c
+@@ -3925,6 +3925,39 @@
+ }
+ 
+ /* Execute textured quad (GP0 0x2C-0x2F) */
++
++/* driver_personal C802 (Infrastructure #321, user probe 73 05.12.: 'the walls ... look like blocks ... also cars'): a textured
++ * quad whose four INTEGER corners happen to form an axis-aligned rectangle with matching UVs took the 2D rect fast path below
++ * (gr_draw_textured_rect*: integer corners, affine, no PGXP), while its neighbours (same wall, one corner off by a pixel) went
++ * through prepare_precise_triangle with sub-pixel corners + perspective UVs. Driver 1 builds near walls / facades from grids of
++ * small screen-aligned quads (a wall seen head-on: ~1 in 6 cells), so with Steady 3D precise (C781: 0.1 % -> 96 %) every
++ * rect-path cell sat up to 1 px off its neighbours: see-through cracks along the cell borders (sky / buildings behind) and the
++ * texture jumping from cell to cell = 'blocks'. In both renderers (OpenGL showed the same cracks); before C781 almost every
++ * vertex was native, so both paths agreed. PSX_C802=1 (default OFF): a quad whose four corners are all PGXP-precise (projected
++ * 3D vertices; measured Miami: 96-98 % of the rect-path cells; HUD / flare sprites have 0-3 precise corners and keep the rect
++ * path) skips the rect fast path and is drawn as its two precise triangles like its neighbours (test aid PSX_C802_MIN=1..4).
++ * Host-only (upscaled precise positions; the 1x raster / guest VRAM are unchanged). */
++static int s_c802 = -1;
++static int c802_on(void) {
++    if (s_c802 < 0) { const char *e = getenv("PSX_C802"); s_c802 = (e && e[0] == '1'); }
++    return s_c802;
++}
++void c802_set(int on) { s_c802 = on ? 1 : 0; }   /* test aid (debug server 'pgxp' {"c802":k}) */
++static int c802_quad_precise(const int idx[4]) {
++    static int mn = -1;
++    if (mn < 0) { const char *e = getenv("PSX_C802_MIN"); mn = (e && *e) ? atoi(e) : 4; if (mn < 1) mn = 1; if (mn > 4) mn = 4; }
++    if (!gte_geometry_correction_enabled()) return 0;
++    int n = 0;
++    for (int i = 0; i < 4; i++) {
++        uint32_t word = gp0_cmd_buf[idx[i]];
++        int32_t raw_x, raw_y, px, py; uint16_t sz;
++        parse_vertex(word, &raw_x, &raw_y);
++        uint32_t addr = (gp0_cmd_source_addr == 0xFFFFFFFFu) ? 0xFFFFFFFFu : gp0_cmd_source_addr + (uint32_t)idx[i] * 4u;
++        if (pgxp_get_precise_vertex(addr, word, raw_x, raw_y, &px, &py, &sz) != PGXP_SRC_NATIVE) n++;
++        else if (n + (3 - i) < mn) return 0;   /* cannot reach the minimum any more */
++    }
++    return n >= mn;
++}
+ static void gp0_exec_textured_quad(void) {
+     uint32_t color24 = gp0_cmd_buf[0] & 0xFFFFFFu;
+     int semi_trans = (gp0_cmd_buf[0] >> 25) & 1;
+@@ -3969,10 +4002,12 @@
+ 
+     setup_textured_draw(color24, semi_trans, raw_texture);
+ 
++    static const int c802_idx[4] = { 1, 3, 5, 7 };
+     if (vy[0] == vy[1] && vy[2] == vy[3] &&
+         vx[0] == vx[2] && vx[1] == vx[3] &&
+         u[0] == u[2] && u[1] == u[3] &&
+-        v[0] == v[1] && v[2] == v[3]) {
++        v[0] == v[1] && v[2] == v[3] &&
++        !(c802_on() && c802_quad_precise(c802_idx))) {   /* C802: projected quads keep the precise triangle path */
+         int x = vx[0] < vx[1] ? vx[0] : vx[1];
+         int y = vy[0] < vy[2] ? vy[0] : vy[2];
+         int w = vx[0] < vx[1] ? vx[1] - vx[0] : vx[0] - vx[1];
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -5495,6 +5495,12 @@
+         extern void c781_set(int on);
+         c781_set(c781 != 0);
+     }
++    /* driver_personal C802 (#321) test aid: same-session A/B of PSX_C802 ({"c802":0|1}) */
++    int c802 = json_get_int(json, "c802", -1);
++    if (c802 >= 0) {
++        extern void c802_set(int on);
++        c802_set(c802 != 0);
++    }
+     /* tolerance is fractional (sub-pixel), so scan it directly — json_get_int
+      * would truncate 0.5 to 0. */
+     const char *p = strstr(json, "\"tolerance\"");

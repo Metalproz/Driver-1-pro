@@ -62,6 +62,22 @@ static int c530_on(void) { static int v = -1; if (v < 0) { const char* e = geten
  * too (0x80096878 = U2's gStopPadReads word, as u2_cutplay.c; put back when the event ends). PS1 (M8): guest words. */
 static int c605_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C605"); v = e && *e == '1'; } return v; }
 static const int32_t c605_hack6[3] = { -453975, 429, -127175 };   /* HavanaCameraHack[6] */
+/* C784 (Infrastructure #303, 03.12., user probe 70 snap 230137: 'once I got into the car there is supposed to be a camera position at
+ * the bottom before transitioning to the next one; the first one is missing'): Take a Ride M53's main thread runs TriggerEvent(4)
+ * alone (no SetCameraEvent) once the player is in the Mini; event.c TriggerEvent case 4 (GameLevel 1, stage != 0) =
+ * SetSpecialCamera(SPECIAL_CAMERA_WAIT, 0) + event[1].node++ + events.cameraEvent = &event[1] AT ONCE. camera.c InitCamera places
+ * no camera while events.cameraEvent != NULL (only BuildWorldMatrix): Driver 2's camera stays where it was at the bottom of the
+ * shaft for cameraDelay's 100 frames and watches the Mini rise; StepEvents then runs SetSpecialCamera(type 1 = SET2, 1) =
+ * HavanaCameraHack[6] / y -500 at the top (C605), and StepFromToEvent's stop runs RESET. Ours (C605) let Driver 1's chase camera
+ * follow the Mini up for the 100 frames (the first view missing) and fired SET2 one frame early (the WAIT counted down on its own
+ * trigger frame). CHI_C784=1 (runtime, default OFF, with CHI_C529 / CHI_C605): the WAIT holds Driver 1's camera (mode 5, no
+ * tracking) at its position and angles of the trigger frame, SET2 after 100 whole frames, and SET2 / RESET keep the camera saved
+ * at the WAIT (RESET puts back the chase mode the player had). Once per level like Driver 2 (the main thread passes once).
+ * PS1 (M8): guest words (the C528 state block). With C784 the C604 lair (CHI_C604_LAIR, run earlier in the frame from the old
+ * camera) is evaluated again after a camera-event write, as Driver 2's Havana3DOcclusion reads the frame's own camera: at the cut
+ * from the bottom (deep: no sky) to SET2 at the top the first frame kept the hall's old pixels where the sky goes (seq +103). */
+static int c784_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C784"); v = e && *e == '1'; } return v; }
+static void c604_lair_frame(void);                              /* chicago/c604/c604_lair.c (same unit, included after) */
 static int c528_crowd_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C528_CROWD"); v = !(e && *e == '0'); } return v; }
 
 /* ---- C530: gTannerActionNeeded of this game frame (the U2 core's mission points + the free-roam points below) ---- */
@@ -123,6 +139,7 @@ typedef struct {
     int32_t lift_y, lift_node, lift_timer;                      /* Havana: event[1] LIFT (position.vy, node index, timer) */
     int32_t cam_wait, hav_first;                                /* SPECIAL_CAMERA_WAIT delay; doneFirstHavanaCameraHack */
     int32_t c605_set2, c605_pads;                               /* C605: the delayed SET is SET2; 0x80096878 set by us */
+    int32_t c784_frz;                                           /* C784: the WAIT's frozen camera saved in cam_save (1) */
 } C528State;
 static uint32_t s528_guest;
 static C528State s528;
@@ -363,22 +380,40 @@ static void c528_camera(const C528City* c) {
     if (s528.cam == 4 && --s528.cam_wait <= 0) { s528.cam = 1; s528.c605_set2 = c605_on() && c->city == D2C_HAVANA; }   /* SPECIAL_CAMERA_WAIT: cameraDelay 100 -> type 1 (C605: = SET2) */
     if (psx_mod_read_byte(0x80096899u) != 0u) {                 /* a replay: Driver 1's replay camera (Driver 2 NoPlayerControl) */
         if (s528.cam == 1) { s528.cam = 2; if (c->city == D2C_HAVANA && !s528.c605_set2) s528.hav_first = s528.hav_first ? 2 : 1; }
-        if (s528.cam == 3) s528.cam = 0;
+        if (s528.cam == 3) { s528.cam = 0; s528.c784_frz = 0; }
+        return;
+    }
+    if (s528.cam == 4 && c784_on() && c->city == D2C_HAVANA) {  /* C784: events.cameraEvent set, InitCamera idle = the camera stays */
+        if (!s528.c784_frz) {
+            s528.c784_frz = 1;
+            s528.cam_save[0] = psx_mod_read_byte(KP_MODE); s528.cam_save[1] = psx_mod_read_byte(KP_TRACK);
+            for (uint32_t k = 0; k < 3u; k++) s528.cam_save[2 + k] = (int32_t)psx_mod_read_word(KP_POS + 4u * k);
+            for (uint32_t k = 0; k < 3u; k++) s528.cam_save[5 + k] = (int16_t)psx_mod_read_half(KP_ANG + 2u * k);
+            fprintf(stdout, "driver.chicago: C784 f%d SPECIAL_CAMERA_WAIT: camera held at the bottom (%d %d %d, angle %d %d) for %d frames\n",
+                    (int)s528.last_fc, (int)s528.cam_save[2], (int)s528.cam_save[3], (int)s528.cam_save[4], (int)s528.cam_save[5],
+                    (int)s528.cam_save[6], (int)s528.cam_wait);
+        }
+        u2kp_code(1);                                           /* mode 5 at the saved spot, no tracking (BuildWorldMatrix only) */
+        psx_mod_write_byte(KP_MODE, 5); psx_mod_write_byte(KP_TRACK, 0);
+        for (uint32_t k = 0; k < 3u; k++) psx_mod_write_word(KP_POS + 4u * k, (uint32_t)s528.cam_save[2 + k]);
+        for (uint32_t k = 0; k < 3u; k++) psx_mod_write_half(KP_ANG + 2u * k, (uint16_t)s528.cam_save[5 + k]);
         return;
     }
     if (s528.cam == 1) {
         if (c->city == D2C_HAVANA && !s528.c605_set2) s528.hav_first = s528.hav_first ? 2 : 1;                     /* cameraDelay: SET on the next frame (C605: SET2 leaves doneFirst) */
         s528.cam = 2;
-        s528.cam_save[0] = psx_mod_read_byte(KP_MODE); s528.cam_save[1] = psx_mod_read_byte(KP_TRACK);
-        for (uint32_t k = 0; k < 3u; k++) s528.cam_save[2 + k] = (int32_t)psx_mod_read_word(KP_POS + 4u * k);
-        for (uint32_t k = 0; k < 3u; k++) s528.cam_save[5 + k] = (int16_t)psx_mod_read_half(KP_ANG + 2u * k);
+        if (!s528.c784_frz) {                                   /* C784: SET2 after the WAIT keeps the camera saved at the WAIT */
+            s528.cam_save[0] = psx_mod_read_byte(KP_MODE); s528.cam_save[1] = psx_mod_read_byte(KP_TRACK);
+            for (uint32_t k = 0; k < 3u; k++) s528.cam_save[2 + k] = (int32_t)psx_mod_read_word(KP_POS + 4u * k);
+            for (uint32_t k = 0; k < 3u; k++) s528.cam_save[5 + k] = (int16_t)psx_mod_read_half(KP_ANG + 2u * k);
+        }
         fprintf(stdout, "driver.chicago: C528 f%d camera event on (door %d): camera at the CameraHack\n", (int)s528.last_fc, s528.cam_door);
     }
     if (s528.cam == 3) {                                        /* SPECIAL_CAMERA_RESET */
         psx_mod_write_byte(KP_MODE, (uint8_t)s528.cam_save[0]); psx_mod_write_byte(KP_TRACK, (uint8_t)s528.cam_save[1]);
         psx_mod_write_half(KP_ANG + 2u, (uint16_t)s528.cam_save[6]);
         u2kp_code(0);
-        s528.cam = 0; s528.c605_set2 = 0;
+        s528.cam = 0; s528.c605_set2 = 0; s528.c784_frz = 0;
         fprintf(stdout, "driver.chicago: C528 f%d camera event off (the door is open): the camera back, pads on\n", (int)s528.last_fc);
         return;
     }
@@ -486,7 +521,7 @@ static void c528_event(const C528City* c, int i) {
     if (i < 0 || i >= 10) return;
     if (c->city == D2C_HAVANA && i == 4) {                      /* event.c TriggerEvent(4), GameLevel 1: the lift */
         if (s528.stage[4] != 0) {                               /* SetSpecialCamera(SPECIAL_CAMERA_WAIT) + node++ */
-            s528.cam = 4; s528.cam_wait = 100;
+            s528.cam = 4; s528.cam_wait = c784_on() ? 101 : 100;   /* C784: StepEvents counts from the next frame (100 whole frames) */
             s528.lift_node = 1;
         }
         s528.lift_timer = 0;
@@ -603,6 +638,7 @@ static void c528_frame(void) {
     }
     c528_car(c, m, px, pz);
     c528_camera(c);
+    if (c784_on() && s528.cam) c604_lair_frame();              /* C784: the lair from this frame's camera (Havana3DOcclusion) */
     {   /* test aid CHI_C528_TEST_CAM=1 (runner only, never in a probe): Driver 1's camera held at the city's CameraHack the whole
          * time (the camera event's own view before / after the trigger); its door's object logged once */
         static int tc = -1; if (tc < 0) { const char* e = getenv("CHI_C528_TEST_CAM"); tc = e && *e == '1'; }

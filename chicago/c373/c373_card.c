@@ -21,6 +21,7 @@ static int c373_on(void) {
     if (on < 0) { const char* e = getenv("CHI_C373"); on = !(e && *e == '0'); }
     return on;
 }
+const uint16_t* gpu_c777_rect(int x, int y, int w, int h);   /* C777 (#297, runtime gpu_render.c) */
 static uint16_t s_c373_clut[16];
 static uint32_t s_c373_word = 0xFFFFFFFFu, s_c373_fixes;
 static int s_c373_in;
@@ -29,14 +30,20 @@ static void c373_vsync_entry(struct CPUState* cpu, uint32_t address) {
     if (cpu) c722_card_vsync(cpu->gpr[31], cpu->gpr[4]);                          /* C722 (#271, default OFF) */
     if (!c373_on() || !cpu) return;
     if (psx_mod_read_word(0x800967C8u) != 0u || !psx_mod_game_started()) { s_c373_word = 0xFFFFFFFFu; s_c373_in = 0; return; }
-    uint16_t* v = gpu_get_vram_ptr();
-    if (!v) return;
     uint32_t w = psx_mod_read_word(0x80097684u) & 0xFFFFu;
     int x = (int)(w & 0x3Fu) * 16, y = (int)(w >> 6) & 511;
-    if (x + 16 > 1024) return;
-    const uint16_t* row = v + (size_t)y * 1024u + (size_t)x;
     uint32_t ra = cpu->gpr[31] & 0x1FFFFFFFu;
-    if (ra >= 0x000E6600u && ra < 0x000F3000u) {                   /* the card screen: MCARD.BIN's own VSync calls */
+    int card = ra >= 0x000E6600u && ra < 0x000F3000u;
+    /* C777 (#297, PSX_C777, default OFF): outside the card screen the row comes from its copy, which the runtime re-reads
+     * (with the fence) only after a VRAM write that may touch it; the card screen (it writes VRAM) keeps the fenced pointer. */
+    const uint16_t* row = (!card && x + 16 <= 1024) ? gpu_c777_rect(x, y, 16, 1) : NULL;
+    if (!row) {
+        uint16_t* v = gpu_get_vram_ptr();
+        if (!v) return;
+        if (x + 16 > 1024) return;
+        row = v + (size_t)y * 1024u + (size_t)x;
+    }
+    if (card) {                                                      /* the card screen: MCARD.BIN's own VSync calls */
         if (w != s_c373_word) return;                                /* no copy of this level's CLUT (yet) */
         if (memcmp(row, s_c373_clut, sizeof s_c373_clut) != 0) {
             vram_put(x, y, 16, 1, s_c373_clut);

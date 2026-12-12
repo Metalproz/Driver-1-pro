@@ -1,0 +1,211 @@
+diff -ru --strip-trailing-cr a/psxrecomp/runtime/shaders/aa.comp b/psxrecomp/runtime/shaders/aa.comp
+--- a/psxrecomp/runtime/shaders/aa.comp
++++ b/psxrecomp/runtime/shaders/aa.comp
+@@ -17,6 +17,8 @@
+     ivec2 dst_size;
+     int   mode;
+     int   linear;      /* the present's filter: 0 = nearest (keep the rendered pixel grid), 1 = linear */
++    float span;        /* C806: FXAA search span in rendered px (mode 1 / 3); 0 = the C598 default 8 */
++    float thr;         /* C806: FXAA relative edge threshold; 0 = the C598 default 0.125 */
+ } pc;
+ 
+ vec3 tap(vec2 p) {                                                 /* p in image pixels, kept inside the shown rect */
+@@ -26,13 +28,14 @@
+ float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
+ 
+ vec3 fxaa(vec2 p) {
+-    const float REDUCE_MIN = 1.0 / 128.0, REDUCE_MUL = 1.0 / 8.0, SPAN_MAX = 8.0;
++    const float REDUCE_MIN = 1.0 / 128.0, REDUCE_MUL = 1.0 / 8.0;
++    float SPAN_MAX = pc.span > 0.0 ? pc.span : 8.0;
+     vec3 cNW = tap(p + vec2(-1.0, -1.0)), cNE = tap(p + vec2(1.0, -1.0));
+     vec3 cSW = tap(p + vec2(-1.0, 1.0)),  cSE = tap(p + vec2(1.0, 1.0)), cM = tap(p);
+     float lNW = luma(cNW), lNE = luma(cNE), lSW = luma(cSW), lSE = luma(cSE), lM = luma(cM);
+     float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
+     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
+-    if (lMax - lMin < max(0.0312, lMax * 0.125)) return cM;          /* no edge here: the picture as rendered */
++    if (lMax - lMin < max(0.0312, lMax * (pc.thr > 0.0 ? pc.thr : 0.125))) return cM;          /* no edge here: the picture as rendered */
+     vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
+     float red = max((lNW + lNE + lSW + lSE) * (0.25 * REDUCE_MUL), REDUCE_MIN);
+     float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
+@@ -62,6 +65,20 @@
+     vec3 c;
+     if (pc.mode == 2) {
+         c = box(vec2(o));
++    } else if (pc.mode == 3) {
++        /* driver_personal C806 (#326): FXAA on the RENDERED pixel grid, then scaled to the window (the C598 mode-1 path ran
++         * it per window pixel on bilinear in-between samples: every window pixel picked its own edge direction from
++         * blurred neighbours and smeared tiny far detail (distant cars) along it). Linear present = bilinear blend of
++         * the four rendered pixels' FXAA results; nearest = the covering rendered pixel's result. */
++        vec2 p = pc.src_org + (vec2(o) + 0.5) * pc.src_size / vec2(pc.dst_size);
++        if (pc.linear == 0) {
++            c = fxaa(floor(p) + 0.5);
++        } else {
++            vec2 q = p - 0.5, b = floor(q), f = q - b;
++            vec3 c00 = fxaa(b + vec2(0.5, 0.5)), c10 = fxaa(b + vec2(1.5, 0.5));
++            vec3 c01 = fxaa(b + vec2(0.5, 1.5)), c11 = fxaa(b + vec2(1.5, 1.5));
++            c = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
++        }
+     } else {
+         vec2 p = pc.src_org + (vec2(o) + 0.5) * pc.src_size / vec2(pc.dst_size);
+         if (pc.linear == 0) p = floor(p) + 0.5;                    /* nearest look: one result per rendered pixel */
+diff -ru --strip-trailing-cr a/psxrecomp/runtime/src/debug_server.c b/psxrecomp/runtime/src/debug_server.c
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -5501,6 +5501,12 @@
+         extern void c809_pgxp_set(int on);
+         c809_pgxp_set(c809 != 0);
+     }
++    /* driver_personal C806 (#326) test aid: same-session A/B of PSX_C806 ({"c806":0|1}; present path, Vulkan + OpenGL) */
++    int c806 = json_get_int(json, "c806", -1);
++    if (c806 >= 0) {
++        extern void c806_set(int on);
++        c806_set(c806);
++    }
+     /* driver_personal C802 (#321) test aid: same-session A/B of PSX_C802 ({"c802":0|1}) */
+     int c802 = json_get_int(json, "c802", -1);
+     if (c802 >= 0) {
+diff -ru --strip-trailing-cr a/psxrecomp/runtime/src/gpu.c b/psxrecomp/runtime/src/gpu.c
+--- a/psxrecomp/runtime/src/gpu.c
++++ b/psxrecomp/runtime/src/gpu.c
+@@ -3943,6 +3943,14 @@
+     return s_c802;
+ }
+ void c802_set(int on) { s_c802 = on ? 1 : 0; }   /* test aid (debug server 'pgxp' {"c802":k}) */
++/* driver_personal C806 (#326): present-path fix switch for both renderers (gpu_vk_renderer.c aa / gpu_gl_renderer.c present box):
++ * PSX_C806=1 (runtime, default OFF); test aid TCP pgxp {"c806":0|1}. */
++static int s_c806 = -1;
++int c806_on(void) {
++    if (s_c806 < 0) { const char *e = getenv("PSX_C806"); s_c806 = (e && *e && *e != '0') ? 1 : 0; }
++    return s_c806;
++}
++void c806_set(int on) { s_c806 = on > 0 ? on : 0; }   /* > 1 = variant (test aid) */
+ static int c802_quad_precise(const int idx[4]) {
+     static int mn = -1;
+     if (mn < 0) { const char *e = getenv("PSX_C802_MIN"); mn = (e && *e) ? atoi(e) : 4; if (mn < 1) mn = 1; if (mn > 4) mn = 4; }
+diff -ru --strip-trailing-cr a/psxrecomp/runtime/src/gpu_gl_renderer.c b/psxrecomp/runtime/src/gpu_gl_renderer.c
+--- a/psxrecomp/runtime/src/gpu_gl_renderer.c
++++ b/psxrecomp/runtime/src/gpu_gl_renderer.c
+@@ -918,6 +918,20 @@
+     "void main(){\n"
+     "  vec2 uv = v_uv;\n"
+     "  if (u_sharp == 2) { frag = bicubic(uv); return; }\n"
++    /* driver_personal C806 (#326): a minified present (internal image larger than the window, e.g. 4x into 1280..1480 px)
++     * averages every window pixel's footprint (<= 4 x 4 taps) instead of one linear / nearest tap that skips rendered
++     * columns (far detail broken up / shimmering). u_sharp_scale = window px per source px here. */
++    "  if (u_sharp == 3) {\n"
++    "    vec2 r = 1.0 / max(u_sharp_scale, vec2(0.001));\n"
++    "    vec2 n = clamp(ceil(r), vec2(1.0), vec2(4.0));\n"
++    "    vec2 st = r / n; vec2 c = uv * u_tex_size;\n"
++    "    vec2 lo = min(u_uv_rect.xy, u_uv_rect.zw), hi = max(u_uv_rect.xy, u_uv_rect.zw);\n"
++    "    vec4 acc = vec4(0.0);\n"
++    "    for (int j = 0; j < 4; j++) { if (float(j) >= n.y) break;\n"
++    "      for (int i = 0; i < 4; i++) { if (float(i) >= n.x) break;\n"
++    "        acc += texture(u_tex, clamp((c - 0.5 * r + (vec2(float(i), float(j)) + 0.5) * st) / u_tex_size, lo, hi)); } }\n"
++    "    frag = acc / (n.x * n.y); return;\n"
++    "  }\n"
+     "  if (u_sharp == 1) {\n"
+     "    vec2 scale = max(u_sharp_scale, vec2(1.0));\n"
+     "    vec2 texel = uv * u_tex_size;\n"
+@@ -4139,6 +4153,13 @@
+     /* The rasterized path already renders at the internal scale, so it has no
+      * low-res source to reconstruct — keep the plain sample. */
+     present_set_sharp(0, 0, 0, 0, 0);
++    {   /* driver_personal C806 (#326): the hi-res VRAM texture (native units x s_scale texels) minified into the window ->
++         * box average; u_tex_size = real texels, u_sharp_scale = window px per real texel */
++        extern int c806_on(void);
++        int S = s_scale > 0 ? s_scale : 1;
++        if (c806_on() && tex == s_hr_tex && w > 0 && h > 0 && lw > 0 && lh > 0 && (w * S > lw || h * S > lh))
++            present_set_sharp(3, tex_w * S, tex_h * S, (int)((int64_t)lw * tex_w / w), (int)((int64_t)lh * tex_h / h));
++    }
+     /* Half-texel inset: with GL_LINEAR, corner-mapped UVs make the outermost
+      * dest pixels blend the border texel with VRAM outside the content rect
+      * (visible edge stripe with AA on). Center-mapped UVs keep edge samples
+diff -ru --strip-trailing-cr a/psxrecomp/runtime/src/gpu_vk_renderer.c b/psxrecomp/runtime/src/gpu_vk_renderer.c
+--- a/psxrecomp/runtime/src/gpu_vk_renderer.c
++++ b/psxrecomp/runtime/src/gpu_vk_renderer.c
+@@ -2451,7 +2451,35 @@
+     }
+     return s_c598_req;
+ }
+-typedef struct { float src_org[2], src_size[2], inv_img[2]; int dst_size[2]; int mode, linear; } AaPush;   /* 40 bytes */
++typedef struct { float src_org[2], src_size[2], inv_img[2]; int dst_size[2]; int mode, linear; float span, thr; } AaPush;   /* 48 bytes */
++/* driver_personal C806 (Infrastructure #326, user probe 74 06.12. 'the cars in the distance still show distorted'): two present
++ * faults that smear / break small far detail (distant cars most), both in OUR Vulkan present (Beetle / the guest frame clean):
++ *   (a) C598 'Smooth edges' (FXAA, mode 1) ran per WINDOW pixel on bilinear in-between samples of the rendered image, with an
++ *       8-px search span: each window pixel chose its own edge direction from blurred neighbours, and tiny high-contrast detail
++ *       (a far car: windows, chrome, wheels) was dragged up to 4 rendered px along it = melted / hairy far cars. Fix: FXAA on
++ *       the rendered pixel grid, then scaled (aa.comp mode 3), search span PSX_C806_SPAN (default 2 rendered px),
++ *       edge threshold PSX_C806_THR (default 0.25 of the local max luma; C598: 0.125) so texture detail is left as drawn.
++ *   (b) an internal image LARGER than the window (4x = 2048 x 960 into a 1280..1480 px wide window) was shrunk by the plain
++ *       2-tap linear / nearest blit: whole rendered columns were skipped = thin far detail broken up / shimmering. Fix: the
++ *       box resolve (aa.comp mode 2, the supersampling path) whenever the shown rect is minified; FXAA is not needed then.
++ * PSX_C806=1 (runtime, default OFF; test aid TCP pgxp {"c806":0|1}). Host-only (present path; guest VRAM unchanged). */
++extern int c806_on(void);   /* gpu.c (always built; OpenGL uses it too) */
++static float c806_span(void) {
++    static float sp = -1.0f;
++    if (sp < 0.0f) { const char *e = getenv("PSX_C806_SPAN"); sp = (e && *e) ? (float)atof(e) : 2.0f; if (sp < 0.0f || sp > 8.0f) sp = 2.0f; }
++    int v = c806_on();                      /* test aid: pgxp {"c806":v}, v > 1 = (span << 4) | (thr*256 << 8) | fx */
++    return v > 1 && ((v >> 4) & 15) ? (float)((v >> 4) & 15) : sp;
++}
++static float c806_thr(void) {
++    static float t = -1.0f;
++    if (t < 0.0f) { const char *e = getenv("PSX_C806_THR"); t = (e && *e) ? (float)atof(e) : 0.25f; if (t <= 0.0f || t > 1.0f) t = 0.25f; }
++    int v = c806_on();
++    return v > 1 && ((v >> 8) & 255) ? (float)((v >> 8) & 255) / 256.0f : t;
++}
++static int c806_fx(void) {                  /* FXAA path: 3 = rendered grid (default), 1 = per window pixel (C598's) */
++    int v = c806_on();
++    return v > 1 && (v & 15) ? (v & 15) : 3;
++}
+ static VkImage s_aa_img; static VkDeviceMemory s_aa_mem; static VkImageView s_aa_view;
+ static int s_aa_w, s_aa_h, s_aa_bad;
+ static VkSampler s_aa_samp; static VkDescriptorSetLayout s_aa_dsl; static VkDescriptorPool s_aa_pool;
+@@ -2507,7 +2535,7 @@
+         }
+         if (cm) p_vkDestroyShaderModule(s_dev, cm, NULL);
+         if (!ok) { aa_free_all(); s_aa_bad = 1; fprintf(stdout, "psxrecomp: C598 edge smoothing unavailable (pipeline)\n"); return 0; }
+-        fprintf(stdout, "psxrecomp: C598 edge smoothing on (mode %d, internal scale %d)\n", vk_renderer_c598_mode(), s_scale);
++        fprintf(stdout, "psxrecomp: C598 edge smoothing on (mode %d, internal scale %d, C806 %d)\n", vk_renderer_c598_mode(), s_scale, c806_on());
+     }
+     if (s_aa_img && (s_aa_w != w || s_aa_h != h)) { p_vkDeviceWaitIdle(s_dev); aa_free(); }
+     if (!s_aa_img) {
+@@ -2526,9 +2554,9 @@
+     return 1;
+ }
+ /* record: VRAM rect -> s_aa_img (window size), ready as TRANSFER_SRC for the 1:1 blit; VRAM back in TRANSFER_SRC */
+-static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw, int dh, int linear) {
+-    int mode = vk_renderer_c598_mode() >= 2 ? 2 : 1;
+-    if (mode == 2 && dw > 0) {                     /* C648: rendered px per window px (seam margin under supersampling) */
++static void aa_record(VkCommandBuffer cb, int sx, int sy, int sw, int sh, int dw, int dh, int linear, int mode) {
++    if (mode <= 0) mode = vk_renderer_c598_mode() >= 2 ? 2 : 1;
++    if (mode == 2 && vk_renderer_c598_mode() >= 2 && dw > 0) {   /* C648: rendered px per window px (seam margin under supersampling; not C806's box) */
+         float r = (float)sw / (float)dw;
+         s_c648_ratio = r < 1.0f ? 1.0f : (r > 4.0f ? 4.0f : r);
+     }
+@@ -2539,7 +2567,9 @@
+     p_vkCmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_aa_pipe);
+     p_vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, s_aa_pl, 0, 1, &s_aa_ds, 0, NULL);
+     AaPush pp = { { (float)sx, (float)sy }, { (float)sw, (float)sh },
+-                  { 1.0f / (float)(VRAM_W * s_scale), 1.0f / (float)(VRAM_H * s_scale) }, { dw, dh }, mode, linear ? 1 : 0 };
++                  { 1.0f / (float)(VRAM_W * s_scale), 1.0f / (float)(VRAM_H * s_scale) }, { dw, dh }, mode, linear ? 1 : 0,
++                  (mode == 3 || (mode == 1 && c806_on())) ? c806_span() : 0.0f,
++                  (mode == 3 || (mode == 1 && c806_on())) ? c806_thr() : 0.0f };
+     p_vkCmdPushConstants(cb, s_aa_pl, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pp, &pp);
+     p_vkCmdDispatch(cb, (uint32_t)((dw + 7) / 8), (uint32_t)((dh + 7) / 8), 1);
+     img_barrier(cb, s_aa_img, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+@@ -2664,8 +2694,13 @@
+     blit.dstOffsets[0] = dst[0]; blit.dstOffsets[1] = dst[1];
+ 
+     int aw = dst[1].x - dst[0].x, ah = dst[1].y - dst[0].y;
+-    if (vk_renderer_c598_mode() && w > 0 && h > 0 && aw > 0 && ah > 0 && aa_ready(aw, ah)) {   /* C598 (#200) */
+-        aa_record(cb, disp_x * S, disp_y * S, w * S, h * S, aw, ah, linear);
++    int aam = vk_renderer_c598_mode() >= 2 ? 2 : (vk_renderer_c598_mode() ? 1 : 0);
++    if (c806_on() && aam != 2 && w > 0 && h > 0) {   /* C806 (#326): minified -> box resolve; FXAA on the rendered grid */
++        int minified = w * S > aw || h * S > ah;
++        aam = minified ? 2 : (aam == 1 ? c806_fx() : 0);
++    }
++    if (aam && w > 0 && h > 0 && aw > 0 && ah > 0 && aa_ready(aw, ah)) {   /* C598 (#200) */
++        aa_record(cb, disp_x * S, disp_y * S, w * S, h * S, aw, ah, linear, aam);
+         blit.srcOffsets[0].x = 0; blit.srcOffsets[0].y = 0;
+         blit.srcOffsets[1].x = aw; blit.srcOffsets[1].y = ah;
+         p_vkCmdBlitImage(cb, s_aa_img, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,

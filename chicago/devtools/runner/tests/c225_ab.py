@@ -12,7 +12,8 @@ from pathlib import Path
 from runner import session as _session
 dt = _session.dt
 
-_PR = json.load(open(Path(__file__).resolve().parents[4] / "probes.json"))[os.environ.get("PROBE", "d2 cities 43")]
+_PRS = json.load(open(Path(__file__).resolve().parents[4] / "probes.json", encoding="utf-8-sig"))   # #332: probe 43 retired -> newest entry
+_PR = _PRS.get(os.environ.get("PROBE", "d2 cities 43")) or [v for v in _PRS.values() if isinstance(v, dict) and v.get("lev")][-1]
 SESSION = dict(day=Path(_PR["lev"]).name, night=Path(_PR["night"]).name, s4=True,   # the probe's package + run env
                dev_mode=os.environ.get("DEV", "0") == "1", env={**_PR.get("env", {}), **_PR.get("run_env", {})})
 INV, NGHT, FC = 0x8009681C, 0x800933C8, 0x800970D8

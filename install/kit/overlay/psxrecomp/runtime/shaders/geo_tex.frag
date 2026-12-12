@@ -13,6 +13,7 @@ layout(location = 5) flat in int   v_raw;     /* 1 = no colour modulation */
 layout(location = 6) flat in ivec4 v_limits;  /* prim uv bounds (inclusive) */
 layout(location = 7) smooth in vec2 v_uv_p;   /* perspective-correct UV */
 layout(location = 8) flat   in int  v_persp;  /* 1 = use v_uv_p, else affine */
+layout(location = 9) flat   in int  v_foot;   /* driver_personal C831 (#347): 1 = texel-footprint filter, 2 = + debug tint */
 
 layout(set = 0, binding = 0) uniform usampler2D u_vram;
 /* C334 (driver_personal #106): full-size texture indices (gpu_hires.c), 4 x 4 sub-texels per VRAM texel of the
@@ -72,6 +73,7 @@ void main() {
      * AND this prim's packet carried full GTE projection provenance, so the
      * default is the PS1's affine (noperspective) mapping. */
     vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;
+    vec2 fdx = dFdx(uv), fdy = dFdy(uv);   /* C831: footprint, taken in uniform control flow (before any discard) */
     if (pc.u_filter == 0) {
         if (v_depth == 0 && textureSize(u_hires, 0).x > 1) {
             g_hsu = clamp(int(fract(uv.x) * float(HR_S)), 0, HR_S - 1);
@@ -81,6 +83,30 @@ void main() {
         if (raw == 0) discard;
         rgb = col5(raw);
         stp = (raw >> 15) & 1;
+        /* driver_personal C831 (#347): texel-footprint filter (Mods 'Max Quality (PC only)' + PSX_C831_TEXFOOT). Minified
+         * pixel (footprint L > 1 VRAM texel; C334 full-size textures use the same VRAM-texel measure, so near cars stay as
+         * they are): average 4 nearest samples spread over the pixel's footprint (+-k dFdx +-k dFdy, k ramps 0 -> 1/4 over
+         * L 1 -> 1.5; C334 sub-texels per sample). CLUT-exact
+         * (colours after the palette lookup); the centre texel above keeps cut-out + STP authority; only texels with the centre's
+         * STP bit are averaged, transparent ones skipped (no halos). L <= 1 (magnified / 1:1) = the nearest texel unchanged. */
+        if (v_foot != 0) {
+            float L = max(length(fdx), length(fdy));
+            float k = clamp((L - 1.0) * 2.0, 0.0, 1.0) * 0.25;
+            if (k > 0.0) {
+                vec3 acc = vec3(0.0); float n = 0.0;
+                for (int i = 0; i < 4; i++) {
+                    vec2 us = uv + ((i & 1) != 0 ? fdx : -fdx) * k + ((i & 2) != 0 ? fdy : -fdy) * k;
+                    if (g_hsu >= 0) {
+                        g_hsu = clamp(int(fract(us.x) * float(HR_S)), 0, HR_S - 1);
+                        g_hsv = clamp(int(fract(us.y) * float(HR_S)), 0, HR_S - 1);
+                    }
+                    int c = fetch_texel(int(floor(us.x)), int(floor(us.y)));
+                    if (c != 0 && ((c >> 15) & 1) == stp) { acc += col5(c); n += 1.0; }
+                }
+                if (n > 0.0) rgb = acc / n;
+                if (v_foot == 2) rgb = mix(rgb, vec3(1.0, 0.0, 1.0), 2.0 * k);
+            }
+        }
     } else {
         /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base
          * (cutout + STP authority), the neighbours lie toward the sub-texel

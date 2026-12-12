@@ -10,8 +10,7 @@ dt = _session.dt
 os.environ.setdefault("CHI_C235", "1")
 if os.environ.get("HOLD", "1300") != "none":            # C275: HOLD=none = the bridges' own cycle
     os.environ["CHI_C235_HOLD"] = os.environ.get("HOLD", "1300")
-os.environ.setdefault("PROBE", "d2 cities 43")
-ENV = _session.probe_env()
+ENV = _session.probe_env()   # #332: was PROBE 'd2 cities 43' (retired: KeyError broke 'runner list'); newest probe unless PROBE is set
 if "CHI_C235_HOLD" in os.environ:
     ENV["CHI_C235_HOLD"] = os.environ["CHI_C235_HOLD"]
 SESSION = dict(day=os.environ.get("DAY", "var_polish_chi13_day.lev"), night=os.environ.get("NIGHTLEV", "var_polish_chi13_night.lev"),

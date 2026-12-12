@@ -1,4 +1,5 @@
 #include "../c604/c604_sort.c"         /* C604 / C607 (#201): runtime words of the two exe groups (default off) */
+#include "../c804/c804_pvs.c"          /* C804 (#325): PVS decoder negative-cell guard (CHI_C804, default off) */
 /* C603 (Infrastructure #201, user probe 56 F14: 'Havana tunnel: destroying cones doesn't give the knock-off animation when
  * driving over them'). Driver 1's MoveSmashable FUN_80042BD0 keeps a smashed object flying only while its y (cell object +4,
  * y down) is < 50 ('slti v0, v0, 0x32' at 0x80042C08) = 50 under Driver 1's flat street level 0. Driver 2's own
@@ -11,6 +12,7 @@
  * cities: Driver 1's word, never touched. Host-only code word (M8 list: an exe group = lw the wheel height + sub in a cave). */
 static void c603_frame(void) {
     c604_frame();                                     /* C604 / C607 (#201, default off) */
+    c804_frame();                                     /* C804 (#325, default off) */
     static int on = -1;
     if (on < 0) { const char* e = getenv("CHI_C603"); on = e && *e == '1'; }
     if (!on) return;

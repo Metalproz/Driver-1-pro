@@ -324,11 +324,39 @@ static void rewind_activate(void) {
     s_rewind_depth = rewind_option("depth");
     s_rewind_interval = rewind_option("interval");
 }
+/* C778 (user 03.12., CHI_C778=1, default OFF): rewind depth by PC memory when the player has not chosen one in Mods
+ * (no depth value in the Mods state) and PSX_REWIND_DEPTH is unset: more than 8 GB installed RAM = 50 snapshots (as
+ * today), 8 GB or less = 20 (~3.5 MB each, about 100 MB less). A depth the player chose is never changed.
+ * CHI_C778_RAM_MB=N pretends N MB installed (tests). Host-only (M8: rewind is a host feature). */
+static uint32_t c778_auto_depth(void) {
+    const char* e = getenv("CHI_C778");
+    if (!(e && e[0] == '1') || getenv("PSX_REWIND_DEPTH")) return 0;
+    if (psx_mod_option_is_set(DP_PACKAGE_ID, "rewind", "depth")) return 0;
+    unsigned long long mb = 0;
+    const char* t = getenv("CHI_C778_RAM_MB");
+    if (t && t[0]) mb = strtoull(t, NULL, 10);
+#if defined(_WIN32)
+    if (!mb) { ULONGLONG kb = 0; if (GetPhysicallyInstalledSystemMemory(&kb)) mb = kb / 1024; }
+    if (!mb) { MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;   /* reported total is a little under the installed size */
+               if (GlobalMemoryStatusEx(&ms)) mb = ms.ullTotalPhys / (1024 * 1024) + 512; }
+#endif
+    if (!mb) return 0;
+    uint32_t d = mb > 8192 ? 50u : 20u;
+    fprintf(stdout, "driver.personal: C778 rewind depth %u (installed RAM %llu MB, no depth chosen)\n", (unsigned)d, mb);
+    return d;
+}
+
 void driver_personal_rewind_vblank(void) {
     static int done;
     if (done) return;
     done = 1;
-    if (s_rewind_feature && (s_rewind_depth || s_rewind_interval)) {
+    uint32_t c778 = s_rewind_feature ? c778_auto_depth() : 0;
+    if (c778) {
+        psx_rewind_apply_enabled(0);
+        psx_rewind_set_depth_exact(c778);
+        if (s_rewind_interval && !getenv("PSX_REWIND_INTERVAL")) psx_rewind_set_interval(s_rewind_interval);
+        s_rewind_depth = c778;
+    } else if (s_rewind_feature && (s_rewind_depth || s_rewind_interval)) {
         psx_rewind_apply_enabled(0);                  /* free a ring the launcher's values may have sized */
         if (s_rewind_depth && !getenv("PSX_REWIND_DEPTH")) psx_rewind_set_depth(s_rewind_depth);
         if (s_rewind_interval && !getenv("PSX_REWIND_INTERVAL")) psx_rewind_set_interval(s_rewind_interval);
@@ -827,7 +855,34 @@ static void dev_mode_vblank(void) {
     overlay_update();
 }
 
+/* C820 (Infrastructure #338, 06.12.; always on): the plugins open their package assets ("mods/packages/driver.chicago/..."),
+ * game.toml, settings.toml and their small save files (driver2_story.sav dir, oc_host_*.txt) relative to the WORKING folder,
+ * while the runtime finds mods/ next to the exe. Started from another working folder (a shortcut's 'Start in', a third-party
+ * launcher) every Driver 2 asset was 'missing' and the saves were looked for in the wrong folder. Now, before main: when the
+ * working folder has no driver.chicago package but the exe's folder has one, the working folder becomes the exe's folder.
+ * Every start that works today (bats, shortcuts, test copies: the working folder holds the package) is left alone.
+ * Host-only (M8: a PS1 build reads its data from the disc). */
+static void dp_c820_anchor_cwd(void) {
+#if defined(_WIN32)
+    static const wchar_t rel[] = L"mods\\packages\\driver.chicago\\0.1.0\\assets";
+    if (GetFileAttributesW(rel) != INVALID_FILE_ATTRIBUTES) return;
+    wchar_t exe[4096], cand[4200];
+    DWORD n = GetModuleFileNameW(NULL, exe, 4096);
+    if (!n || n >= 4096) return;
+    wchar_t* s = wcsrchr(exe, L'\\');
+    if (!s) return;
+    *s = 0;
+    _snwprintf(cand, 4200, L"%ls\\%ls", exe, rel);
+    cand[4199] = 0;
+    DWORD a = GetFileAttributesW(cand);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_DIRECTORY)) return;
+    if (SetCurrentDirectoryW(exe))
+        fprintf(stdout, "driver.personal: C820 working folder had no driver.chicago package: now the exe's folder\n"), fflush(stdout);
+#endif
+}
+
 PSX_MOD_CONSTRUCTOR(driver_personal_register) {
+    dp_c820_anchor_cwd();   /* C820 (#338) */
     psx_mod_register_activation_plugin("driver.dev-tools", dev_tools_activate);
     psx_mod_register_activation_plugin("driver.rewind", rewind_activate);
     psx_mod_register_activation_plugin("driver.skip-intro", skip_intro_activate);   /* C224 */

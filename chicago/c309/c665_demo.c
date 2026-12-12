@@ -83,6 +83,7 @@ static void c665_begin(int d) {
     if (!c665_on()) return;
     if (!c665_load(d)) { fprintf(stdout, "driver.chicago: C665 no %s: the C309 path plays\n", c665_path(d)); fflush(stdout); return; }
     s_c665.live = 1; s_c665.demo = d;
+    c837_begin(d);                                            /* C837 (#355): Driver 2's recorded traffic */
     s_c309_pslot = -1;
     psx_mod_write_word(0x80096874u, 0u);                      /* car 0 drawn (C328 P2T's hide flag from an earlier demo) */
     fprintf(stdout, "driver.chicago: C665 demo %d: Driver 2's replay of ATTRACT.%d (pad stream sim + camera records)\n", 400 + d, 400 + d);
@@ -222,6 +223,65 @@ static void c665_pose(int f, int pre) {
     for (uint32_t i = 0x114u; i < 0x12Cu; i += 4u) psx_mod_write_word(car + i, 0);   /* never wrecked (a wrecked car 0 = game over = the end) */
     psx_mod_write_half(car + 0x17Cu, 0);
 }
+/* C844 (#355, CHI_C844, default OFF): a camera record on a traffic car (director.c setCamera: MainPlayer.cameraCarId =
+ * angle.pad; 401 cars 2 / 4, 403 car 1) follows that car as Driver 2 does once C837 replays the recorded cars: the slot = Driver
+ * 2's car_data index = the C837 puppet s_c309_map[slot]; the tracking target = camera.c CalcCameraBasePos (where.t + where.m *
+ * -cog, minus gCameraOffset.vy) from the track's pose of that slot. No such car in the frame -> the demo car (C665's rule). */
+static int c844_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C844"); v = e && *e == '1'; } return v; }
+static const uint8_t* c844_slot(int car, int ff) {         /* the track's record of Driver 2 car slot 'car' in frame ff (NULL = none) */
+    C309Trk* t = &s_c309_trk[s_c309_run];
+    if (t->nframes < 1) return NULL;
+    if (ff < 1) ff = 1;
+    if (ff > t->nframes) ff = t->nframes;
+    const uint8_t* f = c309_frame_ptr(t, ff);
+    for (int c = 0; c < f[26]; c++) { const uint8_t* q = f + C309_FRM_B + C309_CAR_B * c; if (q[0] == car && q[1] != 1) return q; }
+    return NULL;
+}
+/* BEYOND Driver 2 (flagged): our recorded traffic is REDRIVER2's, not the PS1's, so slot N is not always the PS1's car N; the record
+ * keeps its car only when that slot's car plays the PS1 car's part at the record's frame: near the demo car (whose path is the PS1's)
+ * as the PS1's was (an in-car record's position = the PS1 camera car's: within max(1.5 x that distance, 2000); a tracking tripod's car
+ * within 6000), else the demo car (402's / 403's pursuit-cop in-car records pass) */
+static const C665Cam* s_c844_rec; static int s_c844_ok, s_c844_f = -1, s_c844_d = -1;
+static int c844_camcar(const C665Cam* rec, int ff, int32_t* b) {
+    int car = rec->car, view = rec->view & 7;
+    if (!c844_on() || car <= 0 || car >= 24 || !c837_live()) return 0;
+    if (rec != s_c844_rec || rec->frame != s_c844_f || s_c665.demo != s_c844_d) {
+        s_c844_rec = rec; s_c844_f = rec->frame; s_c844_d = s_c665.demo; s_c844_ok = 0;
+        const uint8_t* q0 = c844_slot(car, rec->frame + 1);
+        int fr = rec->frame + 1 < s_c665.len ? rec->frame + 1 : s_c665.len;
+        if (q0 && fr >= 0) {                                  /* the demo car's path = the PS1's: the PS1 camera car's distance to it */
+            const int32_t* o = s_c665.tr + C665_W * fr;
+            double px = (double)rec->pos[0] - o[0], pz = (double)rec->pos[2] - o[2];
+            double sx = (double)c309_i32(q0 + 4) - o[0], sz = (double)c309_i32(q0 + 12) - o[2];
+            double ps1 = (view == 1 || view == 5) ? 0.0 : sqrt(px * px + pz * pz);   /* (a tripod's position is not its car's) */
+            double lim = 1.5 * ps1 > 2000.0 ? 1.5 * ps1 : 2000.0;
+            if (view == 1 || view == 5) lim = 6000.0;
+            s_c844_ok = sqrt(sx * sx + sz * sz) <= lim;
+        }
+        if (c665_log()) { fprintf(stdout, "driver.chicago: C844 record f%d view %d car %d -> %s\n", rec->frame, view, car, s_c844_ok ? "that car" : "the demo car (slot car not near the demo car)"); fflush(stdout); }
+    }
+    int k = s_c309_map[car];
+    if (!s_c844_ok || !k) return 0;
+    const uint8_t* q = c844_slot(car, ff);
+    if (q) {
+        static const int8_t d2m[5] = { 1, 2, 3, 0, 10 };     /* resident slot -> Driver 2 model (missions 400..403 residentModels) */
+        int32_t cog[3] = { 0, 0, 0 };
+        int m = q[2] < 5 ? d2m[q[2]] : -1;
+        if (m >= 0 && s_u2w_lcf && 4 * m + 4 <= s_u2w_lcfn) {
+            int32_t co = u2w_le32(s_u2w_lcf + 4 * m);
+            if (co > 0 && co + (long)sizeof(U2Cos) <= s_u2w_lcfn) { U2Cos cs; memcpy(&cs, s_u2w_lcf + co, sizeof cs); cog[0] = -cs.cog.vx; cog[1] = -cs.cog.vy; cog[2] = -cs.cog.vz; }
+        }
+        for (int r = 0; r < 3; r++) {                         /* where.m = drawCarMat with rows 0 / 2 negated (handling.c RebuildCarMatrix) */
+            int64_t a = 0;
+            for (int j = 0; j < 3; j++) { int32_t w = c309_i16(q + 16 + 2 * (3 * r + j)); if (r != 1) w = -w; a += (int64_t)w * cog[j]; }
+            b[r] = c309_i32(q + 4 + 4 * r) + (int32_t)(a >> 12);
+        }
+        b[1] -= rec->posvy;
+        return k;
+    }
+    return 0;
+}
+static int s_c844_k;                                          /* the follow camera's car (a change = PlaceCameraFollowCar's reset) */
 /* (4) the camera of track frame i (director.c CheckCameraChange(CameraCnt = i - 1) / SetPlaybackCamera / IsMovingCamera,
  * camera.c PlaceCameraAtLocation / InitCamera) */
 static int c665_camt(void) { static int v = -99; if (v == -99) { const char* e = getenv("CHI_C665_CAMT"); v = e && *e ? atoi(e) : 0; } return v; }    /* test aid: target frame offset */
@@ -253,12 +313,15 @@ static void c665_camera(int i) {
     }
     /* cameraCarId = angle.pad: a traffic car of Driver 2's recording (401 car 4, 403 car 1) is not in our traffic -> the demo car */
     int ff = i + c665_camt(); if (ff > s_c665.len) ff = s_c665.len; if (ff < 0) ff = 0;
+    int32_t cb[3] = { 0, 0, 0 };
+    int kc = c844_camcar(last, ff, cb);        /* C844: the record's camera car (0 = the demo car) */
     int32_t scrz = cam.scrz;                                  /* SetPlaybackCamera: scr_z = the record's (a replay, not a cutscene) */
     if (view == 1 || view == 5) {
         int32_t ax = cam.ang[0] & 4095, ay = cam.ang[1] & 4095, az = cam.ang[2] & 4095;
         if (track) {                                          /* PlaceCameraAtLocation: PointAtTarget(cameraPos, basePos - gCameraOffset.vy) */
             const int32_t* o = s_c665.tr + C665_W * ff;
             int32_t bx = o[6], by = o[7] - cam.posvy, bz = o[8];
+            if (kc) { bx = cb[0]; by = cb[1]; bz = cb[2]; }    /* C844 */
             int32_t dx = bx - cam.pos[0], dy = -by - cam.pos[1], dz = bz - cam.pos[2];
             int32_t d = kp_isqrt((int64_t)dx * dx + (int64_t)dz * dz);
             if (d > 16000) view = 0;                          /* VIEW_DRAW_DISTANCE: cameraView 0 */
@@ -280,16 +343,17 @@ static void c665_camera(int i) {
     }
     psx_mod_write_word(KP_SCRZ, 256u);
     if (view == 2) {                                          /* PlaceCameraInCar: Driver 1's in-car camera (its body not drawn) */
-        psx_mod_write_byte(KP_MODE, 2); psx_mod_write_word(KP_INCAR, 0u);
+        psx_mod_write_byte(KP_MODE, 2); psx_mod_write_word(KP_INCAR, (uint32_t)kc);   /* C844: kc (0 = the demo car) */
         if (s_c665.view != 2) s_c665.cuts++;
         s_c665.view = 2; s_c665.inview0 = 0;
         return;
     }
-    if (s_c665.view != 0) {                                   /* into PlaceCameraFollowCar: behind the car at 1000 (x 1.32) */
+    if (s_c665.view != 0 || kc != s_c844_k) {                 /* into PlaceCameraFollowCar: behind the car at 1000 (x 1.32) */
         psx_mod_write_word(KP_YAW, 0u); psx_mod_write_word(KP_CURD, 1320u);
         s_c665.cuts++;
     }
-    psx_mod_write_byte(KP_MODE, 0); psx_mod_write_word(KP_FOLLOW, 0u);
+    s_c844_k = kc;
+    psx_mod_write_byte(KP_MODE, 0); psx_mod_write_word(KP_FOLLOW, (uint32_t)kc);
     s_c665.view = 0; s_c665.inview0++;
 }
 /* test aid (CHI_C665_LOG): the camera words vs the REDRIVER2 track's camera on frames where REDRIVER2's player = ours (the
@@ -339,6 +403,7 @@ static void c665_first_step(void) {
     s_c3_fc = 0xFFFFFFFFu; s_c3_seen = 0xFFFFFFFFu; s_c3_cam = 0;
 }
 #include "c665_cops.c"   /* C665 COPS (CHI_C665_COPS): Driver 2's pursuit cop of 402 / 403 */
+#include "c837_demo.c"   /* C837 (#355, CHI_C837): Driver 2's recorded traffic round the C665 path */
 /* GlobalTimeStep entry (C309's timestep hook): before Driver 1's physics of track frame s_c309_frame + 1 */
 static void c665_pre(void) {
     if (s_c309_frame == 0) {
@@ -352,6 +417,7 @@ static void c665_pre(void) {
     c665_pose(s_c309_frame, 1);                               /* the last frame's state with its velocity: the step moves it on */
     psx_mod_write_word(0x800976F8u, 0); psx_mod_write_word(0x80097760u, 0);   /* cops off (C309's rule) */
     c665_cops_frame(s_c309_frame + 1, 0);                     /* C665 COPS (CHI_C665_COPS): the recorded cop / the chase words */
+    c837_frame(s_c309_frame + 1, 0);                          /* C837: the recorded traffic */
 }
 /* C309's post-physics hook, after the frame count: the pose of this frame, the camera, the music state */
 static void c665_post(void) {
@@ -362,6 +428,7 @@ static void c665_post(void) {
     c665_cam_check(i);
     psx_mod_write_word(0x800976F8u, 0); psx_mod_write_word(0x80097760u, 0);
     c665_cops_frame(i, 1);                                    /* C665 COPS */
+    c837_frame(i, 1);                                         /* C837 */
     if (psx_mod_read_word(0x80096C70u) != 1u) psx_mod_write_word(0x80096C70u, 2u);   /* copmusic held (C319): no felony-only chase cue */
     if (c665_log() && (i % 150) == 1) {                      /* (+ the running song and the music voices' summed volume, C319's log) */
         uint32_t vs = 0;
@@ -388,6 +455,7 @@ static void c665_end(void) {
                 s_c665.cam_bad[2] + s_c665.cam_bad[3] + s_c665.cam_bad[6] + s_c665.cam_bad[7], s_c665.cam_bad[4] + s_c665.cam_bad[5] + s_c665.cam_bad[6] + s_c665.cam_bad[7], 0);
     if (s_c665c.slot >= 0 || s_c665c.leashes)
         fprintf(stdout, "driver.chicago: C665 COPS demo %d: cop car %d, chase %d, %d leash moves\n", 400 + s_c665.demo, s_c665c.k, s_c665c.live, s_c665c.leashes);
+    c837_end();                                               /* C837 */
     fprintf(stdout, "driver.chicago: C665 demo %d ended at frame %d (%d camera cuts)\n", 400 + s_c665.demo, s_c309_frame, s_c665.cuts);
     fflush(stdout);
     s_c665.live = 0;

@@ -1,7 +1,7 @@
 {
  "files": {
   "CMakeLists.txt": {
-   "sha256": "9d7ed55a55863eb76cd75ede9c3866628dcbb13680c87883c09329878050de98",
+   "sha256": "2aa286afeb04fd4890180600a650976184e896666930afff945347ee2abb4e67",
    "upstream_sha256": "b4a2df4147363bc0bcdf37ae0d6da5b31bc167c4f55f80c032247f42ca3d81a3"
   },
   "game.toml": {
@@ -104,8 +104,12 @@
    "sha256": "e0d328d88f011efc2b5e9ab394bbc7bf4347d93a6a764046acddf5dc15100ee7",
    "upstream_sha256": "9c8d2e9a1c85116fb8403128a8035926f85a69a7125dde7b489e9c2e648c61ab"
   },
+  "psxrecomp/runtime/include/crash_trace.h": {
+   "sha256": "5aff8fafb025d5c72ed81eedbc2bb7c5e0662cb1464c2a9b99dda09ffd52ecf4",
+   "upstream_sha256": "c37c6e1f50003e4454bf995ef678e7259a66844fb042e070c53b9738bf8b751f"
+  },
   "psxrecomp/runtime/include/gpu_hires.h": {
-   "sha256": "0a1e844509d7296d584cf75c4832905b14b467628414e02a8961e2d03f2d7509",
+   "sha256": "34ffe2c6d8ab313c2aa5e129f901fe67917263fe629659aa5b7082b500b37e3a",
    "upstream_sha256": null
   },
   "psxrecomp/runtime/include/gpu_render.h": {
@@ -133,7 +137,7 @@
    "upstream_sha256": "4d7debc99d364ea2fe8c4be4cf9feab75440c622c2e69dbd17590529423ac81e"
   },
   "psxrecomp/runtime/include/mod_plugins.h": {
-   "sha256": "0913f0388da206f46b618f07591d36e69e22cb12bfe4a27b4a757a4ba9807793",
+   "sha256": "b0d732dea9a6e3964bd53bb7916caff0feb01f41df62c6993ccb3f1550b997d2",
    "upstream_sha256": "95b7e68606587509ff941a2242d1f0122fbcd4bbba058f03204396c61362c9c4"
   },
   "psxrecomp/runtime/include/mod_runtime.h": {
@@ -141,11 +145,15 @@
    "upstream_sha256": "b1e9f43a7d97a326df3b60b458256f5c2c8e58a520e89ab42da831b2cf49cc80"
   },
   "psxrecomp/runtime/include/overlay_codegen_hash.h": {
-   "sha256": "7de16f5869a9878ae9c77f682099c7ef2ed065882020a4a3415ecf51881e187b",
+   "sha256": "0ad8d317428d354fc5f4681259a930bf772e2e662da1b7062b48f746a3d73b2c",
    "upstream_sha256": "a3188baabd1fda9679c0dbe811d7fbc3e7da9070e416b6cfe8e6ad5c3c1310c5"
   },
+  "psxrecomp/runtime/include/pgxp_hooks.h": {
+   "sha256": "44b169d43770fb742108a30ee6d30f778c7bc763f126c0b6fff29dddd0e21338",
+   "upstream_sha256": "fa5ae62be37343236118d3229af4ade4ee3d36e8ca4917ae83a327926cdd678d"
+  },
   "psxrecomp/runtime/include/psx_cyc.h": {
-   "sha256": "9480ab588ab22a16c9cec6eaf0d0155497babc9463cfe2921eb2313b2ae7af60",
+   "sha256": "a08952f39bd29b255ef69834fb9f2767ba3e27218c8c5edbd38311864cc2d2b8",
    "upstream_sha256": "a3efef40effc95eef8d1f6e88bcba1cb785dcea5ad0ff38e55d4d753ce4109f6"
   },
   "psxrecomp/runtime/include/psx_cycles.h": {
@@ -157,7 +165,7 @@
    "upstream_sha256": "1fbfa842f69e16e9432f1ff4baf2a03fa284735daf3d8142f751c8d37d338f2a"
   },
   "psxrecomp/runtime/include/psx_rewind.h": {
-   "sha256": "dbeeac517f9478809632d879287c221f53759868fe6c62c3b099d87dd7b83d10",
+   "sha256": "eda9d144ec4d342991f17ba3e55fdc1cbf0ffa1008d565f0c1bfc713cfc51135",
    "upstream_sha256": "bcb1ab4119668305814f9e23cb2e48838527de77f78bc7c6e6b7a1791531ec06"
   },
   "psxrecomp/runtime/include/spu.h": {
@@ -165,19 +173,19 @@
    "upstream_sha256": "1684c9ea7757eb282f2be00bbf9338a80456991499b741b40061903dcbd1a0c6"
   },
   "psxrecomp/runtime/runtime.cmake": {
-   "sha256": "8bbfcf9d9527dd587e05c057a3ca98bd9d4b08cbb606a646e9d62613fa669462",
+   "sha256": "46cd66c743f7eaf8a502a0c38d133e60793626df4c9ed0f01c310144e13e6356",
    "upstream_sha256": "89640457af1ba313b36550030a6747023758d32b2c1f364361fea319e9d0a43a"
   },
   "psxrecomp/runtime/shaders/aa.comp": {
-   "sha256": "4b49d159e100a586352385fee6833fb11b7f86e3cb154e1b1d0bb43b454c1146",
+   "sha256": "01b54e2d87620b4bab1ab99cbdde87b6fea0b75c67d3c90e72f37217bfe147a0",
    "upstream_sha256": null
   },
   "psxrecomp/runtime/shaders/geo_tex.frag": {
-   "sha256": "f31ac0f53da27896ab0a0dbfcfc4595158530cfb353b7d886314fba21d918cb4",
+   "sha256": "2f8b7be4f19d5ef77b9bc0f436f191a9f4368a1cb9c0aef3a08fc91df048ba1e",
    "upstream_sha256": "d8a1c675a0e81c270ba91a89c40bb7901f7a15afcbad1bb47b04cb4bc6e8667d"
   },
   "psxrecomp/runtime/shaders/geo_tex.vert": {
-   "sha256": "a4f7cff994eca92c12c6c1ef8eec8f71599f812c9f6f18b5ecd77433949dc829",
+   "sha256": "2efd49fda9087fd8a1c5eb5269d99d5545b586bd80d82eb87a7a3d43ee909ebc",
    "upstream_sha256": "480731d3c9a6c3f674e457b3482d61f76d9710339b3e91461d38ed14edb69126"
   },
   "psxrecomp/runtime/shaders_rhi_cleanroom/.gitignore": {
@@ -344,6 +352,10 @@
    "sha256": "29f1251490ec7bc1052b31be06c0354f6f62b4e15ad85dff98e0a558e969d7d6",
    "upstream_sha256": null
   },
+  "psxrecomp/runtime/src/audio_trace.c": {
+   "sha256": "890b1e1a6c0cd0974548a1012c9ada4655bcd267aadf99f5a6eb05332ef76abf",
+   "upstream_sha256": "e4909ffacf32c41b574570828896dd75a3ffae0aeb3be9062e54a5c278b5e887"
+  },
   "psxrecomp/runtime/src/boot_state.c": {
    "sha256": "133b0f05405179863c4226a2114db0770bd169f4dcfef254147ee9130a3e98f8",
    "upstream_sha256": "061826205eac1f472588054fc4c7dffc78368ac8f0cd327ec8fae74bb8346ab4"
@@ -352,12 +364,16 @@
    "sha256": "bbba443a28559e15a58bab4a67957da62d48e0b159f94b19664cab964e2023c8",
    "upstream_sha256": "1b96c4a51d591551f8bb824bd4287cd13b75af4355b45af3e8e9ac83cb41f90e"
   },
+  "psxrecomp/runtime/src/crash_trace.c": {
+   "sha256": "a45b84558a6a3a4b1e4cf484f834ab28279f318ded6da063e2368a8d0fce3211",
+   "upstream_sha256": "23bb9d5a917d846b2eebdeaae2d975ce0dcda78c922c0c8d70f4c201690c081c"
+  },
   "psxrecomp/runtime/src/debug_server.c": {
-   "sha256": "45d72a9f08a30beab032e9626b7191fd24886f210553773fc3fb7006f85a966e",
+   "sha256": "ab7af8511b2fc9ef044a3a37d27f5f3005a2579267be89f8bd0b4516b15bf690",
    "upstream_sha256": "489d7608707ea5be1c32b2617097e59346958dd9d2cfd1a1375ad90ea8e653ae"
   },
   "psxrecomp/runtime/src/dirty_ram_interp.c": {
-   "sha256": "615e63c93ac901f87f118a7dc2e743e8d19f4641b318015527c1d34eccc8d77d",
+   "sha256": "c0bbd353dbeebd4d140192c4ead66166ae66b79d1e295ff79926b5bd2aa57b84",
    "upstream_sha256": "599291ca322c4cad6a5842861b1683033bf8115eca217f41bb37c0c732a44cca"
   },
   "psxrecomp/runtime/src/dma.c": {
@@ -369,23 +385,23 @@
    "upstream_sha256": "f1e5caf6963c73695abe0c06cc77daa62671f09bec8c03372f5e4aaedb96334f"
   },
   "psxrecomp/runtime/src/freeze_heartbeat.c": {
-   "sha256": "9dd4d5504b97922fa879288d6ed7e1a476767a4b70750a703424a83ae221822c",
+   "sha256": "6375acb430a0a6a837b176fea94375f25897689709e8f81ba7195465568bebf3",
    "upstream_sha256": "8b238b11517d05910c1a7c0ffa4b36f63ba085deb89686311268d4c8bfdba2a8"
   },
   "psxrecomp/runtime/src/gpu.c": {
-   "sha256": "b83086017e3d6c8ad8fce6c4a708bd4a56ab05c76a09323181fa0e5675c69676",
+   "sha256": "52520583e112c6f8b2b9f119fb5e442371d77f6087f96002c20afccee8796734",
    "upstream_sha256": "fa74dd064d6ac235c9cb53c1af99ba5ba2d47272ededd796337059a842f8036d"
   },
   "psxrecomp/runtime/src/gpu_gl_renderer.c": {
-   "sha256": "9a86d07acfc1eefb43cf5cc03013d4d1c986113fa1f19168299d8bd0e12c5030",
+   "sha256": "b063ead13beada756d77b2f633c4dd05803b9ef62ee97eaf176e8c0bacd8ad45",
    "upstream_sha256": "8dcff270fb79e54af3a7e6766c05a43e6a996eea69eea9899ba7d185161031ea"
   },
   "psxrecomp/runtime/src/gpu_hires.c": {
-   "sha256": "fc55e13ce2b8cefa1a76118c4863b1676dac2111ed16467c0b8314295dd87a07",
+   "sha256": "ea8c3f49e607c3a7bf1a8e145336c3bd75910a7fd04c1261a64b746777c26bce",
    "upstream_sha256": null
   },
   "psxrecomp/runtime/src/gpu_render.c": {
-   "sha256": "45363c6e11509b4951b76cfe949eeda4e0d0bb17bd28ad6636f15022e1ff0361",
+   "sha256": "d0f1e0eb25f5ab3dab7120ad48262c3485566bbb2c6110bdf903da3c8c44f92a",
    "upstream_sha256": "df3bc7110761fa0276c2e032e8d9e6b662b38fdb720aff10c88a5bb2f40cb7a2"
   },
   "psxrecomp/runtime/src/gpu_vk_beetle.c": {
@@ -393,7 +409,7 @@
    "upstream_sha256": null
   },
   "psxrecomp/runtime/src/gpu_vk_renderer.c": {
-   "sha256": "bc4a4e64049bd32965e858d956737e5492b6962e00f3b9908133c3a890bbf368",
+   "sha256": "ba27a8ec8ba56869282386b03ab3ac78593748a25ca82eb33a7bf053d7f7cd97",
    "upstream_sha256": "373e792719571a84e6faea67e3cb7808b077818011bbf4fc77e9eed9b982cd06"
   },
   "psxrecomp/runtime/src/host_c201.c": {
@@ -417,11 +433,11 @@
    "upstream_sha256": "f8827b47f49a2f66a634bdceb94e2a0fdcb68fc27dc7be3e1d90422d54a612bc"
   },
   "psxrecomp/runtime/src/main.cpp": {
-   "sha256": "32a2eecf60001fd957d56f97b31454a1abfc8f7125fce31721784c53cf49a227",
+   "sha256": "bc5e5954c9f2c017d897a4b4f705bee7348061f820e966ec00b5e1904bac7a04",
    "upstream_sha256": "6fbc646292fc8d0c1e98f7eb5969fbf3af412e418ae540acbf17b9a10fbd4d5a"
   },
   "psxrecomp/runtime/src/memory.c": {
-   "sha256": "99d55188f9978080fedfb0e88350a2e037cd8c643e9bb0e2bb4b74ea6a5e231a",
+   "sha256": "63d18ff222bf6909f1874cef0f85c3de557c744e2958f926dc97a72caa802bb0",
    "upstream_sha256": "c0da2cc6340d5ce6b955e510b521d3405519540c72a3fa6f151826ea35a64c3d"
   },
   "psxrecomp/runtime/src/mod_builtin_gpu.c": {
@@ -433,12 +449,16 @@
    "upstream_sha256": "1f3233e37bbbe75f73277299c757dd76020cb07149130fa97c1747ee4d502266"
   },
   "psxrecomp/runtime/src/mod_runtime.cpp": {
-   "sha256": "8f776d6473ed752ef15e16ee6e34fe86a04c24b73c2d5171ab37c44065aa7856",
+   "sha256": "cf038e1bfa07f4e796715945cdf5e2e1b7376d35f972cba0458152e9f71af31e",
    "upstream_sha256": "775fcc8bcf35a1ea23f4e3deb8b3329182d5bd6ecb03e06986a79e4d61200652"
   },
   "psxrecomp/runtime/src/parity_trace.c": {
    "sha256": "e8ef7255213826d1a8f12951da2f78f66f2a19ee6774b32038edfac1a621f1b7",
    "upstream_sha256": "660e2b9cae5ddcdb5f1d2b82c4747b1c1aebc56914e348fafac21f28c376784c"
+  },
+  "psxrecomp/runtime/src/pgxp.cpp": {
+   "sha256": "6cb57b9b5673389815f05bf5abbad028abadb2d02d020c2fa063a8aef24b7656",
+   "upstream_sha256": "b3a6dae3c4087c50f0d173de4df5f3db1cdbcced287bbc9a45b9146e2d023b66"
   },
   "psxrecomp/runtime/src/psx_cycles.c": {
    "sha256": "f570efca6e2fecd024c529fa1846850b698faa644eb39befb954ee75dcb97274",
@@ -449,7 +469,7 @@
    "upstream_sha256": "02cb6df5cced607862086d71287d23c8b54a3030d7c975b61ac073f594fd4814"
   },
   "psxrecomp/runtime/src/psx_rewind.c": {
-   "sha256": "ee7b9c019d6332c5544dac3d75a14dd469e58c6e9f15f8b8bffdcb7111be39c2",
+   "sha256": "f1a85dfcb3ca97c829582ed20cc558cdc82894a119f3e922a1d9e8e8d4daf690",
    "upstream_sha256": "c4f159feb865661b1c5f3f0b6e93ef1342f39780cbe468585ce129b34de221a3"
   },
   "psxrecomp/runtime/src/savestate.c": {
@@ -457,7 +477,7 @@
    "upstream_sha256": "db578af2d925f29eeb4d3daf63ea95cb889c72ec94dd23c8e77a3f6c1e8ebe82"
   },
   "psxrecomp/runtime/src/spu.c": {
-   "sha256": "6d97353d78efa198ae350f2e3daef5c5157ec9dd165d4b71b06508ac29e3121c",
+   "sha256": "3b73e7289cba1d9ecc5e081a859003d472868e438a316a7c22ed300d57c62fa0",
    "upstream_sha256": "2e67698efe3af5538012f99903152167f374cdd4ecd43f9b3d95aab85a0a0e70"
   },
   "psxrecomp/runtime/src/starvation_ring.c": {
@@ -465,7 +485,7 @@
    "upstream_sha256": "4e940926dbbe0d6d23073e0b9a798c782ae936bd0471251ae088a606eaaa37e2"
   },
   "psxrecomp/runtime/src/traps.c": {
-   "sha256": "8ce9a2b905760c4c58bcb278dc6e8bb880e9163a30a1d6f5ddc66e0e265161f1",
+   "sha256": "6a2531d2e567fcaf2d549d189709ad17fc869c3045dbc9049823aef9b0b23bfa",
    "upstream_sha256": "ec2c3b486a09794a0450285598d90cf17c1c41b978ead9b70711af9f63ba9a00"
   },
   "psxrecomp/third_party/beetle_rhi/COPYING.parallel-psx-ISC": {
@@ -569,7 +589,7 @@
    "upstream_sha256": null
   },
   "recomp-ui/src/common/backends/imgui/launcher_imgui.cpp": {
-   "sha256": "39fd715f95ad9e02ac6fe035917ba600ca11d61d323aaf5a054ad6a1357f1a67",
+   "sha256": "bf26d5ae39c565d60b35176618440da4aab2fe7b70dea1f646a15e029251ec77",
    "upstream_sha256": "1c7b79e1c188541350a5d596323ce5c73a6501ec0287ec090a641746afe218cd"
   },
   "recomp-ui/src/common/launcher_binds.c": {
@@ -609,11 +629,11 @@
    "upstream_sha256": "1ed8aba43d0cbbf00b55dafd40a5759accfdb55f1cacf75da50eb0ef1d8031ca"
   },
   "recomp-ui/src/common/launcher_model.h": {
-   "sha256": "5c0fade3777ecec2851d083289b1f6281edcc82a6aea64beaabb8eba0c5061f3",
+   "sha256": "a69a8e3f07d893c5a52409b8ea1129524d6f10994e6f82f1e9de98b322611c13",
    "upstream_sha256": "7d1678d550d67b8115f429a7cfdaa412aea6cf240d5124f735442ccabb88ad2e"
   },
   "recomp-ui/src/common/launcher_ng_capi.c": {
-   "sha256": "9ce526bbabcb17336c5ebef5b195f851c893c51ef711d1ae5be93005df6d52f8",
+   "sha256": "29fbdaf14d17e6414d600890ce13aa8c85d4117cc9a6a36d328bf9246946cd70",
    "upstream_sha256": "d021b6161f19e434cb59c6f8b0f9b23077551457c9fdda26b1136e6459491962"
   },
   "recomp-ui/src/common/launcher_platform.h": {
@@ -625,7 +645,7 @@
    "upstream_sha256": "208ed3137d6a1217c6b7fe1ff359627f24a249269e462cbea101c2440d33dbb1"
   },
   "recomp-ui/src/common/launcher_platform_sdl3.c": {
-   "sha256": "d4b13f60de54ddcdbb267316f2cd7733e6a07534f7daa8d62932253bd577b268",
+   "sha256": "afca3ddc0167331c98ef6e1244c8441d754560d13101cd385c8cf7f8051f9d3c",
    "upstream_sha256": "906c35c12f6f42c400b131576c4fe5155e715057053d29c02c5abb7547d86241"
   },
   "recomp-ui/src/consoles/psx/psx_pad_binds.c": {

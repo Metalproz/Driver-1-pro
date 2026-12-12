@@ -918,6 +918,20 @@ static const char *PRESENT_FS =
     "void main(){\n"
     "  vec2 uv = v_uv;\n"
     "  if (u_sharp == 2) { frag = bicubic(uv); return; }\n"
+    /* driver_personal C806 (#326): a minified present (internal image larger than the window, e.g. 4x into 1280..1480 px)
+     * averages every window pixel's footprint (<= 4 x 4 taps) instead of one linear / nearest tap that skips rendered
+     * columns (far detail broken up / shimmering). u_sharp_scale = window px per source px here. */
+    "  if (u_sharp == 3) {\n"
+    "    vec2 r = 1.0 / max(u_sharp_scale, vec2(0.001));\n"
+    "    vec2 n = clamp(ceil(r), vec2(1.0), vec2(4.0));\n"
+    "    vec2 st = r / n; vec2 c = uv * u_tex_size;\n"
+    "    vec2 lo = min(u_uv_rect.xy, u_uv_rect.zw), hi = max(u_uv_rect.xy, u_uv_rect.zw);\n"
+    "    vec4 acc = vec4(0.0);\n"
+    "    for (int j = 0; j < 4; j++) { if (float(j) >= n.y) break;\n"
+    "      for (int i = 0; i < 4; i++) { if (float(i) >= n.x) break;\n"
+    "        acc += texture(u_tex, clamp((c - 0.5 * r + (vec2(float(i), float(j)) + 0.5) * st) / u_tex_size, lo, hi)); } }\n"
+    "    frag = acc / (n.x * n.y); return;\n"
+    "  }\n"
     "  if (u_sharp == 1) {\n"
     "    vec2 scale = max(u_sharp_scale, vec2(1.0));\n"
     "    vec2 texel = uv * u_tex_size;\n"
@@ -1017,10 +1031,12 @@ static const char *TEX_VS =
     "flat out int v_persp;\n"
     "flat out ivec2 v_tpage; flat out ivec2 v_clut; flat out int v_depth;\n"
     "flat out int v_raw; flat out ivec4 v_limits; flat out int v_semi;\n"
+    "flat out int v_foot;  /* driver_personal C831 (#347): texel-footprint filter mode, 0 = off */\n"
     "void main(){ v_uv = a_uv; v_uv_p = a_uv; v_col = a_col;\n"
     "  v_persp = (a_q > 0.0) ? 1 : 0;\n"
     "  v_tpage = ivec2(a_tpage + 0.5); v_clut = ivec2(a_clut + 0.5);\n"
     "  v_depth = int(a_depth + 0.5); v_raw = int(a_raw + 0.5);\n"
+    "  v_foot = v_depth >> 2; v_depth &= 3;  /* C831: a_depth = depth + 4 * mode */\n"
     "  v_semi = int(a_semi + 0.5);\n"
     "  v_limits = ivec4(floor(a_limits + 0.5));\n"
     "  /* u_shift: align GL's center-sample grid with the PS1 integer grid (see\n"
@@ -1049,6 +1065,7 @@ static const char *TEX_FS =
     "flat in int v_raw;       /* 1 = no color modulation */\n"
     "flat in ivec4 v_limits;  /* prim uv sampling bounds (inclusive, post-wrap) */\n"
     "flat in int v_semi;      /* GP0 command has semi-transparency enabled */\n"
+    "flat in int v_foot;      /* driver_personal C831 (#347): 1 = texel-footprint filter, 2 = + debug tint */\n"
     "uniform usampler2D u_vram;\n"
     "uniform usampler2D u_hires;  /* C334: full-size texture indices, 4x4 per VRAM texel of x 512..1023 */\n"
     "int g_hsu = -1, g_hsv = 0;\n"
@@ -1096,6 +1113,7 @@ static const char *TEX_FS =
     "   * AND this prim's packet carried full GTE projection provenance, so the\n"
     "   * default is the PS1's affine (noperspective) mapping. */\n"
     "  vec2 uv = (v_persp != 0) ? v_uv_p : v_uv;\n"
+    "  vec2 fdx = dFdx(uv), fdy = dFdy(uv);  /* C831: footprint, uniform control flow (before any discard) */\n"
     "  if (u_filter == 0) {\n"
     "    if (v_depth == 0 && textureSize(u_hires, 0).x > 1) {\n"
     "      g_hsu = clamp(int(fract(uv.x) * 4.0), 0, 3); g_hsv = clamp(int(fract(uv.y) * 4.0), 0, 3);\n"
@@ -1104,6 +1122,22 @@ static const char *TEX_FS =
     "    if (raw == 0) discard;\n"
     "    rgb = col5(raw);\n"
     "    stp = (raw >> 15) & 1;\n"
+    "    /* driver_personal C831 (#347): texel-footprint filter, same as geo_tex.frag (Vulkan) */\n"
+    "    if (v_foot != 0) {\n"
+    "      float L = max(length(fdx), length(fdy));\n"
+    "      float k = clamp((L - 1.0) * 2.0, 0.0, 1.0) * 0.25;\n"
+    "      if (k > 0.0) {\n"
+    "        vec3 acc = vec3(0.0); float n = 0.0;\n"
+    "        for (int i = 0; i < 4; i++) {\n"
+    "          vec2 us = uv + ((i & 1) != 0 ? fdx : -fdx) * k + ((i & 2) != 0 ? fdy : -fdy) * k;\n"
+    "          if (g_hsu >= 0) { g_hsu = clamp(int(fract(us.x) * 4.0), 0, 3); g_hsv = clamp(int(fract(us.y) * 4.0), 0, 3); }\n"
+    "          int c = fetch_texel(int(floor(us.x)), int(floor(us.y)));\n"
+    "          if (c != 0 && ((c >> 15) & 1) == stp) { acc += col5(c); n += 1.0; }\n"
+    "        }\n"
+    "        if (n > 0.0) rgb = acc / n;\n"
+    "        if (v_foot == 2) rgb = mix(rgb, vec3(1.0, 0.0, 1.0), 2.0 * k);\n"
+    "      }\n"
+    "    }\n"
     "  } else {\n"
     "    /* Bilinear, Beetle-PSX formulation: the NEAREST texel is the base\n"
     "     * (cutout + STP authority), the neighbours lie toward the sub-texel\n"
@@ -2037,6 +2071,9 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
                                   int semi, const int *lim) {
     int lim_buf[4];
     int uv_buf[6];
+    /* driver_personal C831 (#347): texel-footprint filter flag for GTE-projected polygons (gpu.c c831_mode; TEX_VS / TEX_FS) */
+    extern int c831_mode(int precise);
+    const int foot831 = !lim ? 4 * c831_mode(s_pc_valid) : 0;
     if (!lim) {
         /* Poly path: exact sampled bounds from the ORIGINAL uvs, then the
          * center-sampling mirror compensation (rect prims arrive with their
@@ -2115,7 +2152,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys,
             vp[4] = col[i*3+0];     vp[5] = col[i*3+1];     vp[6] = col[i*3+2];   vp[7] = 1.0f;
             vp[8]  = (float)base_x;  vp[9]  = (float)base_y;        /* a_tpage  */
             vp[10] = (float)clut_x;  vp[11] = (float)clut_y;        /* a_clut   */
-            vp[12] = (float)depth;   vp[13] = (float)rawtex;        /* a_depth, a_raw */
+            vp[12] = (float)(depth + foot831); vp[13] = (float)rawtex;   /* a_depth (+ 4 * C831 mode), a_raw */
             vp[14] = (float)lim[0];  vp[15] = (float)lim[1];        /* a_limits */
             vp[16] = (float)lim[2];  vp[17] = (float)lim[3];
             vp[18] = semi >= 0 ? (float)(semi + 1) : 0.0f;          /* a_semi code */
@@ -4139,6 +4176,13 @@ static void present_target_quad(GLuint tex, int tex_w, int tex_h,
     /* The rasterized path already renders at the internal scale, so it has no
      * low-res source to reconstruct — keep the plain sample. */
     present_set_sharp(0, 0, 0, 0, 0);
+    {   /* driver_personal C806 (#326): the hi-res VRAM texture (native units x s_scale texels) minified into the window ->
+         * box average; u_tex_size = real texels, u_sharp_scale = window px per real texel */
+        extern int c806_on(void);
+        int S = s_scale > 0 ? s_scale : 1;
+        if (c806_on() && tex == s_hr_tex && w > 0 && h > 0 && lw > 0 && lh > 0 && (w * S > lw || h * S > lh))
+            present_set_sharp(3, tex_w * S, tex_h * S, (int)((int64_t)lw * tex_w / w), (int)((int64_t)lh * tex_h / h));
+    }
     /* Half-texel inset: with GL_LINEAR, corner-mapped UVs make the outermost
      * dest pixels blend the border texel with VRAM outside the content rect
      * (visible edge stripe with AA on). Center-mapped UVs keep edge samples

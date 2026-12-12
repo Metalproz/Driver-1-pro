@@ -51,7 +51,11 @@ FORMAT = 1
 # ------------------------------------------------------------------------------------------------------ rules (dev side)
 # A converted level of a probe: work/var_<tag>_<city>[_xd]_<day|night>.lev; its env = the ENV line of the conversion log
 # that wrote it (or wrote a byte-identical file: var_m61_hav_* are copies of var_infra217_on_hav_*).
-LEVEL_RE = re.compile(r"^var_[a-z0-9]+(?:_[a-z0-9]+)*?_(chi|hav|vegas|rio)(_xd)?_(day|night)\.lev$")
+LEVEL_RE = re.compile(r"^var_[a-z0-9]+(?:_[a-z0-9]+)*?_(chi|hav|vegas|rio|chimp|havmp|vegmp|riomp)(?:_e\d+)?(_xd)?_(day|night)\.lev$")
+# #365 (probe 77+): the Driver 2 MP levels (#353 var_353_<city>mp_e4_<tod>.lev, package keys CHI_CHIMP_DAY ...); their converter
+# env is recipes/mp_353.json (no ENV log in devtest/_out/logs). MP_BASE = the story city whose converter caches they share.
+MP_BASE = {"chimp": "chi", "havmp": "hav", "vegmp": "vegas", "riomp": "rio"}
+MP_RECIPE = "mp_353.json"
 DECKS_CHAIN = [   # C277 / C311 / C343 / C377: Driver 1's MIAMI.LEV -> the Pro Miami level v6 + deck table v3 (NOTES #88 / #100 / #110)
     {"cwd": "chicago", "cmd": ["c277_decks.py", "--resident", "--out-lev", "{tmp}/v3.lev", "--out-json", "{tmp}/v3.json",
                                "--out-bin", "{tmp}/c277_decks_v1.bin"]},
@@ -92,8 +96,9 @@ PRODUCT_RULES = [
                                              "{tmp}", "{out}"]}]}),
     (r"^var_infra110_miami_decks_v6\.lev$", "miami_decks", {"steps": DECKS_CHAIN}),
     (r"^c377_decks_v3\.bin$", "miami_decks", {"steps": DECKS_CHAIN}),
-    (r"^c309_p49$", "c309_tracks", {               # C309 / C328 / C665 Driver 2 attract demos
-        "external": "REDRIVER2 recordings: attract400..403 .trk / .fx / .ped were recorded by a private REDRIVER2 trace build "
+    (r"^c309_p(49|77)$", "c309_tracks", {          # C309 / C328 / C665 Driver 2 attract demos (#365: c309_p77 = p49 + C837's
+        #                                              attract40N.c837.trk 'clear path' traffic tracks, also REDRIVER2 recordings)
+        "external": "REDRIVER2 recordings: attract400..403 .trk / .fx / .ped (+ C837 .c837.trk) were recorded by a private REDRIVER2 trace build "
                     "playing the user's Driver 2 demos (devtest/infra103_r2 tools/r2demo.py + c309/make_tracks.py); no disc "
                     "holds them",
         "without": "no assets/c309 (the 12 tracks, 2 pallets, 2 effect textures and the 4 C665 .rpl): the attract mode "
@@ -204,6 +209,16 @@ def _conv_logs(log_dir: str):
     return out
 
 
+def _sidecars_equal(a: str, b: str) -> bool:
+    """#337: the converter's sidecar files (<lev>.spc.bin, .cbx.bin, ...) of a and b are byte-identical. A converter switch
+    may change only them (C793: Vegas specials; the .lev of #311's levels = var_p70's byte for byte), so a .lev md5 match
+    alone picked the wrong log (recipe 75 first draft lacked CHI_C793 -> the ambulance came back in Vegas)."""
+    skip = (".ok", ".pkl")
+    sa = {x[len(a):] for x in glob.glob(glob.escape(a) + ".*") if not x.endswith(skip)}
+    sb = {x[len(b):] for x in glob.glob(glob.escape(b) + ".*") if not x.endswith(skip)}
+    return sa == sb and all(_md5(a + s) == _md5(b + s) for s in sa)
+
+
 def level_source(path: str, logs: dict):
     """(log path, env) of the conversion that made `path`: a log that wrote this file, else one that wrote a file with the
     same role and size that is byte-identical (or, deleted since, the latest one before this file's time)."""
@@ -216,7 +231,7 @@ def level_source(path: str, logs: dict):
             mm = LEVEL_RE.match(b)
             if mm and mm.groups() == role:
                 cands += [c for c in lst if c[2] == size and c[3] <= mt + 60]
-        same = [c for c in cands if os.path.exists(c[4]) and _md5(c[4]) == md]
+        same = [c for c in cands if os.path.exists(c[4]) and _md5(c[4]) == md and _sidecars_equal(c[4], path)]
         cands = same or [c for c in cands if not os.path.exists(c[4])]
     if not cands:
         raise SystemExit("no conversion log for %s (size %d): add its ENV log to devtest/_out/logs" % (path, size))
@@ -276,8 +291,19 @@ def gen(probe: str, out: str | None = None, log_dir: str | None = None, pkg_dir:
                 x = p.replace("_%s.lev" % tod, "_xd_%s.lev" % tod)
                 if x != p and "_xd_" not in b and os.path.exists(x):
                     lev_paths[os.path.basename(x)] = x
+    mp = {}
+    if any(LEVEL_RE.match(b).group(1) in MP_BASE for b in lev_paths):        # #365: the MP levels' envs
+        mp = json.load(open(os.path.join(RECIPES, MP_RECIPE), encoding="utf-8"))["levels"]
     for b, p in sorted(lev_paths.items()):
-        f, lenv = level_source(p, logs)
+        if LEVEL_RE.match(b).group(1) in MP_BASE:
+            if b not in mp:
+                raise SystemExit("MP level %s is not in recipes/%s" % (b, MP_RECIPE))
+            f, lenv = MP_RECIPE, dict(mp[b]["env"])
+        else:
+            f, lenv = level_source(p, logs)
+        # C854 (#366): the registry / cache keys belong to the player's setup (_env passes its own values through); a dev
+        # path here stopped every player build at the first MP level (v0.4.0 RC, mp_353.json CHI_GAME_TOML=D:/...)
+        lenv = {k: v for k, v in lenv.items() if k not in ("CHI_GAME_TOML", "CHI_SETUP_CACHE")}
         rec["levels"][b] = {"env": {k: lenv[k] for k in sorted(lenv)}, "tod": LEVEL_RE.match(b).group(3),
                             "md5": _md5(p), "size": os.path.getsize(p), "log": os.path.basename(f)}
     lenvs = [v["env"] for v in rec["levels"].values()]
@@ -534,6 +560,8 @@ def _schedule(levels: dict):
             dep.append(sib(None, "day"))
         if xd and tod == "night":
             dep.append(sib(None, "night"))
+        if city in MP_BASE and tod == "day":   # #365: an MP level after its story city's day (shared converter caches)
+            dep.append(next((n for n in levels if LEVEL_RE.match(n).groups() == (MP_BASE[city], None, "day")), None))
         out.append((b, [d for d in dep if d and d != b]))
     order = {"chi": 0, "rio": 1, "hav": 2, "vegas": 3}         # the biggest cities first
     out.sort(key=lambda e: (len(e[1]), order.get(LEVEL_RE.match(e[0]).group(1), 9)))
@@ -603,7 +631,8 @@ def default_jobs() -> int:
     return max(1, min(4, (os.cpu_count() or 2) // 2, int(free // (2560 << 20))))
 
 
-CITY_NAMES = {"chi": "Chicago", "hav": "Havana", "vegas": "Vegas", "rio": "Rio"}
+CITY_NAMES = {"chi": "Chicago", "hav": "Havana", "vegas": "Vegas", "rio": "Rio",
+              "chimp": "Chicago MP map", "havmp": "Havana MP map", "vegmp": "Vegas MP map", "riomp": "Rio MP map"}   # #365
 
 
 def pretty(name: str) -> str:

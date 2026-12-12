@@ -31,6 +31,9 @@ extern "C" {
 
 /* Snap count kept in the local rewind ring. UI values: 25 / 50 / 75 / 100. */
 void psx_rewind_set_depth(uint32_t depth);
+/* driver_personal C778 (user 03.12.): an exact snap count (4..200, no 50/100/150/200 snapping), for the memory-based
+ * default depth (20 on PCs with 8 GB or less). Same timing rules as psx_rewind_set_depth. */
+void psx_rewind_set_depth_exact(uint32_t depth);
 void psx_rewind_set_interval(uint32_t interval);
 /* Settings/launcher preference. Call before psx_rewind_configure(); to change
  * it mid-session, call this then configure() (on) or shutdown() (off). */

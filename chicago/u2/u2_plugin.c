@@ -194,12 +194,30 @@ static void u2_guest_alloc(void) {
 static U2State s_u2_shadow;
 static int s_u2_shadow_ok;
 static uint32_t s_u2_seq;
+/* C788 (Infrastructure #306, user probe 70 03.12.: 'after using rewind, the mission doesn't end'). s_u2_ended_done is a host
+ * latch (the end was handed to Driver 1: gStopPadReads 0x80096878 + exit word 0x8009709C written once) cleared only at the next
+ * level start. A rewind out of the end menu back into the mission restores the guest U2State (ended 0) and the guest words, but
+ * not the latch: the next SetMissionComplete / Failed ran the core's 60-frame delay and set ended, the binding never wrote the
+ * end (control on, no end menu; user log: M3 'ended: failed' -> rewinds -> 3 x 'mission complete', no end; M15 the same).
+ * Driver 2 has no such latch: mission.c HandleGameOver sets gStopPadReads and calls EnablePause from Mission.gameover_delay /
+ * message_timer every frame (guest state). CHI_C788=1 (runtime, default OFF): when the full read sees a restored state (the
+ * guest's store sequence is not ours), the latch is re-derived from it: ended_done = the restored state's ended (the end was
+ * written in the same frame that stored ended = 1, so the restored exit / pad words match). Host-only (rewind / save states). */
+static int c788_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C788"); v = e && *e == '1'; } return v; }
 static void u2_state_load(void) {
     if (s_u2_shadow_ok && psx_mod_read_word(s_u2_guest + U2_SEQ_OFF) == s_u2_seq) { memcpy(&s_u2, &s_u2_shadow, sizeof s_u2); return; }
+    int restored = s_u2_shadow_ok;                            /* C788: a full read after our own store = a restored state */
     uint32_t* w = (uint32_t*)&s_u2;
     for (uint32_t k = 0; k < sizeof(U2State) / 4u; k++) w[k] = psx_mod_read_word(s_u2_guest + U2_STATUS_SZ + 4u * k);
     memcpy(&s_u2_shadow, &s_u2, sizeof s_u2);
     s_u2_shadow_ok = 1;                                       /* (s_u2_seq stays the host's: never a value from the guest) */
+    if (restored && c788_on() && s_u2.magic == U2_MAGIC) {
+        int ed = s_u2.ended != 0;
+        if (ed != s_u2_ended_done)
+            fprintf(stdout, "driver.chicago: U2 C788 restored state (core f%d, over %d, delay %d, ended %d): end latch %d -> %d\n",
+                    (int)s_u2.frame, (int)s_u2.over, (int)s_u2.gameover_delay, (int)s_u2.ended, s_u2_ended_done, ed);
+        s_u2_ended_done = ed;
+    }
 }
 static void u2_state_store(void) {
     const uint32_t* w = (const uint32_t*)&s_u2;
@@ -388,20 +406,31 @@ static void u2_c388_made(int k, const int32_t* t);    /* C388: CreateStationaryC
  * mission's car targets need (driver_chicago.c specials_vblank loads it when the level's asset has it: Chicago's van with
  * CHI_C316_VAN, the cities' specials 8..12); u2_create_car waits (the core retries every frame) until it is the loaded special,
  * at most 15 s of game frames. CHI_C316_SPC=0 off (default ON since #98's window 11.11.: c316_m7, special_swap, M11 / M16). Host-only like C42 (M8: a guest spool). */
+/* C793 (Infrastructure #311, 04.12., user probe 70 M22: 'the rescued car shouldn't be an ambulance, it's a different car'): Driver 2
+ * M22's T0 = model 2 (MISSIONS.BLK residentModels {4, 2, 3, 0, 10}, civ_ai.c CreateStationaryCivCar draws residentCarModels[1] = 2,
+ * a civilian sedan). Our Las Vegas day slots hold D2 {0, 1, 3, 4} (C354) -> u2_resident_of(2) = 5 = the special slot, which C316's
+ * override only fills for models >= 4 -> the slot kept the area's special, the ambulance (model 9). CHI_C793=1 (runtime, with
+ * the levels converted with CHI_C793=1: models 2 / 3 in the Las Vegas specials asset): a civilian model the level's slots lack
+ * is loaded into the special slot like a special (u2_spc_override / u2_spc_wait). Host-only like C316 / C42 (M8: a guest spool). */
+static int c793_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C793"); v = e && *e == '1'; } return v; }
 static int u2_spc_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C316_SPC"); v = !(e && *e == '0'); } return v; }   /* default ON since #98's window 11.11. */
 static uint32_t u2_spc_override(void) {
     if (!u2_spc_on() || !s_u2_run || s_u2.magic != U2_MAGIC || !s_u2.active || s_u2.ended) return 0;
     for (int i = 0; i < U2_MAX_TARGETS; i++) {
         int32_t* t = u2_tgt(&s_u2, i);
-        if (t[T_TYPE] != TGT_CAR || t[T_D7] < 4 || t[T_D7] > 15) continue;
+        if (t[T_TYPE] != TGT_CAR || t[T_D7] < (c793_on() ? 0 : 4) || t[T_D7] > 15) continue;   /* C793: + civilians in slot 5 */
         if ((t[T_FLAGS] & (TF_COMPLETED_P1 | TF_COMPLETED_P2)) == (TF_COMPLETED_P1 | TF_COMPLETED_P2)) continue;
         if (c354_on() && u2_resident_of(t[T_D7]) < 5) continue;   /* C354: a civilian slot holds it (Las Vegas model 4) */
+        if (t[T_D7] < 4 && u2_resident_of(t[T_D7]) < 5) continue;   /* (C793: only a civilian model the level's slots lack) */
+        if (t[T_D7] < 4) { static int32_t told = -1;
+            if (told != t[T_D7] && u2_log()) { told = t[T_D7]; fprintf(stdout, "driver.chicago: C793 U2 f%d target %d: Driver 2 model %d wants the special slot (loaded %u, asset %s)\n",
+                (int)s_u2.frame, i, (int)t[T_D7], (unsigned)s_spc_cur, c316_spc_has((uint32_t)t[T_D7]) ? "has it" : "LACKS it"); } }
         return (uint32_t)t[T_D7];
     }
     return 0;
 }
 static int u2_spc_wait(const int32_t* t) {
-    if (!u2_spc_on() || t[T_D7] < 4 || t[T_D7] > 15 || s_u2.frame > 450) return 0;
+    if (!u2_spc_on() || t[T_D7] < (c793_on() && u2_resident_of(t[T_D7]) == 5 ? 0 : 4) || t[T_D7] > 15 || s_u2.frame > 450) return 0;
     if (s_spc_cur == (uint32_t)t[T_D7] || !c316_spc_has((uint32_t)t[T_D7])) return 0;
     static int32_t told = -1;
     if (u2_log() && told != t[T_D7]) { told = t[T_D7]; fprintf(stdout, "driver.chicago: C316 U2 f%d car target model %d waits for its special (loaded %u)\n", (int)s_u2.frame, (int)t[T_D7], (unsigned)s_spc_cur); }
@@ -693,6 +722,7 @@ int u2_bridge_timer(int l, int32_t fc, int32_t* t) {      /* C235 calls it befor
 #include "u2_trucks.c"   /* #87: event.c MultiCarEvent (M7's LORRY trucks; CHI_U2_BRIDGES=1, CHI_U2_TRUCKS=0 = off) */
 #include "u2_vans.c"     /* #98 C316: M7's vans drive a bit then stop (civ_ai.c CreateCivCarWotDrivesABitThenStops; CHI_U2_VANS) */
 #include "u2_events2.c"  /* #89: Havana / Las Vegas / Rio mission events (doors, ferry / boat, detonators, helicopter; CHI_U2_EVENTS2) */
+#include "u2_c789.c"     /* C789 (#307): gStopCops + ferry 1's deck / ramps sail with the mission ferry (CHI_C789, default OFF) */
 #include "u2_music.c"    /* #102 C319: Driver 2's mission music (song by mission, chase start / pursuit / lost; CHI_C319) */
 #include "u2_c388.c"     /* C388 (#126): mission cop targets wake into Driver 1's pursuit (PassiveCopTasks; CHI_C388, default OFF) */
 /* #87: a skipped in-game cutscene's state (CHI_U2_CUTCARS, runtime, default ON inside CHI_U2; =0 off). Our PlayCutscene is a
@@ -948,6 +978,7 @@ static void u2_note(void* u, int what, int a, int b) {
     static const char* nm[] = { "", "cutscene (not in U1)", "event", "felony", "doors locked", "camera event", "multi-car event",
                                 "unsupported", "cops", "target done", "complete", "failed", "award cheat", "rain" };
     if (what == U2_NOTE_UNSUPPORTED && b == 5) u2_van_start(a);   /* #98 C316: Caine's Compound vans */
+    if (what == U2_NOTE_UNSUPPORTED && b == 9) c789_stopcops_set(a);   /* C789 (#307): gStopCops zone (CHI_C789) */
     if (what == U2_NOTE_UNSUPPORTED) { static int seen[16]; if (a >= 0 && a < 16 && seen[a] == b) return; if (a >= 0 && a < 16) seen[a] = b; }
     if (u2_log()) fprintf(stdout, "driver.chicago: U2 f%d %s %d %d\n", (int)s_u2.frame, what > 0 && what <= 13 ? nm[what] : "?", a, b);
 }
@@ -1000,6 +1031,7 @@ static int32_t u2_tunit(void) {
  * word while s0 holds the level's script, so s0 decides). */
 static void c437_launch(void);                             /* C437 (#145, u2_c437.c) */
 static void c561_level_log(uint32_t parsed);               /* C561 r2 (#198, chicago/c562/c562_spawn.c) */
+static void c791_level_start(void);                       /* C791 (#310, u2_c791.c) */
 static void u2_level_start(uint32_t parsed, uint32_t mission_word) {
     if (parsed != mission_word && s_u2_run) {
         if (u2_log()) fprintf(stdout, "driver.chicago: U2 in-game parse %#x (mission word %#x): mission %d keeps running\n",
@@ -1015,6 +1047,7 @@ static void u2_level_start(uint32_t parsed, uint32_t mission_word) {
         if (c419 < 0) { const char* e = getenv("CHI_C419"); c419 = e && *e == '1'; }
         if (c419) { memset(&s_u2e2_rel, 0, sizeof s_u2e2_rel); memset(s_u2e2_dobj, 0, sizeof s_u2e2_dobj); }
     }
+    c789_level_reset();                                       /* C789 (#307): the deck / ramp objects belong to this level (host cache only) */
     u2_story_parse();                                         /* #86 C288: the story's next mission (city / time / car) */
     s2_level_start();                                         /* #114 C351: no end-menu table words left from the last level */
     s_u2_run = 0;
@@ -1023,6 +1056,7 @@ static void u2_level_start(uint32_t parsed, uint32_t mission_word) {
     u2_cops_restore();                                        /* #78: Driver 1's cop words back (a mission ran before) */
     u2_c540_restore();                                        /* C540 (#185): bank 3's rate words back */
     s_u2_ended_done = 0; s_u2_foot_done = 0; s_u2_last_fc = 0xFFFFFFFFu; s_u2_cars_made = 0;
+    c791_level_start();                                       /* C791 (#310): Driver 1's camera words back after M23's ending */
     s_c354_done = 0; s_c354_m = 0;                            /* C354 (#115): the start car again in this level */
     c372_restore();                                           /* C372 (#115): Driver 1's CLUTs back (a quit level's recolour) */
     c371_level_start();                                       /* C371 (#115): the DamageBar words are Driver 1's again */
@@ -1069,7 +1103,8 @@ static void u2_player(U2Player* p) {
     /* Driver 1 / C204 / C236 ended the game themselves (wreck, drowning): Driver 2's death message */
     p->wrecked_by_engine = !s_u2_ended_done && (psx_mod_read_word(U2_EXIT) != 0u || psx_mod_read_word(U2_OVERW) != 0u)
                            && s_u2.gameover_delay == -1
-                           && s614_cam != 1;                  /* C614 (#198 r3): the detonation camera's pad lock is no death */
+                           && s614_cam != 1                   /* C614 (#198 r3): the detonation camera's pad lock is no death */
+                           && !(s_u2.c791_on && s_u2.c791_cam);   /* C791 (#310): nor M23's ending camera's */
     c613_player(p);                                           /* C613D2 (#198): Driver 2's wreck rule (CHI_C613D2) */
     p->freeze_timer = chi_c631_frozen();                      /* C631 (#204): FREEZE TIMER cheat (CHI_C631 + the menu bit) */
 }
@@ -1469,9 +1504,12 @@ static void u2_chase_hits(void) {
 #include "u2_c437.c"       /* C437 / C440 (#145): GetRandomChase (chase variety) + LeadHorn (CHI_C437 / CHI_C440, default OFF) */
 #include "u2_c372.c"       /* C372 (#115): the start car's exact Driver 2 paint (CHI_C372) */
 #include "u2_c371.c"       /* C371 (#115): Driver 2's Damage / Proximity bars in Driver 1's look (CHI_C371) */
+#include "u2_c796d.c"      /* C796 (a) (#318): Driver 2's car physics for the player on Rio's M35 ship + its jump (CHI_C796_D2PHYS, default OFF) */
 static void c448_post(void);                               /* C448 (#153, u2_c448.c) */
+static void c791_post(void);                               /* C791 (#310, u2_c791.c) */
 static void u2_post_physics(void) {
     u2e2_fx_tick();                                           /* #89 r4: detonation dome / flash / sound (also after a mission end) */
+    c791_post();                                              /* C791 (#310): M23 ending's eventHaze through the flash (CHI_C791) */
     if (!u2_on() || !s_u2_run || !s_u2_guest || !psx_mod_game_started()) return;
     u2e2_post();                                              /* #89 r4: cars / Tanner carried by the moving ferry / boat */
     u2_chase_write(0);
@@ -1490,6 +1528,7 @@ static void c617_frame(void);                              /* C617 / C614 (#198,
 #include "u2_c396.c"       /* C396 (#125): Driver 2's MissionSay speech (CHI_C396, default OFF) */
 #include "u2_c378.c"       /* C378 (#121): the cutscenes' pedestrians, recorded from REDRIVER2 (CHI_C378, default OFF) */
 #include "u2_c617.c"       /* C617 / C614 (#198): Driver 2's bomb-mission sounds + the M30 detonation camera (CHI_C617 / CHI_C614, default OFF) */
+#include "u2_c791.c"       /* C791 (#310): M23 'Car bomb' ending = event.c DetonatorTimer's M23 branch (CHI_C791, default OFF) */
 #include "u2_c139.c"       /* C139 (#198 r3): Driver 2's cop phrases per city on Driver 1's police radio (CHI_C139, default OFF) */
 #include "u2_aids_b.c"     /* U2-B (C268 finish): runner test aids (chase follow / ram, pose with heading; CHI_U2_TEST only) */
 #include "u2_c448.c"       /* C448 (#153): the chase / lead / cutscene SecondPlayer car's tyre tracks + smoke (CHI_C448, default OFF) */
@@ -1643,7 +1682,9 @@ static void u2_frame_entry(void) {
     }
     p.wrecked_by_engine |= u2e2_tanner_killed();              /* #89 r2: Tanner hit by M22's Vegas train (objcoll.c pad) */
     u2e2_frame();                                             /* #89: StepEvents (doors, ferry / boat, helicopter) */
+    c791_step(&e);                                            /* C791 (#310): StepEvents' DetonatorTimer, M23 (CHI_C791) */
     u2_frame(&s_u2, &e, &p);
+    c789_stopcops_frame();                                    /* C789 (#307): CopControl1's gStopCops (CHI_C789) */
     c617_frame();                                             /* C617 / C614 (#198): bomb-car beep, C4 plant / ticks / detonation camera */
     u2e2_after();                                             /* #89: door collision (shape flag 0x10 while open) */
     u2_test_win_apply();                                      /* #86 test aid CHI_U2_TEST_WIN (off by default) */
@@ -2204,7 +2245,8 @@ static void u2_c315_write(void) {
     }
     /* timer (count: 3000 per second, real time; Driver 1: 1/16384 s) */
     uint32_t tf = psx_mod_read_word(U2_D1M_TFL) & ~(4u | 8u);
-    if (s_u2.active && !s_u2.ended && (s_u2.timer[0].flags & TIMER_ACTIVE)) {
+    if (s_u2.active && !s_u2.ended && (s_u2.timer[0].flags & TIMER_ACTIVE)
+        && !(s_u2.c791_on && s_u2.mission == 23 && (s_u2.timer[0].flags & TIMER_BOMB_TRIGGERED))) {   /* C791: mdraw.c DrawTimer */
         int64_t c = s_u2.timer[0].count < 0 ? 0 : s_u2.timer[0].count;
         psx_mod_write_word(U2_D1M_TIME, (uint32_t)(c * 16384 / 3000));
         tf |= 4u;

@@ -89,6 +89,7 @@ static void c656_begin(struct CPUState* cpu) {
     for (uint32_t k = 0; k < 9u; k++) Y[k] = (int16_t)psx_mod_read_half(0x800A6E8Cu + 32u * yang + 2u * k) / 4096.0;
     double pos[3];
     for (uint32_t k = 0; k < 3u; k++) pos[k] = (int32_t)psx_mod_read_word(obj + 4u * k);
+    c359_tile_geom(obj, model, Y, pos);                         /* C359 (#359, CHI_C359): a raised C235 leaf tile in its raised place */
     {   double d[3] = { pos[0] - cp[0], pos[1] - cp[1], pos[2] - cp[2] };
         int32_t z = (int32_t)(C[6] * d[0] + C[7] * d[1] + C[8] * d[2]);
         s_c656.odepth = z < 8 ? 8 : z; }

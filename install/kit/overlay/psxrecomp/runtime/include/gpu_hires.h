@@ -20,6 +20,7 @@ typedef void (*gpu_hires_put_fn)(int x4, int y, int w4, int h, const uint8_t *id
 
 void gpu_hires_enable(void);                      /* turn the feature on (before or after the renderer starts) */
 int  gpu_hires_on(void);                          /* 1 = enabled and at least one table loaded */
+int  gpu_hires_enabled(void);                     /* C831 (driver_personal #347): 1 = the Max Quality option activated it */
 int  gpu_hires_load(const char *path);            /* add one <lev>.hrt.bin table; returns entries loaded */
 /* a CPU upload of w x h halfwords at (x, y) (data = the uploaded words); re-matches and calls put */
 void gpu_hires_upload(int x, int y, int w, int h, const uint16_t *data, gpu_hires_put_fn put);

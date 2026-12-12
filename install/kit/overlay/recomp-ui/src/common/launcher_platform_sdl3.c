@@ -13,6 +13,39 @@ void launcher_platform_set_quit_sdl(bool quit_sdl) {
     s_quit_sdl = quit_sdl;
 }
 
+/* driver_personal C853 (Infrastructure #366, 12.12.): the GDI generic driver (Basic Display Adapter, Hyper-V Video, some
+ * Remote Desktop sessions) hands out a legacy OpenGL 1.1 context although 3.3 core was asked for, so SDL_GL_CreateContext
+ * succeeds, the ImGui GL3 backend then fails and the launcher crashed (NULL font texture, C812 box). The real version
+ * decides: major < 3 = no launcher window (UNAVAILABLE -> the host's C811 'needs OpenGL 3.3 or Vulkan' box). CHI_C853=0 =
+ * the old behaviour. Test hooks: LNG_TEST_GL_VERSION=<text> replaces the driver's version string; LNG_TEST_GL_SOFTWARE=1
+ * asks for a non-accelerated pixel format (Windows: the GDI generic 1.1 driver, like a PC without a GPU driver). */
+#if defined(_WIN32) && !defined(_WIN64)
+#define C853_GLAPI __stdcall
+#else
+#define C853_GLAPI
+#endif
+static bool c853_gl_version_ok(void) {
+#ifdef LNG_GLES2
+    return true;
+#else
+    const char* off = SDL_getenv("CHI_C853");
+    if (off && off[0] == '0') return true;
+    typedef const unsigned char* (C853_GLAPI *c853_get_string_fn)(unsigned int);
+    c853_get_string_fn gs = (c853_get_string_fn)SDL_GL_GetProcAddress("glGetString");
+    const char* ver = gs ? (const char*)gs(0x1F02 /* GL_VERSION */) : NULL;
+    const char* fake = SDL_getenv("LNG_TEST_GL_VERSION");
+    if (fake && fake[0]) ver = fake;
+    int major = 0;
+    if (ver) {
+        const char* s = ver;
+        while (*s && (*s < '0' || *s > '9')) ++s;
+        major = atoi(s);
+    }
+    fprintf(stderr, "[launcher] C853: GL_VERSION '%s' (major %d)\n", ver ? ver : "(none)", major);
+    return major >= 3;
+#endif
+}
+
 /* C653 (driver_personal #219): offscreen test mode + DPI-scaled open size (see launcher_platform.h). */
 static int  s_lng_hidden = -1;
 static int  s_off_w = 0, s_off_h = 0;
@@ -131,6 +164,10 @@ bool launcher_platform_open(LauncherPlatform* p, const char* title,
     }
     if (launcher_platform_offscreen() && s_off_w <= 0) { s_off_w = win_w; s_off_h = win_h; }
     fit_initial_window_to_display(&win_w, &win_h);
+    {   /* C853 test hook: a non-accelerated pixel format (the GDI generic OpenGL 1.1 on Windows) */
+        const char* sw = SDL_getenv("LNG_TEST_GL_SOFTWARE");
+        if (sw && sw[0] == '1') SDL_GL_SetAttribute(SDL_GL_ACCELERATED_VISUAL, 0);
+    }
 
     p->window = SDL_CreateWindow(title ? title : "Launcher",
                                  win_w, win_h, flags);
@@ -150,6 +187,15 @@ bool launcher_platform_open(LauncherPlatform* p, const char* title,
     }
 
     SDL_GL_MakeCurrent(p->window, p->gl);
+    if (!c853_gl_version_ok()) {   /* C853: a GL 1.1 context = no launcher window */
+        fprintf(stderr, "[launcher] C853: no OpenGL 3.3 context: launcher unavailable\n");
+        SDL_GL_DestroyContext(p->gl);
+        p->gl = NULL;
+        SDL_DestroyWindow(p->window);
+        p->window = NULL;
+        if (s_quit_sdl) SDL_Quit();
+        return false;
+    }
     SDL_GL_SetSwapInterval(1);   // vsync — a launcher has no reason to spin
 
     launcher_platform_refresh_metrics(p);

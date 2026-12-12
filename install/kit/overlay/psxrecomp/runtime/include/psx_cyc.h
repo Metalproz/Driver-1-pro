@@ -230,11 +230,34 @@ PSX_CYC_INLINE void psx_cyc_lds(CPUState* cpu) {
  * branch, jump, store, COP control, LWC2/SWC2 pre-step, mult/div, mfhi/mflo, ...).
  * reg_mask from psx_cyc_dep_res_mask(). MUST be emitted BEFORE the instruction
  * body so §1 precedes any muldiv/GTE deadline stall in the body (Beetle order). */
+#if defined(PSX_C348_CYCSPLIT) && (defined(__GNUC__) || defined(__clang__)) && !defined(PSX_OVERLAY_DLL_BUILD) &&     !defined(PSX_COSIM) && !defined(PSX_C202_FASTCHARGE)
+/* #348 (Infrastructure, C781-OPT step 3), compile-time PSX_C348_CYCSPLIT, default off: the same state changes in the same
+ * order, split hot/cold. Hot = ReadAbsorb give-back, or psx_cyc_charge(1)'s own first exit (no replay / conservative
+ * stepping / device service / local accumulator, inside a compiled block, no uint32 wrap: batch += 1), then deps + DO_LDS.
+ * Anything else tail-calls the cold copy, which runs the unchanged psx_cyc_charge(1) (it re-tests everything; the tests
+ * have no side effects) and then deps + DO_LDS. The out-of-line step then needs no register saves on its hot path. */
+static __attribute__((noinline, cold, unused)) void psx_cyc_step_cold348(CPUState* cpu, uint32_t reg_mask) {
+    psx_cyc_charge(1u);
+    psx_cyc_deps(cpu, reg_mask);
+    psx_cyc_lds(cpu);
+}
+static __attribute__((noinline, unused)) void psx_cyc_step(CPUState* cpu, uint32_t reg_mask) {   /* stays out of line (C202) */
+    uint8_t w = cpu->read_absorb_which;
+    if (cpu->read_absorb[w]) cpu->read_absorb[w]--;
+    else if (__builtin_expect(!(g_ls_replay_active | g_event_step_conservative) && !psx_in_device_service &&
+                              !g_psx_cyc_local_acc && g_psx_cyc_bb_defer > 0 && g_psx_cyc_batch != 0xFFFFFFFFu, 1))
+        g_psx_cyc_batch = g_psx_cyc_batch + 1u;
+    else { psx_cyc_step_cold348(cpu, reg_mask); return; }
+    psx_cyc_deps(cpu, reg_mask);
+    psx_cyc_lds(cpu);
+}
+#else
 PSX_CYC_INLINE void psx_cyc_step(CPUState* cpu, uint32_t reg_mask) {
     psx_cyc_base(cpu);
     psx_cyc_deps(cpu, reg_mask);
     psx_cyc_lds(cpu);
 }
+#endif
 
 /* The GPR dep+res bitmask used by psx_cyc_step lives in psx_instr_cost.h
  * (psx_cyc_dep_res_mask) — a standalone pure function shared by the emitters

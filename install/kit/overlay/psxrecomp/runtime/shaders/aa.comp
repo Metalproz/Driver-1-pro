@@ -17,6 +17,8 @@ layout(push_constant) uniform PC {
     ivec2 dst_size;
     int   mode;
     int   linear;      /* the present's filter: 0 = nearest (keep the rendered pixel grid), 1 = linear */
+    float span;        /* C806: FXAA search span in rendered px (mode 1 / 3); 0 = the C598 default 8 */
+    float thr;         /* C806: FXAA relative edge threshold; 0 = the C598 default 0.125 */
 } pc;
 
 vec3 tap(vec2 p) {                                                 /* p in image pixels, kept inside the shown rect */
@@ -26,13 +28,14 @@ vec3 tap(vec2 p) {                                                 /* p in image
 float luma(vec3 c) { return dot(c, vec3(0.299, 0.587, 0.114)); }
 
 vec3 fxaa(vec2 p) {
-    const float REDUCE_MIN = 1.0 / 128.0, REDUCE_MUL = 1.0 / 8.0, SPAN_MAX = 8.0;
+    const float REDUCE_MIN = 1.0 / 128.0, REDUCE_MUL = 1.0 / 8.0;
+    float SPAN_MAX = pc.span > 0.0 ? pc.span : 8.0;
     vec3 cNW = tap(p + vec2(-1.0, -1.0)), cNE = tap(p + vec2(1.0, -1.0));
     vec3 cSW = tap(p + vec2(-1.0, 1.0)),  cSE = tap(p + vec2(1.0, 1.0)), cM = tap(p);
     float lNW = luma(cNW), lNE = luma(cNE), lSW = luma(cSW), lSE = luma(cSE), lM = luma(cM);
     float lMin = min(lM, min(min(lNW, lNE), min(lSW, lSE)));
     float lMax = max(lM, max(max(lNW, lNE), max(lSW, lSE)));
-    if (lMax - lMin < max(0.0312, lMax * 0.125)) return cM;          /* no edge here: the picture as rendered */
+    if (lMax - lMin < max(0.0312, lMax * (pc.thr > 0.0 ? pc.thr : 0.125))) return cM;          /* no edge here: the picture as rendered */
     vec2 dir = vec2(-((lNW + lNE) - (lSW + lSE)), (lNW + lSW) - (lNE + lSE));
     float red = max((lNW + lNE + lSW + lSE) * (0.25 * REDUCE_MUL), REDUCE_MIN);
     float rcpMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + red);
@@ -62,6 +65,20 @@ void main() {
     vec3 c;
     if (pc.mode == 2) {
         c = box(vec2(o));
+    } else if (pc.mode == 3) {
+        /* driver_personal C806 (#326): FXAA on the RENDERED pixel grid, then scaled to the window (the C598 mode-1 path ran
+         * it per window pixel on bilinear in-between samples: every window pixel picked its own edge direction from
+         * blurred neighbours and smeared tiny far detail (distant cars) along it). Linear present = bilinear blend of
+         * the four rendered pixels' FXAA results; nearest = the covering rendered pixel's result. */
+        vec2 p = pc.src_org + (vec2(o) + 0.5) * pc.src_size / vec2(pc.dst_size);
+        if (pc.linear == 0) {
+            c = fxaa(floor(p) + 0.5);
+        } else {
+            vec2 q = p - 0.5, b = floor(q), f = q - b;
+            vec3 c00 = fxaa(b + vec2(0.5, 0.5)), c10 = fxaa(b + vec2(1.5, 0.5));
+            vec3 c01 = fxaa(b + vec2(0.5, 1.5)), c11 = fxaa(b + vec2(1.5, 1.5));
+            c = mix(mix(c00, c10, f.x), mix(c01, c11, f.x), f.y);
+        }
     } else {
         vec2 p = pc.src_org + (vec2(o) + 0.5) * pc.src_size / vec2(pc.dst_size);
         if (pc.linear == 0) p = floor(p) + 0.5;                    /* nearest look: one result per rendered pixel */

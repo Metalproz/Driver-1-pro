@@ -19,6 +19,9 @@ set(PSX_SETUP_WIZARD ON CACHE BOOL
 set(PSX_DEBUG_TOOLS ON CACHE BOOL "TCP debug server + heartbeat" FORCE)
 include("${PSXRECOMP_ROOT}/runtime/runtime.cmake")
 
+# driver_personal C781 (#298): generated PGXP_* hooks behind one runtime word (pgxp_hooks.h)
+add_compile_definitions(PSX_C781_HOOKS=1)
+
 psxrecomp_add_game_runtime(psx-runtime
     # ENABLE_NETPLAY_IF_PRESENT
     # NETPLAY_LOBBY_URL "ws://netplay.retcomm.net:8765"

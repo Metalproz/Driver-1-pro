@@ -176,6 +176,27 @@ static FreezeDumpPolicy s_dump_policy = {0};
 static uint32_t s_last_wedge_kind = 0;  /* informational, last detected kind */
 
 #ifdef _WIN32
+/* driver_personal C819 (Infrastructure #338, 06.12.; always on): DbgHelp (StackWalk64 / SymFromAddr / module loads) and stdio
+ * allocate and take locks; run while the main thread was suspended, a main thread that held the heap / CRT / loader lock
+ * at that moment was never resumed (the watchdog itself froze the game). Now only the CONTEXT and a raw copy of the stack
+ * (ReadProcessMemory into a static buffer: no heap, no user-mode lock) are taken while suspended; the main thread is
+ * resumed, then the walk reads stack memory from the copy (code / unwind data from the live image, which does not change)
+ * and symbolises. Same JSON. */
+#define C819_STACK_COPY (256u * 1024u)
+static uint8_t s_c819_stack[C819_STACK_COPY];
+static DWORD64 s_c819_lo, s_c819_hi;   /* the copied range [lo, hi) of the main thread's stack */
+static BOOL CALLBACK c819_read_mem(HANDLE proc, DWORD64 base, PVOID buf, DWORD size, LPDWORD got) {
+    if (base >= s_c819_lo && base + size <= s_c819_hi && size <= s_c819_hi - s_c819_lo) {
+        memcpy(buf, s_c819_stack + (size_t)(base - s_c819_lo), size);
+        if (got) *got = size;
+        return TRUE;
+    }
+    SIZE_T n = 0;
+    BOOL ok = ReadProcessMemory(proc, (LPCVOID)(uintptr_t)base, buf, size, &n);
+    if (got) *got = (DWORD)n;
+    return ok && n > 0;
+}
+
 /* Capture the main thread's call stack at the moment of a hard freeze.
  *
  * Called from the heartbeat thread when wedge_kind==1 (frame_count not
@@ -212,6 +233,24 @@ static void freeze_dump_main_stack_json(FILE *f) {
         fputs("[]", f);
         return;
     }
+    {   /* C819: the raw stack from SP up (to the end of its committed region, at most C819_STACK_COPY), then resume */
+#if defined(_M_X64) || defined(__x86_64__)
+        const DWORD64 sp = ctx.Rsp;
+#else
+        const DWORD64 sp = ctx.Esp;
+#endif
+        MEMORY_BASIC_INFORMATION mbi;
+        s_c819_lo = s_c819_hi = 0;
+        if (VirtualQuery((LPCVOID)(uintptr_t)sp, &mbi, sizeof(mbi)) == sizeof(mbi) && mbi.State == MEM_COMMIT) {
+            DWORD64 end = (DWORD64)(uintptr_t)mbi.BaseAddress + mbi.RegionSize;
+            SIZE_T want = (SIZE_T)(end - sp), got = 0;
+            if (want > C819_STACK_COPY) want = C819_STACK_COPY;
+            if (ReadProcessMemory(GetCurrentProcess(), (LPCVOID)(uintptr_t)sp, s_c819_stack, want, &got) && got) {
+                s_c819_lo = sp; s_c819_hi = sp + got;
+            }
+        }
+    }
+    ResumeThread(s_main_thread);   /* C819: the walk below runs with the main thread going again */
 
     STACKFRAME64 frame;
     memset(&frame, 0, sizeof(frame));
@@ -240,7 +279,7 @@ static void freeze_dump_main_stack_json(FILE *f) {
 
     for (int depth = 0; depth < 128; depth++) {
         if (!StackWalk64(machine, GetCurrentProcess(), s_main_thread, &frame,
-                         &ctx, NULL, SymFunctionTableAccess64, SymGetModuleBase64,
+                         &ctx, c819_read_mem, SymFunctionTableAccess64, SymGetModuleBase64,
                          NULL)) {
             break;
         }
@@ -288,8 +327,7 @@ static void freeze_dump_main_stack_json(FILE *f) {
         first = 0;
     }
     fputc(']', f);
-
-    ResumeThread(s_main_thread);
+    /* C819: the main thread was resumed before the walk */
 }
 
 /* Multi-sample stack capture for still-running wedges (wedge_kind 2 and 3).

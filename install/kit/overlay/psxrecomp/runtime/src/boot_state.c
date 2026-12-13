@@ -9,6 +9,7 @@
 #include "psx_cycles.h"
 #include "psx_icache.h"    /* g_psx_icache_tv — fetch-cost tags in BS_SEC_ICACHE */
 #define BS_SEC_C466_LAYOUT 0x14u   /* local #167 C466: mod-memory layout record (older builds skip unknown sections) */
+#define BS_SEC_C862_SESSION 0x15u  /* local #371 C862: this session's nonce (CHI_C862=1 only; older builds skip it) */
 #include "psx_scheduler.h"
 #include "pst_wire.h"
 #include <stdint.h>
@@ -21,6 +22,29 @@
 #else
 #  include <time.h>
 #endif
+
+/* driver_personal C862 (#371): a state written by THIS session (same nonce) holds this session's mod plan, so its restored code
+ * words may be kept (mod_runtime_on_savestate_loaded). Nonce = QPC / time ^ address entropy, made once per process. */
+static int c862_bs_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C862"); v = (e && e[0] == '1') ? 1 : 0; }
+    return v;
+}
+static uint64_t c862_session_nonce(void) {
+    static uint64_t n;
+    if (!n) {
+#if defined(_WIN32)
+        LARGE_INTEGER c; QueryPerformanceCounter(&c);
+        n = (uint64_t)c.QuadPart * 0x9E3779B97F4A7C15ull ^ ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)(uintptr_t)&n;
+#else
+        n = (uint64_t)time(NULL) * 0x9E3779B97F4A7C15ull ^ (uint64_t)(uintptr_t)&n;
+#endif
+        if (!n) n = 1u;
+    }
+    return n;
+}
+static int s_c862_same_session;
+int psx_state_load_same_session(void) { return s_c862_same_session; }
 
 static double boot_state_mono_ms(void) {
 #if defined(_WIN32)
@@ -380,6 +404,7 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
         if (psx_mod_gpu_dma_snapshot(NULL) != 0) h.section_count++;
         extern int psx_c466_on(void);
         if (psx_c466_on()) h.section_count++;               /* #167 C466: + the mod-memory layout record */
+        if (c862_bs_on()) h.section_count++;                /* driver_personal C862: + this session's nonce */
     }
 
     ok = write_header_le(o, &h);
@@ -495,6 +520,12 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
             if (!lb) ok = 0;
             else { psx_c466_layout_write(lb); ok = write_section_raw(o, BS_SEC_C466_LAYOUT, 0u, lb, n); free(lb); }
         }
+    }
+    if (ok && c862_bs_on()) {   /* driver_personal C862 (#371): this session's nonce */
+        uint64_t nn = c862_session_nonce();
+        uint8_t nb[8];
+        for (int i = 0; i < 8; i++) nb[i] = (uint8_t)(nn >> (8 * i));
+        ok = write_section_raw(o, BS_SEC_C862_SESSION, 0u, nb, 8u);
     }
     return ok;
 }
@@ -717,6 +748,14 @@ static int apply_section(uint32_t tag, const uint8_t* p, uint32_t len,
     case BS_SEC_GDMA: {
         extern int psx_mod_gpu_dma_restore(const uint8_t* data, uint32_t len);
         return psx_mod_gpu_dma_restore(p, len);
+    }
+    case BS_SEC_C862_SESSION: {   /* driver_personal C862 (#371) */
+        uint64_t nn = 0;
+        if (len == 8u && c862_bs_on()) {
+            for (int i = 0; i < 8; i++) nn |= (uint64_t)p[i] << (8 * i);
+            s_c862_same_session = (nn == c862_session_nonce()) ? 1 : 0;
+        }
+        return 1;
     }
     case BS_SEC_ICACHE: {
         PstR r;
@@ -992,6 +1031,7 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
     double apply_other_ms = 0.0;
 
     s_c466_reject[0] = 0;   /* #178 C519: cleared before EVERY early return (a later load failing the checks below showed the stale C466 text) */
+    s_c862_same_session = 0;   /* driver_personal C862: set again only by this session's nonce section */
     if (!boot_state_check_buffer(file, file_len, bios_checksum, entry_pc,
                                  reject, sizeof(reject))) {
         fprintf(stderr, "boot_state: reject — %s\n",

@@ -81,6 +81,17 @@ if C691:
     SESSION["env"].update(ENV)
     B.WORDS["GTA VIEW"] = (0x800933CC, 0x2000)
     PAGES662[5].insert(1, "GTA VIEW")
+# #370 C861 (SHARED GATE TEST EDIT, additive): C861=1 (with C662=1) = the NO DROWNING row (SPD2 0x4000) right after GHOST on page 4;
+# the PING PONG / PING PONG ULTRA unit no longer fits there and opens page 5
+if C662 and _E.get("C861") == "1":
+    ENV["CHI_C861"] = "1"
+    SESSION["env"].update(ENV)
+    B.WORDS["NO DROWNING"] = (0x800933CC, 0x4000)
+    B.ALLW[:] = sorted({w for w, _v in B.WORDS.values()})
+    PAGES662[4].insert(PAGES662[4].index("GHOST") + 1, "NO DROWNING")
+    for _n in ("PING PONG ULTRA", "PING PONG"):
+        PAGES662[4].remove(_n)
+        PAGES662[5].insert(0, _n)
 
 
 def page662(s):

@@ -173,6 +173,23 @@ int chi_c642_mirr(void) { return c642_on() && psx_mod_read_word(C642_MIRR) != 0u
 int chi_c642_flipx(void) { return chi_c642_mirr() && psx_mod_read_word(C642_ANTI) == 0u; }
 /* one group: Driver 1's words <-> ours; anything else (another exe) = left alone, logged once. Ours go in only when every word
  * is Driver 1's (all or nothing) */
+/* C863 / C865 (Infrastructure #372 12.12., user probe 'd2 cities 77b' snaps 152829 / 153523, CHI_C863=1 runtime, default OFF):
+ * a group whose words are each Driver 1's OR ours but not all the same (a rewind load re-applied the exe-plan words over part
+ * of the group while MIRROR was on: snap 152611 'cull' = NNNooooo, = #371's C862) was 'left alone' for the rest of the session:
+ * after MIRROR went off, NormalClip / near tiles / DrawWheelObject kept the mirrored sign in every later level -> the player's
+ * car (Rio police in New York: wheels / flashes / body faces) and the chasers drew with inverted back-face culling. Now such a
+ * group is healed word by word to the wanted state (want = MIRR for 'cull'); a word that is neither stays left alone. */
+static int c863_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C863"); v = e && *e == '1'; } return v; }
+static int c863_heal(const char* tag, const C642W* g, int n, int want) {
+    for (int i = 0; i < n; i++) { uint32_t w = psx_mod_read_word(g[i].a); if (w != g[i].old && w != g[i].nw) return 0; }
+    int k = 0;
+    for (int i = 0; i < n; i++) {
+        uint32_t to = want ? g[i].nw : g[i].old;
+        if (psx_mod_read_word(g[i].a) != to) { psx_mod_write_code_word(g[i].a, to); k++; }
+    }
+    if (k) { fprintf(stdout, "driver.chicago: C863 C642 %s: %d mixed words healed to %s\n", tag, k, want ? "ours" : "Driver 1's"); fflush(stdout); }
+    return 1;
+}
 static void c642_group(const char* tag, const C642W* g, int n, int want, int* warned) {
     int is_old = 1, is_new = 1;
     for (int i = 0; i < n; i++) {
@@ -181,6 +198,7 @@ static void c642_group(const char* tag, const C642W* g, int n, int want, int* wa
         if (w != g[i].nw) is_new = 0;
     }
     if (is_old && is_new) return;
+    if (!is_old && !is_new && c863_on() && c863_heal(tag, g, n, want)) return;   /* C863 (#372) */
     if (!is_old && !is_new) {
         if (!*warned) {
             *warned = 1;

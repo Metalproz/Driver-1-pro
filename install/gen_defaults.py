@@ -19,7 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBES = os.path.join(HERE, "..", "probes.json")
 OUT = os.path.join(HERE, "defaults.env")
-DEFAULT_PROBE = "d2 cities 77b"  # #365 11.12.: release 0.4.0 = probe 77 + the C849 MP freeze fix (user 10.12.); before:
+DEFAULT_PROBE = "d2 cities 78"   # #369 13.12.: release 0.5.0 = probe 78 (user 13.12.); before: #365 "d2 cities 77b" = 0.4.0,
 #                                  #337 "d2 cities 75" (prepared, never released), 0.3.0 / 0.3.1 = "d2 cities 70" (#293),
 #                                  0.2.0 = "d2 cities 67" (#279)
 # test / review aids that never ship (they also stay out of probes' run_env; listed as a guard)

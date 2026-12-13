@@ -2,4 +2,4 @@
  * Content hash of the recompiler codegen sources; folded into the overlay cache
  * path so an emitter change never reuses a stale DLL. */
 #pragma once
-#define PSX_OVERLAY_CODEGEN_HASH 0xc0a01115u
+#define PSX_OVERLAY_CODEGEN_HASH 0x31222eb5u

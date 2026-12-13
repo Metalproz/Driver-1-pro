@@ -600,13 +600,22 @@ static int32_t d1_mapheight(int32_t x, int32_t z, int* ok) {
 }
 
 /* ---- env ------------------------------------------------------------------------------------------------------ */
-static int32_t env_ground(void* u, int32_t x, int32_t y, int32_t z) {
-    (void)u;
+/* C861 (#370) NO DROWNING (driver_chicago.c / chicago/c861/c861_nodrown.c): with the cheat on Tanner walks on water = the ground on
+ * a drowning water spot is at least the water's surface (SEA_LEVEL for deep water, Driver 2's plane for shallow), and deep_water is 0 */
+int chi_c861_now(void);
+int chi_c861_water(int32_t x, int32_t y, int32_t z, int32_t* h);
+static int32_t env_ground_c204(int32_t x, int32_t y, int32_t z) {
     int32_t h;
     if (chi_c204_d2_height(x, y, z, &h)) return h;
     int ok;
     h = d1_mapheight(x, z, &ok);
     return ok ? h : (int32_t)0x80000000;
+}
+static int32_t env_ground(void* u, int32_t x, int32_t y, int32_t z) {
+    (void)u;
+    int32_t g = env_ground_c204(x, y, z), w;
+    if (chi_c861_water(x, y, z, &w) && (g == (int32_t)0x80000000 || g < w)) return w;   /* C861 (#370) */
+    return g;
 }
 static int env_blocked(void* u, int32_t x, int32_t y, int32_t z) {
     (void)u; (void)y;
@@ -628,7 +637,7 @@ static int c770_deep(int32_t x, int32_t y, int32_t z) {
     if (c770_on()) { int d = chi_c770_d2_deep(x, y, z); if (d >= 0) return d; }
     return sea_at(x, z);
 }
-static int env_deep(void* u, int32_t x, int32_t y, int32_t z) { (void)u; return c770_deep(x, y, z); }
+static int env_deep(void* u, int32_t x, int32_t y, int32_t z) { (void)u; return !chi_c861_now() && c770_deep(x, y, z); }   /* C861 (#370) */
 static int env_silent(void* u, int32_t x, int32_t y, int32_t z) { (void)u; return c770_deep(x, y, z); }
 /* C770 the end after drowning (tanner.c: dying = 1 at tannerDeathTimer 64, +1 per frame, C204_EV_GAME_OVER while > 40).
  * Driver 2 (mission.c HandleGameOver): SetPlayerMessage(msgDrowned, priority 2, 2 seconds = 60 frames) from the drowning frame,

@@ -271,6 +271,8 @@ static const C562Spot s_c780_spots[] = {
 static int s_c562_pick, s_c562_map = -1, s_c562_surv, s_c562_logged;
 static const C562Spot* m353_spot(int set, int slot);       /* #353 (chicago/m353/m353_maps.c): an MP set's other arenas */
 static int m353_cop(const C562Spot* sp, int32_t* cx, int32_t* cz, int32_t* crot);
+static int m859_on(void);                                   /* C859 (#360, chicago/m353/m353_maps.c): one MP entry per arena */
+static void m859_dn_open(void);
 /* the start-point map of the highlighted row: wx map numbering, an MP set = 100 + set (#353) */
 static int c562_map_now(void) { int set = m353_row_set(); return set >= 0 ? 100 + set : wx_map_of_row(); }
 static const C562Spot* c562_spot(int map, int slot) {      /* slot 1..3 = the map's rows 2..4 (C780: 4..7 = rows 5..8) */
@@ -290,6 +292,7 @@ static int c562_game(void) {                               /* 1 Free Ride (Take 
 }
 static int c562_screen(void) {
     if (!c562_on() || !s_slot_enabled || s_classic || c561_mission_row() || !c562_game()) return 0;
+    if (m859_on() && m353_row_set() >= 0) return 0;      /* C859: an arena row = its own start (the other arenas have their rows) */
     return c562_spot(c562_map_now(), 1) != NULL;
 }
 static int c562_nslots(void) {
@@ -303,7 +306,7 @@ static const char* c562_slot_name(int k) {
     return sp ? sp->name : "Default Spawn";
 }
 static const char* c562_title(void) { return "Choose where to start"; }
-static void c562_dn_open(void) { s_c562_pick = 0; s_c562_map = -1; s_c561_d2pick = 0; }
+static void c562_dn_open(void) { s_c562_pick = 0; s_c562_map = -1; s_c561_d2pick = 0; m859_dn_open(); }   /* C859: an arena row's start */
 static void c562_choose(int k) {
     s_c562_pick = k; s_c562_map = c562_map_now(); s_c562_surv = c562_game() == 2; s_c562_logged = 0;
     const C562Spot* sp = k > 0 ? c562_spot(s_c562_map, k) : NULL;

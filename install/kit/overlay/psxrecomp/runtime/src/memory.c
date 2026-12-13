@@ -223,8 +223,19 @@ uint32_t psx_mod_gpu_dma_memory_alloc(uint32_t size, uint32_t alignment) {
     return PSX_MOD_GPU_DMA_GUEST_BASE + start;
 }
 
+/* driver_personal C852 (#360, PSX_C852=1, default OFF): the aperture test takes address & 0x00FFFFFF (the GPU tag form),
+ * so a stray CPU access whose low 24 bits are 0xF0xxxx (phys 0x1FF0E001, 0x01F0420D: C849's garbage model pointers)
+ * landed in Extra draw's live prim buffers. With the switch CPU accesses (memory_read/write word / half / byte, the only
+ * callers) reach the aperture only through its own window phys 0x00F00000..0x00FFFFFF; the GPU-DMA walker keeps the
+ * 24-bit form (psx_mod_gpu_dma_resolve_address). Host-only aperture (PS1: Extra draw's buffers live in guest RAM). */
+static int c852_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("PSX_C852"); v = (e && *e == '1') ? 1 : 0; }
+    return v;
+}
 static int mod_gpu_dma_memory_offset(uint32_t phys, uint32_t width,
                                      uint32_t *offset) {
+    if (phys >= 0x01000000u && c852_on()) return 0;
     return psx_mod_gpu_dma_aperture_offset_for(
         phys, width, mod_gpu_dma_memory_used, offset);
 }

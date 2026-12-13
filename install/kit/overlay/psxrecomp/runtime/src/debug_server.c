@@ -5515,6 +5515,12 @@ static void handle_pgxp(int id, const char *json)
         extern void c809_pgxp_set(int on);
         c809_pgxp_set(c809 != 0);
     }
+    /* driver_personal C840 (#357) test aid: same-session A/B of PSX_C840_GATE ({"c840":0|1}) */
+    int c840 = json_get_int(json, "c840", -1);
+    if (c840 >= 0) {
+        extern void c840_set(int on);
+        c840_set(c840 != 0);
+    }
     /* driver_personal C806 (#326) test aid: same-session A/B of PSX_C806 ({"c806":0|1}; present path, Vulkan + OpenGL) */
     int c806 = json_get_int(json, "c806", -1);
     if (c806 >= 0) {

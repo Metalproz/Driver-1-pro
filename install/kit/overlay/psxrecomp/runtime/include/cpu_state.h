@@ -358,7 +358,20 @@ static inline void debug_server_log_call_entry(uint32_t func_addr) {
 #if !defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_OVERLAY_DLL_BUILD) && !defined(PSX_C202_DEBUG_IMPL) &&     (defined(__GNUC__) || defined(__clang__)) && !defined(__cplusplus)
 extern int g_psx_dev_tools;
 void debug_server_cyc_observe(uint32_t block_leader_phys);
+/* driver_personal C840 (Infrastructure #357, 10.12.): PSX_C840_GATE=1 (runtime, default OFF; pgxp.cpp): C781's CPU hooks run only in
+ * the guest functions that can carry a vertex's sub-pixel position (g_c840_map: 1 bit per guest word of the 2 MB RAM, set = hooks
+ * as before; addresses outside RAM = set); every other block skips them (g_pgxp_cpu_hooks = 0 until the next block leader).
+ * Off = one load + branch per block. Host-only (shadows only; guest state untouched). */
+#if defined(PSX_C781_HOOKS) && PSX_C781_HOOKS && !(defined(PSX_PGXP) && PSX_PGXP)
+extern int g_pgxp_cpu_hooks, g_c840_gate, g_c840_want;
+extern unsigned char g_c840_map[0x10000];
+#define PSX_C840_GATE_BLOCK(a) do { if (__builtin_expect(g_c840_gate != 0, 0)) { uint32_t i_ = ((a) & 0x1FFFFFFFu) >> 2; \
+    g_pgxp_cpu_hooks = (i_ >= 0x80000u || ((g_c840_map[i_ >> 3] >> (i_ & 7u)) & 1u)) ? g_c840_want : 0; } } while (0)
+#else
+#define PSX_C840_GATE_BLOCK(a) do { } while (0)
+#endif
 static inline __attribute__((always_inline)) void psx_c202_cyc_observe(uint32_t a) {
+    PSX_C840_GATE_BLOCK(a);
     if (__builtin_expect(g_psx_dev_tools != 0, 0)) debug_server_cyc_observe(a);
 }
 #define debug_server_cyc_observe(a) psx_c202_cyc_observe(a)

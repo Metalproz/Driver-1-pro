@@ -144,6 +144,7 @@ int  psx_rewind_overlay_image(const uint32_t **pixels, int *w, int *h)
 float psx_rewind_slide(void) { return 0.f; }
 
 int psx_rewind_count(void) { return 0; }
+int psx_rewind_in_load(void) { return 0; }   /* driver_personal C862 */
 void psx_rewind_capture_stats(uint32_t out[5]) { for (int i = 0; i < 5; i++) out[i] = 0; }
 #else /* PSX_HAS_RBENGINE_SNAP */
 
@@ -543,6 +544,10 @@ static int do_capture(CPUState *cpu, uint32_t resume_pc)
     return 1;
 }
 
+/* driver_personal C862 (#371): set while the plugins / mod plan re-sync after a REWIND load (a ring state = this session, this plan) */
+static int s_c862_rewind_load;
+int psx_rewind_in_load(void) { return s_c862_rewind_load; }
+
 static int do_load(CPUState *cpu, uint32_t tick)
 {
     size_t size = 0;
@@ -568,7 +573,9 @@ static int do_load(CPUState *cpu, uint32_t tick)
     psx_cycles_resync_after_restore(cpu);
     interrupts_resync_after_restore();
     cdrom_accelerate_after_savestate();
+    s_c862_rewind_load = 1;   /* driver_personal C862 */
     psx_frontend_on_savestate_loaded();
+    s_c862_rewind_load = 0;
     host_osd_push("Rewind loaded", 1200);
     psx_scheduler_resume_at(cpu->pc);
     return 1; /* not reached on success */

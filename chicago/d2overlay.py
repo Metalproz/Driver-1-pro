@@ -150,11 +150,24 @@ def mp_regs(ov: "Overlay", d2_path: str) -> "Overlay":
         z0 = ((reg // ra) * 32 - h.cells_down // 2) * 2048
         regs.append((x0, z0, raw))
     px = bytearray([ov.dummy & 15]) * (ov.w * ov.h)
+    # #360 C856 (CHI_C856=1, converter, default OFF): the engine draws the player through the C154 road-fitted frame
+    # (minimap_cal.CAL: px = xo + DX0 + BX * x2 / s2, py = yo + DY0 - BZ * z2 / s2, fitted on the story overlay), not
+    # REDRIVER2's nominal xo + 48 + x2 / s2 this paint used: the arenas sat 0.5-2.8 map px off (Vegas up to +2.6 / +2.8,
+    # Havana +1.5 / +1.2, Rio -1.0 rows). With the switch each pixel takes the world position of the calibrated frame.
+    cal = None
+    if __import__("os").environ.get("CHI_C856") == "1":
+        from minimap_cal import CAL
+        cal = CAL.get(P.name)
     for py in range(ov.h):
         for qx in range(ov.w):
             x, z = (qx - ov.xo - WINDOW) * ov.scale + ov.scale // 2, (ov.yo + WINDOW - py) * ov.scale - ov.scale // 2
+            if cal:
+                x = int((qx + 0.5 - ov.xo - cal[0]) * ov.scale / cal[1])
+                z = int((ov.yo + cal[2] - py - 0.5) * ov.scale / cal[3])
             for x0, z0, raw in regs:
                 c, r = (x - x0) // 2048, 32 - (z - z0) // 2048
+                if cal:                              # C856: overmap.c's C division (truncation toward zero)
+                    c, r = int((x - x0) / 2048), 32 - int((z - z0) / 2048)
                 if 0 <= c < 64 and 0 <= r < 64:
                     b = raw[r * 32 + c // 2]
                     px[py * ov.w + qx] = (b >> 4) if c & 1 else (b & 15)

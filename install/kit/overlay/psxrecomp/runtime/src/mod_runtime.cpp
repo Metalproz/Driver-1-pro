@@ -1282,6 +1282,77 @@ extern "C" void mod_runtime_on_dispatch(uint32_t target) {
                      s.plan.fingerprint.c_str());
 }
 
+/* driver_personal C862 (#371, user probe 77b 12.12.: 'look at the cars, they are inverted' after a rewind with MIRROR on): the
+ * re-apply below wrote every plan word back over the restored RAM, also words a plugin had changed at run time on purpose
+ * (C642 MIRROR's car-body cull words 0x8003E0E0 / 0x8003E378..84 sit inside C66's plan words -> half the cull group back to
+ * the plan, C642 then left the mixed group alone: car bodies inside-out for the rest of the session). CHI_C862=1, REWIND loads
+ * only (a ring state is always this session's, this plan's): a plan word (aligned 4-byte chunk of a write) is re-applied only
+ * where the restored RAM still holds the exe's own expected bytes; already the plan's = nothing to do; anything else (a
+ * plugin's code word) is kept = the snapshot as it was. Off / F-key state loads = the old full re-apply. */
+extern "C" int psx_rewind_in_load(void);
+extern "C" int psx_state_load_same_session(void);   /* C862 step 2: an F-key state this session wrote */
+static int c862_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = std::getenv("CHI_C862"); v = (e && e[0] == '1') ? 1 : 0; }
+    return v;
+}
+static void c862_apply_span(uint32_t at, const uint8_t* exp, const uint8_t* rep, size_t n, uint32_t* kept, uint32_t* wrote) {
+    size_t i = 0;
+    while (i < n) {
+        size_t k = 4u - ((at + (uint32_t)i) & 3u);
+        if (k > n - i) k = n - i;
+        bool is_exp = true, is_rep = true;
+        for (size_t j = 0; j < k; ++j) {
+            const uint8_t b = psx_read_byte(at + (uint32_t)(i + j));
+            if (b != exp[i + j]) is_exp = false;
+            if (b != rep[i + j]) is_rep = false;
+        }
+        if (is_exp && !is_rep) {
+            for (size_t j = 0; j < k; ++j) psx_write_byte(at + (uint32_t)(i + j), rep[i + j]);
+            dirty_ram_mark_executable_range((at + (uint32_t)i) & 0x1FFFFFFFu, (uint32_t)k);
+            ++*wrote;
+        } else if (!is_exp && !is_rep) {
+            ++*kept;
+        }
+        i += k;
+    }
+}
+static bool c862_reapply(const PSXRecompV4::RuntimeMods& s) {
+    uint32_t kept = 0, wrote = 0;
+    {   /* C862 step 2: a state from before the exe load holds none of the plan -> the old full re-apply */
+        bool any = false;
+        for (const PSXRecompV4::ModResolution::Write& write : s.plan.writes) {
+            if (write.target != PSXRecompV4::ModPatchTarget::MainExe || !write.fields.empty() || write.replacement.empty()) continue;
+            bool same = true;
+            for (size_t i = 0; i < write.replacement.size() && same; ++i)
+                if (psx_read_byte((uint32_t)write.location + (uint32_t)i) != write.replacement[i]) same = false;
+            if (same && write.replacement != write.expected) { any = true; break; }
+        }
+        if (!any) return false;
+    }
+    for (const PSXRecompV4::ModResolution::Write& write : s.plan.writes) {
+        if (write.target != PSXRecompV4::ModPatchTarget::MainExe) continue;
+        const uint32_t at = (uint32_t)write.location;
+        if (write.fields.empty()) {
+            if (write.expected.size() < write.replacement.size()) { PSXRecompV4::apply_main_write(write); continue; }
+            c862_apply_span(at, write.expected.data(), write.replacement.data(), write.replacement.size(), &kept, &wrote);
+        } else {
+            for (const PSXRecompV4::ModResolution::Write::Field& field : write.fields) {
+                if (field.offset + field.replacement.size() > write.expected.size()) {
+                    PSXRecompV4::apply_main_write(write); break;
+                }
+                c862_apply_span(at + (uint32_t)field.offset, write.expected.data() + (size_t)field.offset,
+                                field.replacement.data(), field.replacement.size(), &kept, &wrote);
+            }
+        }
+    }
+    static uint32_t s_logged;
+    if (s_logged++ < 8u)
+        std::fprintf(stdout, "psxrecomp: C862 rewind: plan words kept %u (changed at run time), re-applied %u\n",
+                     (unsigned)kept, (unsigned)wrote);
+    return true;
+}
+
 extern "C" void mod_runtime_on_savestate_loaded(void) {
     using namespace PSXRecompV4;
     RuntimeMods& s = state();
@@ -1299,6 +1370,9 @@ extern "C" void mod_runtime_on_savestate_loaded(void) {
     }
 
     bool applied = false;
+    if (s.main_applied && c862_on() && (psx_rewind_in_load() || psx_state_load_same_session())) {   /* driver_personal C862 */
+        if (c862_reapply(s)) return;
+    }
     for (const ModResolution::Write& write : s.plan.writes) {
         if (write.target != ModPatchTarget::MainExe) continue;
         apply_main_write(write);

@@ -1813,6 +1813,15 @@ def car_packs_assets(pkg):
         out.append((stem + ".cpk").encode("ascii").ljust(32, b"\0")[:32] + nm.encode("latin-1", "replace").ljust(48, b"\0")[:47] + b"\0"
                    + bytes([game, city, model, flags]))
     open(os.path.join(dst, "index.bin"), "wb").write(b"".join(out))
+    c857_dir = os.path.join(pkg, "assets", "c857")      # C857 (#367, default OFF): carousel pictures rendered from the packs
+    if os.path.isdir(c857_dir):                          # (disc-derived, made here on the player's PC, never git)
+        shutil.rmtree(c857_dir)
+    if os.environ.get("CHI_C857_PICS") == "1":
+        try:
+            import c857_carpics
+            c857_carpics.main([dst, c857_dir])
+        except Exception as e:                           # never stops a package build (no pictures = names only)
+            print("C857: no pictures (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     if os.environ.get("CHI_C833_PAL") == "1":            # C833 / C834 (#350, default OFF): the packs' paint table (disc-derived)
         try:
             sys.path.insert(0, os.path.join(HERE, "c833"))

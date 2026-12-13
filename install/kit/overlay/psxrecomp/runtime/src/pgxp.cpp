@@ -106,10 +106,36 @@ static int c809_pgxp_on(void) {
     if (s_c809 < 0) { const char *e = std::getenv("PSX_C809_PGXP"); s_c809 = (e && *e == '1') ? 1 : 0; }
     return s_c809;
 }
+/* driver_personal C840 (Infrastructure #357, 10.12.): PSX_C840_GATE=1 (runtime, default OFF; test aid TCP pgxp {"c840":0|1}): the
+ * generated block leaders (cpu_state.h PSX_C840_GATE_BLOCK) set g_pgxp_cpu_hooks = g_c840_want in 'hot' guest functions and 0 in
+ * the 'cold' ones (driver_personal/chicago/c840/c840_gate.c, from a hook census: functions that never read or overwrite a shadow
+ * carrying a sub-pixel fraction or a depth). The interpreters call the hooks directly (not gated). Host-only. */
+#include <cstdio>
+extern "C" { int g_c840_gate = 0; int g_c840_want = 0; unsigned char g_c840_map[0x10000]; }
+static int s_c840_have = 0, s_c840_env = -1;   /* have = number of cold ranges */
+static int c840_env(void) {
+    if (s_c840_env < 0) { const char *e = std::getenv("PSX_C840_GATE"); s_c840_env = (e && *e == '1') ? 1 : 0; }
+    return s_c840_env;
+}
 static inline void recompute_active(void) {
     g_pgxp_active = (s_enabled && s_suppress == 0) ? 1 : 0;
-    g_pgxp_cpu_hooks = (g_pgxp_active && c781_on()) ? (c809_pgxp_on() ? 2 : 1) : 0;   /* C781 (#298), C809 (#328) */
+    g_c840_want = (g_pgxp_active && c781_on()) ? (c809_pgxp_on() ? 2 : 1) : 0;   /* C781 (#298), C809 (#328) */
+    g_c840_gate = (g_c840_want && s_c840_have && c840_env()) ? 1 : 0;           /* C840 (#357) */
+    g_pgxp_cpu_hooks = g_c840_want;
+    static int said = 0;
+    if (g_c840_gate && !said) { said = 1; std::fprintf(stdout, "psxrecomp: C840 hook gate on (%d cold ranges)\n", s_c840_have); std::fflush(stdout); }
 }
+/* C840: cold guest code ranges [lo, hi) (virtual addresses, pairs) -> their bits cleared; everything else stays hooked */
+extern "C" void pgxp_c840_set_cold(const uint32_t *lohi, int n) {
+    std::memset(g_c840_map, 0xFF, sizeof g_c840_map);
+    for (int k = 0; k < n; k++)
+        for (uint32_t a = lohi[2 * k] & 0x1FFFFCu; a < (lohi[2 * k + 1] & 0x1FFFFFu) && a < 0x200000u; a += 4u) {
+            uint32_t i = a >> 2; g_c840_map[i >> 3] &= (unsigned char)~(1u << (i & 7u));
+        }
+    s_c840_have = n > 0 ? n : 0;
+    recompute_active();
+}
+extern "C" void c840_set(int on) { s_c840_env = on ? 1 : 0; recompute_active(); }   /* test aid (debug server 'pgxp') */
 #if defined(PSX_C809_PGXP_INLINE) && PSX_C809_PGXP_INLINE
 static_assert(sizeof(PGXPValue) == sizeof(PGXP809Value), "C809: PGXPValue layout");
 static_assert(offsetof(PGXPValue, z) == offsetof(PGXP809Value, z) && offsetof(PGXPValue, flags) == offsetof(PGXP809Value, flags) &&

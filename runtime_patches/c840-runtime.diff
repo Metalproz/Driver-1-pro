@@ -1,0 +1,84 @@
+diff --git a/psxrecomp/runtime/include/cpu_state.h b/psxrecomp/runtime/include/cpu_state.h
+index 447d285..3ef8598 100644
+--- a/psxrecomp/runtime/include/cpu_state.h
++++ b/psxrecomp/runtime/include/cpu_state.h
+@@ -358,7 +358,20 @@ static inline void debug_server_log_call_entry(uint32_t func_addr) {
+ #if !defined(PSX_NO_DEBUG_TOOLS) && !defined(PSX_OVERLAY_DLL_BUILD) && !defined(PSX_C202_DEBUG_IMPL) &&     (defined(__GNUC__) || defined(__clang__)) && !defined(__cplusplus)
+ extern int g_psx_dev_tools;
+ void debug_server_cyc_observe(uint32_t block_leader_phys);
++/* driver_personal C840 (Infrastructure #357, 10.12.): PSX_C840_GATE=1 (runtime, default OFF; pgxp.cpp): C781's CPU hooks run only in
++ * the guest functions that can carry a vertex's sub-pixel position (g_c840_map: 1 bit per guest word of the 2 MB RAM, set = hooks
++ * as before; addresses outside RAM = set); every other block skips them (g_pgxp_cpu_hooks = 0 until the next block leader).
++ * Off = one load + branch per block. Host-only (shadows only; guest state untouched). */
++#if defined(PSX_C781_HOOKS) && PSX_C781_HOOKS && !(defined(PSX_PGXP) && PSX_PGXP)
++extern int g_pgxp_cpu_hooks, g_c840_gate, g_c840_want;
++extern unsigned char g_c840_map[0x10000];
++#define PSX_C840_GATE_BLOCK(a) do { if (__builtin_expect(g_c840_gate != 0, 0)) { uint32_t i_ = ((a) & 0x1FFFFFFFu) >> 2; \
++    g_pgxp_cpu_hooks = (i_ >= 0x80000u || ((g_c840_map[i_ >> 3] >> (i_ & 7u)) & 1u)) ? g_c840_want : 0; } } while (0)
++#else
++#define PSX_C840_GATE_BLOCK(a) do { } while (0)
++#endif
+ static inline __attribute__((always_inline)) void psx_c202_cyc_observe(uint32_t a) {
++    PSX_C840_GATE_BLOCK(a);
+     if (__builtin_expect(g_psx_dev_tools != 0, 0)) debug_server_cyc_observe(a);
+ }
+ #define debug_server_cyc_observe(a) psx_c202_cyc_observe(a)
+diff --git a/psxrecomp/runtime/src/debug_server.c b/psxrecomp/runtime/src/debug_server.c
+index bd7241f..8f61d5d 100644
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -5515,6 +5515,12 @@ static void handle_pgxp(int id, const char *json)
+         extern void c809_pgxp_set(int on);
+         c809_pgxp_set(c809 != 0);
+     }
++    /* driver_personal C840 (#357) test aid: same-session A/B of PSX_C840_GATE ({"c840":0|1}) */
++    int c840 = json_get_int(json, "c840", -1);
++    if (c840 >= 0) {
++        extern void c840_set(int on);
++        c840_set(c840 != 0);
++    }
+     /* driver_personal C806 (#326) test aid: same-session A/B of PSX_C806 ({"c806":0|1}; present path, Vulkan + OpenGL) */
+     int c806 = json_get_int(json, "c806", -1);
+     if (c806 >= 0) {
+diff --git a/psxrecomp/runtime/src/pgxp.cpp b/psxrecomp/runtime/src/pgxp.cpp
+index a6860ed..bc2ac7c 100644
+--- a/psxrecomp/runtime/src/pgxp.cpp
++++ b/psxrecomp/runtime/src/pgxp.cpp
+@@ -106,10 +106,36 @@ static int c809_pgxp_on(void) {
+     if (s_c809 < 0) { const char *e = std::getenv("PSX_C809_PGXP"); s_c809 = (e && *e == '1') ? 1 : 0; }
+     return s_c809;
+ }
++/* driver_personal C840 (Infrastructure #357, 10.12.): PSX_C840_GATE=1 (runtime, default OFF; test aid TCP pgxp {"c840":0|1}): the
++ * generated block leaders (cpu_state.h PSX_C840_GATE_BLOCK) set g_pgxp_cpu_hooks = g_c840_want in 'hot' guest functions and 0 in
++ * the 'cold' ones (driver_personal/chicago/c840/c840_gate.c, from a hook census: functions that never read or overwrite a shadow
++ * carrying a sub-pixel fraction or a depth). The interpreters call the hooks directly (not gated). Host-only. */
++#include <cstdio>
++extern "C" { int g_c840_gate = 0; int g_c840_want = 0; unsigned char g_c840_map[0x10000]; }
++static int s_c840_have = 0, s_c840_env = -1;   /* have = number of cold ranges */
++static int c840_env(void) {
++    if (s_c840_env < 0) { const char *e = std::getenv("PSX_C840_GATE"); s_c840_env = (e && *e == '1') ? 1 : 0; }
++    return s_c840_env;
++}
+ static inline void recompute_active(void) {
+     g_pgxp_active = (s_enabled && s_suppress == 0) ? 1 : 0;
+-    g_pgxp_cpu_hooks = (g_pgxp_active && c781_on()) ? (c809_pgxp_on() ? 2 : 1) : 0;   /* C781 (#298), C809 (#328) */
++    g_c840_want = (g_pgxp_active && c781_on()) ? (c809_pgxp_on() ? 2 : 1) : 0;   /* C781 (#298), C809 (#328) */
++    g_c840_gate = (g_c840_want && s_c840_have && c840_env()) ? 1 : 0;           /* C840 (#357) */
++    g_pgxp_cpu_hooks = g_c840_want;
++    static int said = 0;
++    if (g_c840_gate && !said) { said = 1; std::fprintf(stdout, "psxrecomp: C840 hook gate on (%d cold ranges)\n", s_c840_have); std::fflush(stdout); }
++}
++/* C840: cold guest code ranges [lo, hi) (virtual addresses, pairs) -> their bits cleared; everything else stays hooked */
++extern "C" void pgxp_c840_set_cold(const uint32_t *lohi, int n) {
++    std::memset(g_c840_map, 0xFF, sizeof g_c840_map);
++    for (int k = 0; k < n; k++)
++        for (uint32_t a = lohi[2 * k] & 0x1FFFFCu; a < (lohi[2 * k + 1] & 0x1FFFFFu) && a < 0x200000u; a += 4u) {
++            uint32_t i = a >> 2; g_c840_map[i >> 3] &= (unsigned char)~(1u << (i & 7u));
++        }
++    s_c840_have = n > 0 ? n : 0;
++    recompute_active();
+ }
++extern "C" void c840_set(int on) { s_c840_env = on ? 1 : 0; recompute_active(); }   /* test aid (debug server 'pgxp') */
+ #if defined(PSX_C809_PGXP_INLINE) && PSX_C809_PGXP_INLINE
+ static_assert(sizeof(PGXPValue) == sizeof(PGXP809Value), "C809: PGXPValue layout");
+ static_assert(offsetof(PGXPValue, z) == offsetof(PGXP809Value, z) && offsetof(PGXPValue, flags) == offsetof(PGXP809Value, flags) &&

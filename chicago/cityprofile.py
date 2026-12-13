@@ -373,6 +373,16 @@ if os.environ.get("CHI_349_MP") == "1" and P.name in MP_349:
                     rail_inclines=frozenset(), rail_cuts=(), resident_models=(), special_by_area=(0,) * 20,
                     specials=tuple(s for s in P.specials if s not in _nc), special_default=_sd,
                     d1_from_d2={k: (_sd if v in _nc else v) for k, v in P.d1_from_d2.items()}, **_st)
+    # #360 (C842 touch-up, CHI_360_AREATEX=1, converter, default OFF): the MP levels' second area held every texture the start
+    # layout left (Rio 181 / Las Vegas 202 / Havana 203 of 220) -> its 9 own pages were packed with Rio 47.6 % / Las Vegas 41 % /
+    # Havana 22 % halved placements (Rio Track: blocky baked shadows, stretched rock wall) while area 0 left 3 pages empty. A lower
+    # per-area limit makes the existing splitter cut that area (CHI_AREA_TEX still wins when set): texels lost Rio 11.4 -> 4.7,
+    # Havana 6.2 -> 0, Las Vegas 15.2 -> 13.2 page-area units (devtest/infra360/logs/conv_*_t*.log). Driver 2 streams these maps
+    # at full texture size; more, smaller areas = Driver 1's own area streaming (PS1-native, no new code).
+    if os.environ.get("CHI_360_AREATEX") == "1" and not os.environ.get("CHI_AREA_TEX"):
+        _lim = {"HAVANA": 190, "VEGAS": 150, "RIO": 150}.get(P.name)
+        if _lim:
+            P = _dc.replace(P, area_tex_limit=_lim)
     PROFILES[P.name] = P
     if P.name == "VEGAS":
         PROFILES["LASVEGAS"] = P

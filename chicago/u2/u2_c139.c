@@ -112,6 +112,25 @@ static uint32_t s139_span = C139_SPAN;
  * = 6 / 9 / 10 / 11 / 15 / 16 / 17 10,976, ids 22 / 23 = directions 2,352; ends at 0xB050, the loudhailer slot 0xD5E0 unchanged).
  * Host-only like C139 (M8: the PS1 path = the same index rule in the bank-3 upload). */
 static int c850_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C850"); v = e && *e == '1'; } return v; }
+/* C858 (Infrastructure #368 COPRADIO, user 12.12.: 'the "we lost him" similar audios in rio are still wrong ... look at how driver 2
+ * uses what audio files for what scenarios/events'). Audit of every cop-radio event against the REAL Driver 2 exe (USA v1.1
+ * SLUS_011.61 disassembled: CopSay 0x800521C4, DoSpeech 0x8005262C, NoteFelony speech block 0x8004C650-0x8004C838 + jump table
+ * 0x80010A28, ControlCops 0x8002DAA4-0x8002DC0C, ControlCopDetection 0x8002EFDC / 0x8002F0C0-0x8002F220, GetCarDirectionOfTravel
+ * 0x8004D464). The sample per event (C850's VOICES index) is right in all 4 cities incl. Rio; three selection rules differ where
+ * REDRIVER2's C source has operator-precedence slips (felony.c:200 / :208) or a dropped detail:
+ *  - hit a car (felony type 4): Driver 2 speaks only when (rnd % 3) == 0 (andi 0xff + bnez), REDRIVER2 / C736 2 of 3 -> 1 of 3;
+ *  - speeding / wrong way / no lights / reckless driving (types 2 / 8 / 9 / 10 -> the switch default, table 0x80010A28): Driver 2
+ *    speaks when (rnd % 17) == 0: phrase = rnd & 3 (car damage > 3/4 MaxPlayerDamage) or rnd % 3, if last_cop_phrase differs and
+ *    TimeSinceLastSpeech > 0: CopSay(phrase + 15, direction) / CopSay(6) (REDRIVER2's '(rnd % 17) & 0xFF == 0' = never; this
+ *    event never played in ours). Driver 1 raises the same felony types (FUN_8001A9BC: 2 / 3 / 8 / 9 / 10 into FUN_800650E4)
+ *    without a radio id, so a note is read from its FELONY_DATA 0x800988C8: reoccurrence delay rising from 0 (types with a
+ *    reoccurrence delay) or occurrence >= maximum while the cops see the player (delay 0 = noted every such frame);
+ *  - direction words: GetCarDirectionOfTravel adds 2 (opposite) while the car's wheel speed is negative (reversing; Driver 1 car
+ *    +0x104 = hd.wheel_speed), ours never did.
+ * Test aid CHI_C858_ALWAYS=1 (runner only, never in a probe): the 1-in-17 dice of the felony callout always pass.
+ * Host-only like C139 / C736 (M8: integer rules over guest RAM, guest-portable). */
+static int c858_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C858"); v = e && *e == '1'; } return v; }
+static int c858_always(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C858_ALWAYS"); v = e && *e == '1'; } return v; }
 static const uint32_t k850_off[7] = { 0x0000u, 0x2460u, 0x34C0u, 0x4830u, 0x7310u, 0x9DF0u, 0xA720u };
 static const uint32_t k850_room[7] = { 0x2460u, 0x1060u, 0x1370u, 0x2AE0u, 0x2AE0u, 0x0930u, 0x0930u };
 #define K139_OFF(k)  (s644_lay ? (c850_on() ? k850_off[k] : k644_off[k]) : k139_off[k])
@@ -317,6 +336,31 @@ static void c736_copsay(int phrase, int dir, const char* why) {
     if (u2_log()) fprintf(stdout, "driver.chicago: C736 f%u CopSay(%d, %d) %s\n", (unsigned)psx_mod_read_word(0x800970D8u), phrase, dir, why);
     c139_copsay(phrase, dir, why);
 }
+#define C858_FEL 0x800988C8u                       /* Driver 1's FELONY_DATA: occurrence {cur, max} x 11, reoccurrence at +0x2C */
+static int16_t s858_reocc[11]; static int s858_init;
+static void c858_felony(int seen, int ncops, int head) {   /* Driver 2 NoteFelony's switch default (0x8004C738), once per game frame */
+    static const uint8_t types[4] = { 2, 8, 9, 10 };
+    int copson = psx_mod_read_word(0x80096770u) != 0u;
+    for (int i = 0; i < 4; i++) {
+        uint32_t t = types[i];
+        int16_t oc = (int16_t)psx_mod_read_half(C858_FEL + 4u * t), om = (int16_t)psx_mod_read_half(C858_FEL + 4u * t + 2u);
+        int16_t rc = (int16_t)psx_mod_read_half(C858_FEL + 0x2Cu + 4u * t), rm = (int16_t)psx_mod_read_half(C858_FEL + 0x2Eu + 4u * t);
+        int noted = rm > 0 ? (s858_init && rc > s858_reocc[t]) : (copson && seen && oc >= om && rc == 0);
+        s858_reocc[t] = rc;
+        if (!noted || s139_first || !ncops) continue;   /* 'first_offence == 0 && numActiveCops' */
+        int rnd = c139_rand() & 0xFF;                   /* Random2(1) as a char */
+        if (rnd % 17 != 0 && !c858_always()) continue;
+        uint32_t mx = psx_mod_read_half(U2_MAXDMG), dmg = psx_mod_read_half(U2_CAR0 + 0x17Cu);
+        int phrase = mx && dmg * 4u > mx * 3u ? (rnd & 3) : rnd % 3;
+        if (u2_log()) fprintf(stdout, "driver.chicago: C858 f%u felony type %u noted, dice passed: phrase %d (last %d, tsls %u)\n",
+                              (unsigned)psx_mod_read_word(0x800970D8u), (unsigned)t, phrase, s139_lastphr, (unsigned)s736_tsls);
+        if (s139_lastphr != phrase && s736_tsls > 0u) {
+            c736_copsay(phrase < 3 ? phrase + 15 : 6, head, t == 2 ? "felony speeding" : t == 8 ? "felony wrong way" : t == 9 ? "felony no lights" : "felony reckless");
+            s139_lastphr = phrase;
+        }
+    }
+    s858_init = 1;
+}
 /* C836 (#351, runtime CHI_C836, default OFF): a queued phrase that will be heard (a Driver 2 phrase slot with its rate set, or a
  * bank-4 mission line >= 100) counts as started for TimeSinceLastSpeech, as Driver 2's ControlSpeech starts it in the same frame. */
 static int c836_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C836"); v = e && *e == '1'; } return v; }
@@ -388,7 +432,8 @@ static void c736_frame(int32_t fel, int32_t ppk, int head) {   /* once per game 
     }
     /* NoteFelony's speech gate for Driver 1's own callouts this frame (the dice of Driver 2's Random2(1)) */
     int gate = !s139_first && ncops > 0, rnd = c139_rand() & 0xFF;
-    int n7 = gate && ((rnd % 3) & 1) == 0, n10 = gate && (rnd & 3) == 0, n8 = !s139_first;
+    int n7 = gate && (c858_on() ? (rnd % 3) == 0 : ((rnd % 3) & 1) == 0), n10 = gate && (rnd & 3) == 0, n8 = !s139_first;
+    if (c858_on()) c858_felony(seen, ncops, head);   /* C858: Driver 2's callout on speeding / wrong way / no lights / reckless */
     if (u2_log() && (gate != (s736_say8 && ncops > 0)) && (fc % 60u) == 0u)
         fprintf(stdout, "driver.chicago: C736 f%u gate: first %d cops %d seen %d felony %d known %d tsls %u\n", (unsigned)fc,
                 s139_first, ncops, seen, (int)fel, (int)ppk, (unsigned)s736_tsls);
@@ -411,7 +456,9 @@ static void c139_leave(void) {                       /* Driver 1's bank-3 block 
     fprintf(stdout, "driver.chicago: C139 Driver 1's police radio restored\n");
 }
 static int c139_heading(void) {                      /* felony.c GetPlayerDirectionOfTravel: (dir + 512 & 4095) >> 10 */
-    return (int)(((psx_mod_read_word(U2_CAR0 + 0xF8u) + 512u) & 4095u) >> 10);
+    int h = (int)(((psx_mod_read_word(U2_CAR0 + 0xF8u) + 512u) & 4095u) >> 10);
+    if (c858_on() && (int32_t)psx_mod_read_word(U2_CAR0 + 0x104u) < 0) h = (h + 2) & 3;   /* C858: wheel speed < 0 (0x8004D480) */
+    return h;
 }
 static void c139_vblank(void) {
     if (!c139_on()) return;
@@ -487,6 +534,7 @@ static void c139_vblank(void) {
             for (uint32_t i = 0; i < 32u; i++) for (uint32_t w = 0; w < 3u; w++) psx_mod_write_word(C139_BANK3 + 16u * i + 4u * w, 0u);
         }
         s139_active = 1; s139_first = 1; s139_ppk = 0; s139_lasthead = -1; s139_lastphr = -1; s139_pair = 0;
+        s858_init = 0;                                  /* C858: the felony sampler takes its first sample again */
         s139_rng = 0x139u + fc;
         for (int k = 0; k < 7; k++) { s139_phr[k] = 0; s139_play[k] = 0; }
         if (s139_talk) for (int k = 0; k < 3; k++) c139_load(k, c139_pick(k139_id[k]));

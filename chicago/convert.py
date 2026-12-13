@@ -3087,7 +3087,16 @@ C826_FILL_MARGIN = int(os.environ.get("CHI_C826_FILL_MARGIN", "300"))   # Driver
 # over real ground). Probe-77 candidate: FILL + GROW40 + FILL_VOID + FILL_NOOCC + FILL_NEAR 3 + CHI_C826_PVSWATER (c826_pvswater.py).
 C826_FILL_VOID = os.environ.get("CHI_C826_FILL_VOID", "0") == "1"
 C826_FILL_NOOCC = os.environ.get("CHI_C826_FILL_NOOCC", "0") == "1"
-C410_GROW = int(os.environ.get("CHI_C410_GROW", "12"))
+# C864 (Infrastructure #370, 12.12., user snap 'd2 cities 77b' 20261212-153523, Las Vegas night D1 -35851, 74366): FILL_VOID counted
+# EVERY Driver 2 void cell as water, also the map-edge void that is not sea (Las Vegas' desert / grass outside the streets: Driver 2
+# draws ground models there, no surface). Land within FILL_NEAR of that edge got display tiles drawn over the ground, and the void
+# road cells under those tiles counted as drawn water for C514 = drowning water (the user's car was sinking on grass).
+# CHI_C864=1 (default OFF; needs C826_FILL_VOID): only void regions joined to Driver 2 water count (the harbour / lake / sea void
+# beside quays and piers, #352's case; Chicago / Havana / Rio unchanged); a void region touching no water (Las Vegas' whole map
+# edge) stays ground. CHI_C864_GROW=N > 0: only void within N steps of water instead (test aid). Level data only.
+C864_SEAVOID = os.environ.get("CHI_C864", "0") == "1"
+C864_GROW = int(os.environ.get("CHI_C864_GROW", "0"))
+C410_GROW =int(os.environ.get("CHI_C410_GROW", "12"))
 C410_REACH = int(os.environ.get("CHI_C410_REACH", "40"))
 # CHI_C410_PVSFREE (default 1 with C410): the added water does not count in the per-cell view-radius budget (pvs.py). Counted,
 # it cut the draw range of cells near the limit (Rio normal: buildings across the marina at 002922 vanished). Static check
@@ -3469,7 +3478,24 @@ def c410_display_kinds(across, down):
             if 0 <= r_ < h and 0 <= c_ < w and kinds.get((c_, r_)) is None:
                 landm[r_, c_] = True
         wetm = (kind == 1) | add
-        if C826_FILL_VOID:                           # #352: Driver 2 void cells count as water too
+        if C826_FILL_VOID and C864_SEAVOID:          # C864 (#370): only sea void (joined to water through void within C864_GROW)
+            sv = np.zeros_like(water); fr = water.copy(); vd = kind == 2
+            if C864_GROW <= 0:                       # whole void regions that touch water (4-connected)
+                from scipy.ndimage import label as _lb
+                vl, _n = _lb(vd)
+                ids = np.unique(vl[_bd(water) & vd])
+                sv = np.isin(vl, ids[ids > 0])
+            for _ in range(C864_GROW):
+                nb = np.zeros_like(fr)
+                nb[1:] |= fr[:-1]; nb[:-1] |= fr[1:]; nb[:, 1:] |= fr[:, :-1]; nb[:, :-1] |= fr[:, 1:]
+                fr = nb & vd & ~sv
+                if not fr.any():
+                    break
+                sv |= fr
+            print("C864: %d of %d void road cells are sea void (joined to water%s); the rest is no fill water"
+                  % (int(sv.sum()), int(vd.sum()), " within %d steps" % C864_GROW if C864_GROW > 0 else ""))
+            wetm = wetm | sv
+        elif C826_FILL_VOID:                         # #352: Driver 2 void cells count as water too
             wetm = wetm | (kind == 2)
         fill = landm & (True if C826_FILL_NOOCC else ~occf) & _bd(wetm, iterations=C826_FILL_NEAR)
         add = add | fill

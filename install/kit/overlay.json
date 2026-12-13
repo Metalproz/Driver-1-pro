@@ -101,7 +101,7 @@
    "upstream_sha256": "378c458b92db762d6c5c84eafc8ffa6002b715310f58de6f390567cbb985c243"
   },
   "psxrecomp/runtime/include/cpu_state.h": {
-   "sha256": "e0d328d88f011efc2b5e9ab394bbc7bf4347d93a6a764046acddf5dc15100ee7",
+   "sha256": "673435aff2332a183b9ec0922a5480a81d44ab62120b2c98322abc126ca71788",
    "upstream_sha256": "9c8d2e9a1c85116fb8403128a8035926f85a69a7125dde7b489e9c2e648c61ab"
   },
   "psxrecomp/runtime/include/crash_trace.h": {
@@ -145,7 +145,7 @@
    "upstream_sha256": "b1e9f43a7d97a326df3b60b458256f5c2c8e58a520e89ab42da831b2cf49cc80"
   },
   "psxrecomp/runtime/include/overlay_codegen_hash.h": {
-   "sha256": "0ad8d317428d354fc5f4681259a930bf772e2e662da1b7062b48f746a3d73b2c",
+   "sha256": "bfd196489b85d262e2a01e10f6eb3e36d7bb35d9be894b025a59bd91b7896e96",
    "upstream_sha256": "a3188baabd1fda9679c0dbe811d7fbc3e7da9070e416b6cfe8e6ad5c3c1310c5"
   },
   "psxrecomp/runtime/include/pgxp_hooks.h": {
@@ -357,7 +357,7 @@
    "upstream_sha256": "e4909ffacf32c41b574570828896dd75a3ffae0aeb3be9062e54a5c278b5e887"
   },
   "psxrecomp/runtime/src/boot_state.c": {
-   "sha256": "133b0f05405179863c4226a2114db0770bd169f4dcfef254147ee9130a3e98f8",
+   "sha256": "5f08cf9592294949b0b4810c5673e7feecf055e48137b86ba45d6e9c9719cd80",
    "upstream_sha256": "061826205eac1f472588054fc4c7dffc78368ac8f0cd327ec8fae74bb8346ab4"
   },
   "psxrecomp/runtime/src/cdrom.c": {
@@ -369,7 +369,7 @@
    "upstream_sha256": "23bb9d5a917d846b2eebdeaae2d975ce0dcda78c922c0c8d70f4c201690c081c"
   },
   "psxrecomp/runtime/src/debug_server.c": {
-   "sha256": "ab7af8511b2fc9ef044a3a37d27f5f3005a2579267be89f8bd0b4516b15bf690",
+   "sha256": "3f9928378cec13a1bfcd85480b2ceb31eed1723e3040fab9e917a1566009f896",
    "upstream_sha256": "489d7608707ea5be1c32b2617097e59346958dd9d2cfd1a1375ad90ea8e653ae"
   },
   "psxrecomp/runtime/src/dirty_ram_interp.c": {
@@ -437,7 +437,7 @@
    "upstream_sha256": "6fbc646292fc8d0c1e98f7eb5969fbf3af412e418ae540acbf17b9a10fbd4d5a"
   },
   "psxrecomp/runtime/src/memory.c": {
-   "sha256": "63d18ff222bf6909f1874cef0f85c3de557c744e2958f926dc97a72caa802bb0",
+   "sha256": "6bb5bff2222ea741e3ef3c4400720a0efe09d2a299366611bf527a1262194d3e",
    "upstream_sha256": "c0da2cc6340d5ce6b955e510b521d3405519540c72a3fa6f151826ea35a64c3d"
   },
   "psxrecomp/runtime/src/mod_builtin_gpu.c": {
@@ -449,7 +449,7 @@
    "upstream_sha256": "1f3233e37bbbe75f73277299c757dd76020cb07149130fa97c1747ee4d502266"
   },
   "psxrecomp/runtime/src/mod_runtime.cpp": {
-   "sha256": "cf038e1bfa07f4e796715945cdf5e2e1b7376d35f972cba0458152e9f71af31e",
+   "sha256": "f3518d319f31a03ea62391839d5a0e427fa690fa38f73f3e45f3762bfb2a50cb",
    "upstream_sha256": "775fcc8bcf35a1ea23f4e3deb8b3329182d5bd6ecb03e06986a79e4d61200652"
   },
   "psxrecomp/runtime/src/parity_trace.c": {
@@ -457,7 +457,7 @@
    "upstream_sha256": "660e2b9cae5ddcdb5f1d2b82c4747b1c1aebc56914e348fafac21f28c376784c"
   },
   "psxrecomp/runtime/src/pgxp.cpp": {
-   "sha256": "6cb57b9b5673389815f05bf5abbad028abadb2d02d020c2fa063a8aef24b7656",
+   "sha256": "ef321f821a6efdf46ee95281e3b7fee7c8d4f36ab12b0d3816377709fee0b3e6",
    "upstream_sha256": "b3a6dae3c4087c50f0d173de4df5f3db1cdbcced287bbc9a45b9146e2d023b66"
   },
   "psxrecomp/runtime/src/psx_cycles.c": {
@@ -469,7 +469,7 @@
    "upstream_sha256": "02cb6df5cced607862086d71287d23c8b54a3030d7c975b61ac073f594fd4814"
   },
   "psxrecomp/runtime/src/psx_rewind.c": {
-   "sha256": "f1a85dfcb3ca97c829582ed20cc558cdc82894a119f3e922a1d9e8e8d4daf690",
+   "sha256": "a236c135319296da0663805c87da88bf011239da43353ceb811e4ca319acb03e",
    "upstream_sha256": "c4f159feb865661b1c5f3f0b6e93ef1342f39780cbe468585ce129b34de221a3"
   },
   "psxrecomp/runtime/src/savestate.c": {

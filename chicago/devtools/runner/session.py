@@ -643,6 +643,10 @@ class Session:
                 groups.append((game, cty, []))
             # C177: a D1 map's own car (model 5, not the demo 0x40) is not listed twice, like a D2 city's 0x80 row
             groups[-1][2].append((i + 1, flags | (0x80 if game == 1 and model == 5 and not flags & 0x40 else 0)))
+        if os.environ.get("CHI_C857") == "1":                  # C857 (#367): the beta cars (group 1/7) join Miami's carousel
+            beta = [e for g, c, ents in groups if (g, c) == (1, 7) for e in ents]
+            groups = [(g, c, ents + (beta if (g, c) == (1, 0) and os.environ.get("CHI_C704_FORCE") == "1" else []))
+                      for g, c, ents in groups if (g, c) != (1, 7)]
         if os.environ.get("CHI_C560") == "1":                  # C560 (#189): one list for every map (no own-car row / group)
             out = []
             for game, cty, ents in groups:
@@ -721,6 +725,14 @@ class Session:
             self.fe_press("up", gap=0.5)
         self.fe_press("cross", gap=1.0)
         time.sleep(0.5)
+        if os.environ.get("CHI_C857") == "1":              # C857 (#367): a carousel (one car a page): LEFT / RIGHT only
+            n2 = len(groups[gk][2])
+            for _ in range(pos if pos <= n2 // 2 else 0):
+                self.fe_press("right", gap=0.6)
+            for _ in range(0 if pos <= n2 // 2 else n2 - pos):
+                self.fe_press("left", gap=0.6)
+            self.fe_press("cross")
+            return
         r0 = self.word(0x801D2DC0)                         # C561: the mission's car row may hold the cursor
         pos -= r0 if r0 < 10 else 0
         for _ in range(max(0, pos) // 10):

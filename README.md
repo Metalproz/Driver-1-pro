@@ -28,11 +28,8 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 - **Easy first setup.** A short guide: add your three disc images (each one is checked right away), press
   *Build my game*, wait, then one big PLAY button.
 - **Rewind:** made a mistake? Press F8 (or Select + R3), pick a moment and go back.
-- **Cheat menu with 29 cheats** on four pages after the credits page (Left / Right turns pages):
-  - Invincibility, Immunity, Tank, One Hit, Nightmare, Hell, Freeze Timer
-  - Minis, Giant, Stilts, Rear Wheel, Low Poly, Infinite Mass, Feather, Ghost
-  - Low Gravity, High Gravity, Horn Jump, Super Horn Jump, Super Speed, Ultra Speed, Handling, Noclip
-  - Antipodean, Mirror (the whole city flipped left to right), Ping Pong, Ping Pong Ultra, Chaos, All Buses
+- **Cheat menu with 34 cheats** on five pages: Driver 1's own plus new ones like Mirror, Giant, All Buses
+  or GTA View. Every cheat is explained under [Cheats](#cheats).
 - **Unlock All** (all cheats and cities at once), **Select Mission** (any mission of either story) and
   **Skip Intro** (straight to the loading screen).
 - **Car reset** (F5, or L3 + Triangle) and a small info panel (F10) in Developer Mode.
@@ -175,6 +172,93 @@ Settings. The new keys:
 **Saves** are memory card files: `saves/card1.mcd` and `saves/card2.mcd`, in *Driver 1 Pro files* for a download
 you unzipped fresh, or right next to *Driver 1 Pro.exe* in an older folder you updated (or a Quiver install).
 Driver 2's story has its own save on the card. Back up this folder now and then.
+
+## Cheats
+
+Driver 1 Pro has a big cheat menu: Driver 1's own cheats plus many new ones. They work in Take a Ride and in
+the missions, in all eight cities.
+
+**Opening the menu.** Choose **Cheats** on the main menu, as in the original game. A cheat shows up once it is
+unlocked: finish the Undercover story as in the original, or switch on **Unlock All** in the launcher's Mods
+list to unlock every cheat (and every city) at once.
+
+**Using it.** Up / Down picks a cheat, Cross turns it On or Off, **Left / Right** turns the pages, Triangle
+leaves. Cheats stay on until you turn them off, and replays record the cheats you used.
+
+**Pairs.** Some cheats can't run together, so turning one on turns its partner off:
+Tank / One Hit, Nightmare / Hell, Minis / Giant, Infinite Mass / Feather, Low Gravity / High Gravity,
+Horn Jump / Super Horn Jump / Mega Horn Jump, Super Speed / Ultra Speed, Ping Pong / Ping Pong Ultra,
+Wide View / GTA View.
+
+### Driver 1's own cheats
+
+- **Credits**: plays the credits, as in the original game.
+- **Invincibility**: your car takes no damage.
+- **Immunity**: the police leave you alone.
+- **Rear Wheel**: the car steers with its back wheels, like a forklift.
+- **Minis**: your car shrinks, together with everything that belongs to it (wheels, lights, smoke, camera,
+  how close you need to be to hit something, Tanner getting in and out). Partner: Giant.
+- **Stilts**: your car rides high above its wheels on long legs.
+- **Antipodean**: the world is turned upside down. Works together with Mirror.
+
+### Damage and difficulty
+
+- **Tank**: your car takes about five times as much damage before it's wrecked. Partner: One Hit.
+- **One Hit**: the first real hit wrecks your car. Partner: Tank.
+- **Nightmare**: every traffic car chases you like a police car. Partner: Hell.
+- **Hell**: like Nightmare, but the chasers never wreck and drive about twice as hard. Partner: Nightmare.
+  With Nightmare or Hell on, no parked cars are placed.
+- **Freeze Timer**: mission countdowns stop, in Driver 1 and Driver 2 missions. A bomb timer that only starts
+  once you've planted the detonators (Driver 2) still runs.
+
+### Your car
+
+- **Giant**: your car grows to one and a half times its size, with everything that belongs to it, and it hits
+  harder. A car you take over keeps its own size. Partner: Minis.
+- **Low Poly**: every other car is drawn with its simple low-detail model, at any distance. Your own car stays
+  fully detailed.
+- **Infinite Mass**: you act as if you were infinitely heavy: cars you hit fly away and you're hardly pushed.
+  Partner: Feather.
+- **Feather**: the opposite: you can't push other cars at all and bounce off them. Partner: Infinite Mass.
+- **Ghost**: you drive through every other car (traffic, parked, police, mission cars). Walls and buildings
+  still stop you. Missions where you have to ram a car can't be finished with it on.
+- **Handling**: about one and a half times the grip: sharper turns, less sliding.
+
+### Physics and speed
+
+- **Low Gravity**: you fall more slowly and jump higher. Partner: High Gravity.
+- **High Gravity**: about one and a half times normal gravity. Partner: Low Gravity.
+- **Horn Jump**: the horn makes the car hop, once per landing. In a police car, any R1 press hops.
+- **Super Horn Jump**: a hop about three times as big; the landing doesn't damage the car.
+- **Mega Horn Jump**: twice as big again, a very high jump.
+- **Super Speed**: a stronger engine and about twice the top speed. Partner: Ultra Speed.
+- **Ultra Speed**: about twice as strong again. Partner: Super Speed.
+- **Noclip**: you drive through buildings, walls and scenery. You still hit other cars and stay on the ground.
+- **No Drowning**: you drive over water instead of sinking, and Tanner can walk on deep water.
+
+### The world, traffic and camera
+
+- **Mirror**: the whole city is flipped left to right (roads, traffic, minimap, missions, sky). Menus, cars and
+  steering stay normal: left is still left. Works together with Antipodean.
+- **Ping Pong**: when two cars collide they fly apart much harder than normal. Partner: Ping Pong Ultra.
+- **Ping Pong Ultra**: the same, twice as strong. Partner: Ping Pong.
+- **Chaos**: about once a second, one random traffic or police car is flung in a random direction. It never
+  picks your car.
+- **All Buses**: every traffic and police car becomes a bus or truck, one model per city. The police buses are
+  plain and silent (no light bar, no siren) but still chase you like police.
+- **Wide View**: the chase camera sits further back and higher. Partner: GTA View.
+- **GTA View**: the camera looks straight down from high above your car, like the first GTA games. North is
+  always up, and the draw distance is shorter. Partner: Wide View.
+
+### Coming in the next version
+
+- **Return to Faults**: hold **L1** on a flat street and the ground under you drops away. You fall to a lower
+  level and land on a street you can drive on, like Driver 2's famous glitch. Drive into the next part of the
+  city and the car sinks and is wrecked; **Play Again** brings the street back. On a hill or a kerb, L1 does
+  nothing.
+
+**Records.** As in the original game, some cheats (for example Rear Wheel, Minis and Stilts) keep that run out
+of the high-score records.
 
 ## Questions and problems
 

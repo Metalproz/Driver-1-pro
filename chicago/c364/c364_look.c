@@ -628,6 +628,149 @@ static void c380_normals(uint32_t grp, uint32_t verts, uint32_t slot, uint32_t m
                                     (unsigned)mdl, ncs, cs / ncs); fflush(stdout); }
     }
 }
+/* C870 (Infrastructure #371, user probe 78 snap 20261213-024359 'after a rewind the car's shine stops moving'): not the rewind.
+ * Driver 1's env pass takes its UVs from the table 0x800AB454 that FUN_8003BA7C (called from DrawCar FUN_8003A698 at
+ * 0x8003AEA4) fills once per frame, one u / v pair per POINT NORMAL of the model at *0x800A1AB0 (rotated by the car matrix^T,
+ * u / v = (4096 - n) >> 7 + car x / z >> 8 & 63; C273R / C472 / C488 / C553 patch those words). The 17 Driver 1 pack models
+ * without point normals (C380: d1_{miami,frisco,la,ny}_m00..m02, ...; the user's 1973 Ford Torino = d1_miami_m02_x) give a
+ * loop count of 0 -> the table keeps whatever an earlier car / frame left -> a frozen reflection on that car, before and after
+ * any rewind. CHI_C870=1 (runtime, default OFF): at DrawCar entry (own entry plugin; param_2 = 0 = the FUN_8003BA7C path)
+ * when *0x800A1AB0 has no point normals, the table is filled from normals rebuilt per normal index (C380's face-normal sum
+ * over slot 0's env lists + GT records, the model's own undamaged vertices like Driver 1's stored normals) with
+ * FUN_8003BA7C's own rule, read from its current code words (scroll block 0x8003BAD8..BAF8 interpreted, neg / sra words
+ * 0x8003BB68..BBA0 decoded; an unknown word -> hands off); the guest loop then writes nothing over it. Covers the C364
+ * drawer (Driver 2 cities) and Driver 1's FUN_8003DF94 (Driver 1 cities). Host-only (M8: C380's offline point normals in
+ * the car packs make Driver 1's own loop do this). */
+static int c870_on(void) { static int v = -1; if (v < 0) v = c364_sw("CHI_C870"); return v; }
+static int c870_scroll(uint32_t car, int32_t* s2, int32_t* s3) {   /* FUN_8003BA7C's scroll block, interpreted (C273R / C472 / C553 words) */
+    static const uint32_t pc[6] = { 0x8003BAD8u, 0x8003BADCu, 0x8003BAE0u, 0x8003BAE4u, 0x8003BAECu, 0x8003BAF8u };
+    int32_t r[32]; memset(r, 0, sizeof r);
+    r[3] = (int32_t)psx_mod_read_word(0x8009B16Cu + 0x18Cu * car);   /* lw v1, 0xc8: car x */
+    r[2] = (int32_t)psx_mod_read_word(0x8009B174u + 0x18Cu * car);   /* lw v0, 0xd0: car z */
+    for (int i = 0; i < 6; i++) {
+        uint32_t w = psx_mod_read_word(pc[i]), op = w >> 26, rs = (w >> 21) & 31u, rt = (w >> 16) & 31u, rd = (w >> 11) & 31u, sh = (w >> 6) & 31u;
+        int32_t imm = (int16_t)(w & 0xFFFFu); uint32_t uimm = w & 0xFFFFu;
+        int32_t a = r[rs], b = r[rt], o; uint32_t dst;
+        if (op == 0u) {
+            dst = rd;
+            switch (w & 63u) {
+            case 0x00: o = (int32_t)((uint32_t)b << sh); break;
+            case 0x02: o = (int32_t)((uint32_t)b >> sh); break;
+            case 0x03: o = b >> sh; break;
+            case 0x21: o = (int32_t)((uint32_t)a + (uint32_t)b); break;
+            case 0x23: o = (int32_t)((uint32_t)a - (uint32_t)b); break;
+            case 0x24: o = a & b; break;
+            case 0x25: o = a | b; break;
+            case 0x26: o = a ^ b; break;
+            default: return 0;
+            }
+        } else {
+            dst = rt;
+            if (op == 0x09u) o = (int32_t)((uint32_t)a + (uint32_t)imm);
+            else if (op == 0x0Cu) o = (int32_t)((uint32_t)a & uimm);
+            else if (op == 0x0Du) o = (int32_t)((uint32_t)a | uimm);
+            else if (op == 0x0Eu) o = (int32_t)((uint32_t)a ^ uimm);
+            else return 0;
+        }
+        if (dst) r[dst] = o;
+    }
+    *s2 = r[18]; *s3 = r[19];
+    return 1;
+}
+static int c870_axis(uint32_t neg, uint32_t sa, uint32_t neg2, uint32_t sb, int32_t n, int32_t base, uint8_t* out) {   /* the 'v1 = -n; v0 = v1 + imm' words */
+    uint32_t w0 = psx_mod_read_word(neg), w1 = psx_mod_read_word(sa), w2 = psx_mod_read_word(neg2), w3 = psx_mod_read_word(sb);
+    if ((w0 >> 16) != 0x2462u || (w2 >> 16) != 0x2462u || (w1 & 0xFFFFF83Fu) != 0x00021003u || (w3 & 0xFFFFF83Fu) != 0x00021003u) return 0;
+    int32_t v1 = -n, v0 = v1 + (int16_t)(w0 & 0xFFFFu);
+    v0 = v0 >= 0 ? v0 >> ((w1 >> 6) & 31u) : (v1 + (int16_t)(w2 & 0xFFFFu)) >> ((w3 >> 6) & 31u);
+    *out = (uint8_t)(v0 + base);
+    return 1;
+}
+static void c870_envuv(uint32_t car, uint32_t envuv) {
+    const uint32_t grp = 0x000A1078u, slot = 0u;           /* FUN_8003BA7C's model = slot 0 (c42m groups, as c364_body_impl) */
+    uint32_t mdl = psx_mod_read_word(0x800A1AB0u), verts = c364_ptr(mdl) ? psx_mod_read_word(mdl + 0x10u) : 0u;
+    if (!c364_ptr(verts)) return;
+    static const struct { uint8_t cnt, rec, quad, env; } g6[6] = {
+        { 0x00, 0x04, 0, 0 }, { 0x08, 0x0C, 1, 0 }, { 0x10, 0x14, 0, 0 }, { 0x18, 0x1C, 1, 0 }, { 0x20, 0x24, 0, 1 }, { 0x28, 0x2C, 1, 1 } };
+    if (!c364_ptr(envuv)) return;
+    if (psx_mod_read_half(mdl + 0xAu)) return;               /* FUN_8003BA7C's loop runs: Driver 1's table */
+    int32_t s2, s3;
+    if (!c870_scroll(car, &s2, &s3)) return;
+    double acc[256][3]; uint8_t used[256]; int envn = 0;
+    memset(acc, 0, sizeof acc); memset(used, 0, sizeof used);
+    for (int gi = 0; gi < 6; gi++) {
+        int32_t cnt = (int32_t)psx_mod_read_word(grp + g6[gi].cnt);
+        uint32_t rec = psx_mod_read_word(grp + g6[gi].rec);
+        if (cnt <= 0 || cnt > 700 || !c364_ptr(rec)) continue;
+        if (g6[gi].env) envn += cnt;
+        for (int32_t r = 0; r < cnt; r++, rec += 24u) {
+            uint32_t vi = psx_mod_read_word(rec), ni = psx_mod_read_word(rec + 4u), oi = psx_mod_read_word(rec + 20u);
+            if (!g6[gi].env && !c364_is_gt(slot, mdl, oi)) continue;
+            int32_t p[3][3];
+            for (int k = 0; k < 3; k++) {
+                uint32_t va = verts + 8u * ((vi >> (8 * k)) & 0xFFu);
+                for (int c = 0; c < 3; c++) p[k][c] = (int16_t)psx_mod_read_half(va + 2u * (uint32_t)c);
+            }
+            double e1[3] = { p[1][0] - p[0][0], p[1][1] - p[0][1], p[1][2] - p[0][2] };
+            double e2[3] = { p[2][0] - p[0][0], p[2][1] - p[0][1], p[2][2] - p[0][2] };
+            double n[3] = { e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0] };
+            for (int k = 0; k < (g6[gi].quad ? 4 : 3); k++) {
+                uint32_t q = (ni >> (8 * k)) & 0xFFu;
+                for (int c = 0; c < 3; c++) acc[q][c] += n[c];
+                used[q] = 1;
+            }
+        }
+    }
+    if (!envn) return;                                       /* slot 0 has no env lists: leave the table */
+    int32_t m[9];
+    uint32_t cb = 0x8009B0A8u + 0x18Cu * car;
+    for (int k = 0; k < 9; k++) m[k] = (int16_t)psx_mod_read_half(cb + 2u * (uint32_t)k);
+    static uint32_t nlog;
+    int nw = 0;
+    for (int i = 0; i < 256; i++) {
+        if (!used[i]) continue;
+        double len = sqrt(acc[i][0] * acc[i][0] + acc[i][1] * acc[i][1] + acc[i][2] * acc[i][2]);
+        int32_t nx = 0, ny = -4096, nz = 0;
+        if (len > 1e-6) { nx = (int32_t)lround(acc[i][0] * 4096.0 / len); ny = (int32_t)lround(acc[i][1] * 4096.0 / len); nz = (int32_t)lround(acc[i][2] * 4096.0 / len); }
+        /* RTV0 with FUN_8004EB10's transpose of the car matrix: IR1 = row 0 of M^T = column 0 of M, IR3 = column 2 */
+        int32_t ir1 = c364_clamp(((int64_t)m[0] * nx + (int64_t)m[3] * ny + (int64_t)m[6] * nz) >> 12, -0x8000, 0x7FFF);
+        int32_t ir3 = c364_clamp(((int64_t)m[2] * nx + (int64_t)m[5] * ny + (int64_t)m[8] * nz) >> 12, -0x8000, 0x7FFF);
+        uint8_t u, v;
+        if (!c870_axis(0x8003BB68u, 0x8003BB70u, 0x8003BB74u, 0x8003BB78u, ir1, s3, &u)) return;
+        if (!c870_axis(0x8003BB90u, 0x8003BB98u, 0x8003BB9Cu, 0x8003BBA0u, ir3, s2, &v)) return;
+        psx_mod_write_half(envuv + 2u * (uint32_t)i, (uint16_t)(u | (v << 8)));
+        nw++;
+    }
+    if (nlog++ < 4u) { fprintf(stdout, "driver.chicago: C870 car %u model %08x has no point normals: env UV table %08x filled from %d rebuilt normals (scroll %d / %d)\n",
+                               (unsigned)car, (unsigned)mdl, (unsigned)envuv, nw, (int)s3, (int)s2); fflush(stdout); }
+}
+static void c870_check(uint32_t car, uint32_t mdl, uint32_t nn, uint32_t nrm, uint32_t envuv) {   /* test aid CHI_C870_CHECK=1 */
+    static int v = -1; static uint32_t nlog;
+    if (v < 0) v = c364_sw("CHI_C870_CHECK");
+    if (!v || nlog >= 6u || !c364_ptr(envuv) || !c364_ptr(nrm) || psx_mod_read_word(0x800A1AB0u) != mdl) return;
+    int32_t s2, s3, m[9];
+    if (!c870_scroll(car, &s2, &s3)) return;
+    uint32_t cb = 0x8009B0A8u + 0x18Cu * car;
+    for (int k = 0; k < 9; k++) m[k] = (int16_t)psx_mod_read_half(cb + 2u * (uint32_t)k);
+    uint32_t same = 0, diff = 0, off1 = 0;
+    for (uint32_t i = 0; i < nn; i++) {
+        int32_t nx = (int16_t)psx_mod_read_half(nrm + 8u * i), ny = (int16_t)psx_mod_read_half(nrm + 8u * i + 2u), nz = (int16_t)psx_mod_read_half(nrm + 8u * i + 4u);
+        int32_t ir1 = c364_clamp(((int64_t)m[0] * nx + (int64_t)m[3] * ny + (int64_t)m[6] * nz) >> 12, -0x8000, 0x7FFF);
+        int32_t ir3 = c364_clamp(((int64_t)m[2] * nx + (int64_t)m[5] * ny + (int64_t)m[8] * nz) >> 12, -0x8000, 0x7FFF);
+        uint8_t u, w;
+        if (!c870_axis(0x8003BB68u, 0x8003BB70u, 0x8003BB74u, 0x8003BB78u, ir1, s3, &u) || !c870_axis(0x8003BB90u, 0x8003BB98u, 0x8003BB9Cu, 0x8003BBA0u, ir3, s2, &w)) return;
+        uint8_t tu = psx_mod_read_byte(envuv + 2u * i), tv = psx_mod_read_byte(envuv + 2u * i + 1u);
+        if (tu == u && tv == w) same++; else { diff++; if (abs((int)tu - (int)u) <= 1 && abs((int)tv - (int)w) <= 1) off1++; }
+    }
+    nlog++;
+    fprintf(stdout, "driver.chicago: C870 check car %u model %08x: %u of %u table pairs = c870's rule (%u differ, %u of them by 1)\n",
+            (unsigned)car, (unsigned)mdl, (unsigned)same, (unsigned)nn, (unsigned)diff, (unsigned)off1);
+    fflush(stdout);
+}
+static void c870_drawcar_entry(struct CPUState* cpu, uint32_t address) {   /* C870: DrawCar FUN_8003A698 (car a0, param_2 a1) */
+    if (address != 0x8003A698u || !c870_on() || cpu->gpr[5] != 0u || cpu->gpr[4] > 24u || !psx_mod_game_started()) return;
+    c870_envuv(cpu->gpr[4], 0x800AB454u);                  /* FUN_8003BA7C(car, 0x800AB454) at 0x8003AEA4 */
+}
+PSX_MOD_CONSTRUCTOR(c870_register) { psx_mod_register_function_entry_plugin("driver.c870", 0x8003A698u, c870_drawcar_entry); }
 static void c364_body_impl(struct CPUState* cpu) {
     if (s_c364_mode != 1) return;
     static int dbg = -1; static uint32_t nd;
@@ -685,6 +828,7 @@ static void c364_body_impl(struct CPUState* cpu) {
     /* K147 cave (0x8008A678): the player lists' env pass s0 = 1 unless the CLUT is 0x043C; C273 / C273R set the word */
     int envp = psx_mod_read_word(0x8008A67Cu) == 0x24100001u && (clw >> 16) != 0x043Cu;
     uint32_t envuv = psx_mod_read_word(0x1F800038u), envcol = 0x800BC7ACu;   /* FUN_8003BA7C's UV table, sp+0x34 colours */
+    if (envp && nn) c870_check(car, mdl, nn, nrm, envuv);                              /* C870 (#371) test aid (CHI_C870_CHECK=1) */
     int c472 = c472_on();                                                   /* C472 (#165): gouraud env strength (driver_chicago.c) */
     uint32_t nearcull = psx_mod_read_word(0x80093390u);                    /* exe c66 (NEARCULL, gp - 0x33E0) */
     uint32_t pal_base = 0x800BE9FCu, uvoff = psx_mod_read_word(0x800972F0u), p5pal = psx_mod_read_word(0x80096990u);

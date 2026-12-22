@@ -893,3 +893,4 @@ PSX_MOD_CONSTRUCTOR(driver_personal_register) {
 
 #include "chicago/c391/c391_prefetch.c"   /* C391 (#148): package prefetch off the emulation thread (CHI_C391_PREFETCH, default off) */
 #include "chicago/c840/c840_gate.c"       /* C840 (#357): cold-function table of the C781 hook gate (PSX_C840_GATE, default off) */
+#include "chicago/c872/c872_hostio.c"     /* C872 (#360): small game-folder rewrites off the window thread (CHI_C872, default off) */

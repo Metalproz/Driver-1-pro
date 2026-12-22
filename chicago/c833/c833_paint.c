@@ -20,6 +20,7 @@ static int c833_on(void) { static int v = -1; if (v < 0) { const char* e = geten
 static int c834_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C834"); v = e && *e == '1'; } return v; }
 static uint8_t* s_c833; static uint32_t s_c833_n; static int s_c833_tried;
 static int s_c833_idx = -1, s_c833_v;                      /* the picked car (s_cars index) and its paint v (0 = as built) */
+static uint32_t s_c833_seed;                               /* C869: one seed per car-menu visit (picture = car); 0 = the frame counter */
 static int s_c833_own = -1;                                /* the row c833_own turned into the city's own car (C834 skips it) */
 static const uint8_t* c833_find(const char* file, uint32_t* len) {
     if (!s_c833_tried) {
@@ -63,7 +64,7 @@ static int c833_paint_for(int idx, int own) {                /* -> v (0 = as bui
         int c[8], n = 0;
         for (int v = 0; v <= nv && v < 8; v++) if (mask & (1 << v)) c[n++] = v;
         if (n == 1) return c[0];
-        uint32_t h = psx_mod_read_word(0x800970D8u) * 2654435761u ^ (uint32_t)idx * 40503u;
+        uint32_t h = (s_c833_seed ? s_c833_seed : psx_mod_read_word(0x800970D8u)) * 2654435761u ^ (uint32_t)idx * 40503u;
         return n ? c[(h >> 16) % (uint32_t)n] : (int)((h >> 16) % (uint32_t)(nv + 1));
     }
     return c833_on() ? dflt : 0;

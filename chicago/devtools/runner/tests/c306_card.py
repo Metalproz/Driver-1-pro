@@ -56,6 +56,44 @@ def seq(s, txt, tag, st):
         if st: s.screenshot("%s%02d_%s" % (tag, k, b))
 
 
+def hs_accept(s, st, tries=6):
+    """#373 C878 (13.12.): the hs save's name grid by closed loop instead of the 'accept' poke + one cross. Cause of the
+    c306 fails on probes 74..78: MCARD's name grid (0x800EB728) ignores X on Accept until at least ONE character was typed
+    (retail rule, branch 0x800EBD0C 'slti v0, s4, 0x13'; NOTES #282 C757); the old SAVE seq only worked while its
+    'left cross' happened to type one. So: X once on the grid's start character (types it), then 0x801FFD14 = the selected
+    character (0x21 '!' .. 0x80 Delete, 0x81 Accept; a reused stack word, reads are noisy): DOWN to the bottom row, RIGHT
+    to Accept (vpress, the guest saw each press), then X, repeated until the in-memory card shows a new directory block or
+    `tries` presses."""
+    def mem_blocks():
+        b = bytes.fromhex(s.d.cmd("card_buffer_dump", slot=0, offset=0, len=0x800).get("hex", ""))
+        return sum(1 for i in range(1, 16) if len(b) >= (i + 1) * 128 and b[i * 128] in (0x51, 0x52, 0x53))
+    b0, walk = mem_blocks(), []
+    s.vpress("cross", hold=0.3, gap=1.0, vbl=6)              # type one character (Accept needs >= 1, retail)
+    for k in range(40):
+        v = s.word(0x801FFD14) & 0xFF
+        walk.append("%02x" % v)
+        if v == 0x81:
+            break
+        s.vpress("right" if v == 0x80 else "down", hold=0.3, gap=0.7, vbl=6)
+    n = 0
+    for n in range(1, tries + 1):
+        s.vpress("cross", hold=0.3, gap=0.3, vbl=6)
+        t0 = time.time()
+        while time.time() - t0 < 4.0 and mem_blocks() <= b0:
+            time.sleep(0.25)
+        if mem_blocks() > b0:
+            break
+        if (s.word(0x801FFD14) & 0xFF) != 0x81:              # the press typed / moved: walk back to Accept
+            for k in range(20):
+                v = s.word(0x801FFD14) & 0xFF
+                if v == 0x81:
+                    break
+                s.vpress("right" if v == 0x80 else "down", hold=0.3, gap=0.7, vbl=6)
+    s.record("hs accept", detail="walk %s; cross presses %d; card blocks %d -> %d" % (" ".join(walk), n, b0, mem_blocks()))
+    if st: s.screenshot("save_accepted")
+    time.sleep(3)
+
+
 def cards(s):
     """#119 C373: the card CONTENT, not the file's mtime (every card access touches the .mcd): per directory entry in use
     (raw 128 KB image, frames 1..15 of block 0, state 0x51 / 0x52 / 0x53) -> (file name, hash of its 8 KB block)."""
@@ -126,7 +164,11 @@ def run(s):
         s.main_to(int(_E.get("HSROW", "7")))
         s.press("cross", gap=1.5); s.press("down", gap=0.8); s.press("down", gap=0.8); s.press("cross", gap=3.0)
         if st: s.screenshot("save_screen")
-        seq(s, _E.get("SAVESEQ", SAVE), "save", st)
+        if _E.get("SAVESEQ"):                                 # legacy / manual sequences
+            seq(s, _E["SAVESEQ"], "save", st)
+        else:                                                 # C878: card screen -> name grid, then the closed loop
+            seq(s, "cross wait3 left cross wait4", "save", st)
+            hs_accept(s, st)
     time.sleep(2)
     s.record("pc_probe", detail=str(dump(s.port)))
     after = cards(s)

@@ -430,6 +430,7 @@ def c868_wheels() -> dict:
 
 
 def render868(cpk: bytes, wheel: dict, w=W, h=H):
+    """C868 picture (C869: called once per paint with the paint's CLUTs in the pack)"""
     ch = chunks(cpk)
     md = ch["MCLN"][4:]
     M = Model.parse(-1, md)
@@ -546,7 +547,7 @@ def render868(cpk: bytes, wheel: dict, w=W, h=H):
                 N3 = np.array([fn, fn, fn])
             U = np.array([uvs[i] for i in (i0, i1, i2)], dtype=float) if uvs is not None else None
             colv = np.array(col if len(col) == 3 else (128, 128, 128), dtype=float)
-            def shade(b0, b1, b2, N3=N3, U=U, tex=tex, under=under, colv=colv):
+            def shade(b0, b1, b2, N3=N3, U=U, tex=tex, under=under, colv=colv, pb=pb, det=det):
                 n = b0[:, None] * N3[0] + b1[:, None] * N3[1] + b2[:, None] * N3[2]
                 diff, spec = light(n)
                 ok = np.ones(len(b0), dtype=bool)
@@ -554,7 +555,8 @@ def render868(cpk: bytes, wheel: dict, w=W, h=H):
                     px, clut = tex
                     u = np.clip((b0 * U[0, 0] + b1 * U[1, 0] + b2 * U[2, 0]).astype(int), 0, 255)
                     v = np.clip((b0 * U[0, 1] + b1 * U[1, 1] + b2 * U[2, 1]).astype(int), 0, 255)
-                    cw = np.array(clut, dtype=np.int64)[px[v, u]]
+                    ix = px[v, u]
+                    cw = np.array(clut, dtype=np.int64)[ix]
                     ok = cw != 0
                     base = np.stack([(cw & 31) * 255 / 31, ((cw >> 5) & 31) * 255 / 31, ((cw >> 10) & 31) * 255 / 31], -1)
                 elif under:
@@ -653,6 +655,104 @@ def to_pic868(rgb, opaque, shadow) -> bytes:
     return b"C857" + struct.pack("<4H", w, h, 256, 2) + struct.pack("<256H", *clut) + out.tobytes()
 
 
+# ---- C869 r2 (#367, 14.12.): one CLUT set per original paint (package CHI_C869_PAL=1 with CHI_C868_PICS=1; default OFF) ----
+# A car with more than one disc paint (c869_paint.paints) is rendered once per paint. The pixels that differ between the paints
+# share the CLUT range [first, first + count); one picture texture, per paint its own colours for that range, in a block after
+# the pixels: "C8P2", u8 first, u8 count, u8 paints n, u8 0, n x count x u16 RGB555 (set 0 = the stored CLUT = the car as
+# built). The runtime (c869_colour.c) copies a set into the CLUT (512 B upload, same texture and VRAM); C857 readers ignore it.
+C869_KMIN, C869_KMAX, C869_MINPIX = 32, 200, 40
+
+
+def c869_kmeans(X, k, it=14, seed=869):
+    rng = np.random.default_rng(seed)
+    C = X[rng.choice(len(X), size=k, replace=len(X) < k)].copy()
+    x2 = (X * X).sum(1)[:, None]
+    def near(C):
+        return (x2 - 2.0 * X @ C.T + (C * C).sum(1)[None, :]).argmin(1)
+    for _ in range(it):
+        a = near(C)
+        for j in range(k):
+            m = a == j
+            if m.any():
+                C[j] = X[m].mean(0)
+    return near(C)
+
+
+def to_pic869(rgbs, opaque, shadow) -> bytes:
+    """to_pic868 for a car with paints (rgbs[0] = as built, then one render per paint): the pixels whose colour differs between
+    the paints get their own CLUT range (k-means over all paints at once), the rest a median-cut range as in C868"""
+    from PIL import Image
+    h, w = opaque.shape
+    rgb = rgbs[0]
+    pm = opaque & (np.max([np.abs(np.clip(x, 0, 255) - np.clip(rgb, 0, 255)).max(-1) for x in rgbs[1:]], axis=0) > 4.0)
+    npnt, ncar = int(pm.sum()), int(opaque.sum())
+    if npnt < C869_MINPIX:                                      # too few for a range of their own: ordinary pixels
+        pm[:] = False
+        npnt = 0
+    k2 = min(npnt, max(C869_KMIN, min(C869_KMAX, int(round(NCAR * npnt / max(ncar, 1)))))) if npnt else 0
+    k1 = NCAR - k2
+    px = np.clip(rgb, 0, 255)
+    other = opaque & ~pm
+    car = px[other].astype(np.uint8).reshape(1, -1, 3)
+    if car.shape[1] == 0:
+        car = np.zeros((1, 1, 3), np.uint8)
+    palimg = Image.fromarray(car, "RGB").quantize(colors=k1, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE)
+    pal = np.array(palimg.getpalette()[:3 * k1], dtype=float).reshape(-1, 3)
+    full = px.copy()
+    full[~other] = EDGE_BG
+    def nearest(img):
+        return np.array(Image.fromarray(np.clip(img, 0, 255).astype(np.uint8), "RGB").quantize(palette=palimg, dither=Image.Dither.NONE))
+    q0 = nearest(full)
+    err = np.abs(full - pal[np.minimum(q0, len(pal) - 1)]).mean(-1)
+    bay = np.tile(C868_BAYER, (h // 4 + 1, w // 4 + 1))[:h, :w]
+    q1 = nearest(full + bay[..., None] * 10.0)
+    idx = np.minimum(np.where(err > 3.0, q1, q0), k1 - 1) + 1
+    clut = [0] * 256
+    for k in range(min(k1, len(pal))):
+        r, g, b = (int(c) for c in pal[k])
+        c = (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10)
+        clut[k + 1] = c if c else 0x0421
+    block = b""
+    if k2:
+        X = np.concatenate([np.clip(x[pm], 0, 255) / 255.0 for x in rgbs], 1)
+        lab = c869_kmeans(X, k2)
+        first = k1 + 1
+        sets = [[0x0421] * k2 for _x in rgbs]
+        for j in range(k2):
+            m = lab == j
+            if not m.any():
+                continue
+            for n, x in enumerate(rgbs):
+                r, g, b = (int(round(c)) for c in np.clip(x[pm][m], 0, 255).mean(0))
+                c = (r >> 3) | ((g >> 3) << 5) | ((b >> 3) << 10)
+                sets[n][j] = c if c else 0x0421
+        clut[first:first + k2] = sets[0]
+        pidx = np.zeros((h, w), dtype=np.int64)
+        pidx[pm] = first + lab
+        idx = np.where(pm, pidx, idx)
+        block = b"C8P2" + struct.pack("<4B", first, k2, len(rgbs), 0) + b"".join(struct.pack("<%dH" % k2, *q) for q in sets)
+    for L in range(1, SHADOW_LEVELS + 1):
+        a = max(1, int(round(L / SHADOW_LEVELS * SHADOW_MAX / 8.0)))
+        clut[NCAR + L] = 0x8000 | a | (a << 5) | (a << 10)
+    out = idx.astype(np.uint8)
+    out[~opaque] = 0
+    lv = np.clip(np.round(shadow * SHADOW_LEVELS), 0, SHADOW_LEVELS).astype(int)
+    sm = (~opaque) & (lv > 0)
+    out[sm] = (NCAR + lv[sm]).astype(np.uint8)
+    return b"C857" + struct.pack("<4H", w, h, 256, 2) + struct.pack("<256H", *clut) + out.tobytes() + block
+
+
+def c869_pic_paint(pic: bytes, j) -> bytes:
+    """the picture with paint set j (= the runtime's CLUT copy; 0 = the stored CLUT)"""
+    w, h = struct.unpack_from("<2H", pic, 4)
+    o = 12 + 512 + w * h
+    if pic[o:o + 4] != b"C8P2" or j >= pic[o + 6]:
+        return pic
+    first, cnt = pic[o + 4], pic[o + 5]
+    a = 12 + 2 * first
+    return pic[:a] + pic[o + 8 + 2 * cnt * j: o + 8 + 2 * cnt * (j + 1)] + pic[a + 2 * cnt:]
+
+
 def c868_groups(cars: str) -> dict:
     """{pack stem: (game, city)} from assets/cars/index.bin (CIX1 rows of 84 B)"""
     out = {}
@@ -677,6 +777,14 @@ def main(argv):
     a.c868 = a.c868 or os.environ.get("CHI_C868_PICS") == "1"   # package switch (build_package's CHI_C857_PICS call)
     if a.c868:
         wheels, grp = c868_wheels(), c868_groups(a.cars)
+    c869 = None
+    if a.c868 and os.environ.get("CHI_C869_PAL") == "1":       # C869 (#367, package, default OFF): colour table + paint layers
+        sys.path.insert(0, os.path.join(HERE, "c869"))
+        import c869_paint
+        blob, ncp = c869_paint.build_blob(a.cars)
+        open(os.path.join(a.cars, "c869_paint.bin"), "wb").write(blob)
+        print("C869: %d cars with more than one disc paint, %d bytes" % (ncp, len(blob)))
+        c869 = c869_paint.parse(blob)
     os.makedirs(a.out, exist_ok=True)
     stems = sorted(f[:-4] for f in os.listdir(a.cars) if f.endswith(".cpk") and not f.endswith("_x.cpk"))
     if a.only:
@@ -688,13 +796,17 @@ def main(argv):
             if a.c868:
                 gc = grp.get(s, (2, 0))
                 wl = wheels[C868_WHEEL_LEV.get(gc, "LA")]
-                rgb, op, sh = render868(open(os.path.join(a.cars, s + ".cpk"), "rb").read(), wl, a.w, a.h)
+                pk = open(os.path.join(a.cars, s + ".cpk"), "rb").read()
+                rgb, op, sh = render868(pk, wl, a.w, a.h)
+                rec = c869.get(s) if c869 else None
+                if rec:                                         # C869: + one render per further paint
+                    rgbs = [rgb] + [render868(c869_paint.apply(pk, rec, v), wl, a.w, a.h)[0] for v in rec[0][1:]]
             else:
                 rgb, op, sh = render(open(os.path.join(a.cars, s + ".cpk"), "rb").read(), a.w, a.h)
         except Exception as ex:                                 # a pack that does not render: no picture (name only in game)
             print("c857: %s: no picture (%s)" % (s, ex))
             continue
-        pic = to_pic868(rgb, op, sh) if a.c868 else to_pic(rgb, op, sh)
+        pic = (to_pic869(rgbs, op, sh) if rec else to_pic868(rgb, op, sh)) if a.c868 else to_pic(rgb, op, sh)
         open(os.path.join(a.out, s + ".pic"), "wb").write(pic)
         rows.append("%s %d %d %d" % (s, a.w, a.h, len(pic)))
         shots.append((s, pic))

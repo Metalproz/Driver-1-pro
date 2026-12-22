@@ -2885,6 +2885,9 @@ def water_cells(across, down):
         out -= c259_hidden(out, gap, wet, kinds, across, down)
     if C410_VOIDWATER:
         out |= c410_tiles(out, across, down)
+    if C874_BAND:                              # C874 (#370): water tiles over the Lakes' submerged shore band
+        _rows = down // REGION_CELLS * 60
+        out |= {(c // 2, (_rows - 1 - r) // 2) for (c, r) in c874_band(across, down)}
     return c741_water.water_cells(sys.modules[__name__], across, down, sorted(out))   # C741 (#278; no-op unless CHI_C741=1)
 
 
@@ -3096,6 +3099,60 @@ C826_FILL_NOOCC = os.environ.get("CHI_C826_FILL_NOOCC", "0") == "1"
 # edge) stays ground. CHI_C864_GROW=N > 0: only void within N steps of water instead (test aid). Level data only.
 C864_SEAVOID = os.environ.get("CHI_C864", "0") == "1"
 C864_GROW = int(os.environ.get("CHI_C864_GROW", "0"))
+# C874 (Infrastructure #370, 13.12., probe 78/79 Las Vegas Lakes): the Lakes bowl is Driver 2 GRASS sloping under the lake; its
+# shore band (land road cells whose grass lies under the water level, beside the lake's water cells) got neither our water tile
+# nor a water road cell: from the shore the lake showed holes (sky band / white strip) and the player drove down the slope under the
+# drawn water, then climbed onto C867's surface at the first water cell. CHI_C874=1 (default OFF, Las Vegas only): those band cells
+# (the cell's lowest grass point, centre or a corner (CHI_C874_CORNERS=1), more than CHI_C874_DEPTH (0) under the water level,
+# 4-joined to the lake's water cells within CHI_C874_GROW (8) steps; r1 tested the centre only, depth 30) become water
+# road cells at the water height (C253 / C867 then treat them like the lake) and their 3000 cells get water tiles. Level data only.
+C874_BAND = os.environ.get("CHI_C874", "0") == "1"
+C874_DEPTH = int(os.environ.get("CHI_C874_DEPTH", "0"))    # r2: 0 with the lowest-corner test (r1: 30, centre)
+C874_GROW = int(os.environ.get("CHI_C874_GROW", "8"))
+C874_CORNERS = os.environ.get("CHI_C874_CORNERS", "1") == "1"   # r2 (13.12.): lowest of centre + corners (no hop at the band's edge)
+_C874 = {}
+
+
+def c874_band(across, down):
+    """C874: the submerged grass shore band of the Las Vegas Lakes as road cells {(col, row)} (empty unless CHI_C874 / Vegas)."""
+    if not C874_BAND or CITY.name != "VEGAS":
+        return set()
+    if "band" in _C874:
+        return _C874["band"]
+    world = dict(across=across, down=down, rx_n=across // REGION_CELLS, rz_n=down // REGION_CELLS)
+    grid, kinds = road_levels(world), sea_kinds(across, down)
+    from d2surface import Surface
+    surf, hx, hz = Surface(D2_LEV), across // 2 * CELL, down // 2 * CELL
+    def low(c):                                      # C874 r2: the cell's lowest Driver 2 grass point (centre + 4 corners, y down)
+        ys = []
+        for ox, oz in ((0, 0), (-750, -750), (750, -750), (-750, 750), (750, 750)):
+            dx, dz = ws.to_d2(c[0] * ROAD_UNIT - hx + ox, hz - c[1] * ROAD_UNIT + oz)
+            ys += [int(round(-h * ws.SCALE)) for h, t in surf.levels(dx, dz) if t == 4]
+        return max(ys) if ys else None
+    def sub(c):                                      # Driver 2 grass under the water level (y down)
+        lv = [h for h, t in grid.get(c, ()) if t == 4]
+        if not (kinds.get(c) is None and all(t not in (6, 9) for _h, t in grid.get(c, ()))):
+            return False
+        if not C874_CORNERS:
+            return bool(lv) and min(lv) > WATER_LEVEL + C874_DEPTH
+        g = low(c)
+        return g is not None and g > WATER_LEVEL + C874_DEPTH
+    front = {k for k, v in kinds.items() if v == "water"}
+    band, seen = set(), set(front)
+    for _ in range(C874_GROW):
+        nxt = set()
+        for (c, r) in front:
+            for n in ((c + 1, r), (c - 1, r), (c, r + 1), (c, r - 1)):
+                if n not in seen:
+                    seen.add(n)
+                    if sub(n):
+                        nxt.add(n)
+        band |= nxt; front = nxt
+        if not front:
+            break
+    _C874["band"] = band
+    print("C874: %d submerged grass shore road cells beside the Las Vegas lake become water (depth > %d, %d steps)" % (len(band), C874_DEPTH, C874_GROW))
+    return band
 C410_GROW =int(os.environ.get("CHI_C410_GROW", "12"))
 C410_REACH = int(os.environ.get("CHI_C410_REACH", "40"))
 # CHI_C410_PVSFREE (default 1 with C410): the added water does not count in the per-cell view-radius budget (pvs.py). Counted,
@@ -4998,6 +5055,9 @@ def road_values(world, heights_only=False):
                for c in range(c0 - rad, c0 + rad + 1) for r in range(r0 - rad, r0 + rad + 1)}
         pickle.dump(win, open(fn, "wb"))
     c741_chan.sink(sys.modules[__name__], choice, wheights)   # C741_SINK (#319): no-op unless CHI_C741_SINK=1
+    for _c in c874_band(world["across"], world["down"]):   # C874 (#370): the Lakes' submerged shore band = water road cells
+        if _c in choice:
+            choice[_c] = (choice[_c][0], 9)
     out = {}
     road_cells = world.get("road_cells", set())
     for rz in range(world["rz_n"]):

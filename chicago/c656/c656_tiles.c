@@ -89,6 +89,7 @@ static void c656_begin(struct CPUState* cpu) {
     for (uint32_t k = 0; k < 9u; k++) Y[k] = (int16_t)psx_mod_read_half(0x800A6E8Cu + 32u * yang + 2u * k) / 4096.0;
     double pos[3];
     for (uint32_t k = 0; k < 3u; k++) pos[k] = (int32_t)psx_mod_read_word(obj + 4u * k);
+    if (c876_on()) cp[1] = c876_cam_y((int32_t)pos[1]);         /* C876 (#371): under the city the next copy 65536 lower is drawn */
     c359_tile_geom(obj, model, Y, pos);                         /* C359 (#359, CHI_C359): a raised C235 leaf tile in its raised place */
     {   double d[3] = { pos[0] - cp[0], pos[1] - cp[1], pos[2] - cp[2] };
         int32_t z = (int32_t)(C[6] * d[0] + C[7] * d[1] + C[8] * d[2]);
@@ -371,6 +372,7 @@ static void c656_entry2(struct CPUState* cpu, uint32_t address) {
         uint32_t mp = psx_mod_read_word(0x80115600u + 4u * model);
         if ((mp & 0x1FFFFFFFu) && (psx_mod_read_word(mp) & 0x4000u)) {
             int32_t cy = (int32_t)psx_mod_read_word(0x8008A8F0u + 4u), oy = (int32_t)psx_mod_read_word(obj + 4u);
+            if (c876_on()) cy = c876_cam_y(oy);                  /* C876 (#371) */
             if (cy > oy + 64) { s_c656.pend = 2; s_c656.start = c656_ptr(); }
         }
     }

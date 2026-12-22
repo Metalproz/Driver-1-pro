@@ -28,6 +28,11 @@ static int c590amb_full(void) {
     static int v = -1; if (v < 0) { const char* e = getenv("CHI_C590_MAXQ"); v = e && *e == '1'; }   /* (test aid = the Mods option) */
     return v || s590_maxq_mods;
 }
+/* C875 (#368): Driver 2's music traffic car (u2_c875.c, #included at the end; CHI_C875 runtime, default OFF) */
+#define C875_RES 0x3B00u                                 /* the largest sample 5 of lumps 21..28 (Havana 15,008 B), 16-aligned */
+static uint32_t s875_top;                                /* the free middle's top; C875's sample sits in the C875_RES below it */
+static int c875_on(void);
+static void c875_vblank(void);
 typedef struct { int8_t type, flags, sample; int16_t vol; int32_t x1, z1, x2, z2; } AmbZone;
 /* envsound.c AddEnvSounds; [city][night] */
 static const AmbZone k590_chi_day[] = {
@@ -157,6 +162,8 @@ static int c590amb_room(void) {
     uint32_t hi = s_sx_pmis ? s_sx_pmis : s_sx_reg[1][1];
     s590_lo = (s_sx_reg[1][0] + resv + c383max + 32u + 15u) & ~15u;
     s590_hi = hi > top + 64u ? (hi - top - 32u) & ~15u : 0u;
+    s875_top = 0;
+    if (c875_on() && s590_hi > s590_lo + C875_RES + 0x1000u) { s875_top = s590_hi; s590_hi -= C875_RES + 16u; }   /* C875 (#368) */
     return s590_hi > s590_lo + 0x1000u;
 }
 /* sample s resident? full: every sample of the city's zones packed once; PS1 path: only the one in use at the bottom */
@@ -228,6 +235,7 @@ static void c590amb_test_cam(void) {
     psx_mod_write_half(KP_ANG, 100); psx_mod_write_half(KP_ANG + 4u, 0);
 }
 static void c590amb_vblank(void) {
+    c875_vblank();                                       /* C875 (#368): Driver 2's music traffic car (CHI_C875) */
     if (!c590amb_on()) return;
     c590amb_test_cam();
     int city = chicago_active() && s_d2sf && s_d2sf_scale > 0 && s_sx_live ? s_assets_city : -1;
@@ -319,3 +327,5 @@ static void c590amb_vblank(void) {
             fprintf(stdout, "driver.chicago: C590 D5 f%u slot %d zone %d vol %u/%u pitch 0x%04X\n", (unsigned)fc, i, s590_this[i], (unsigned)vl, (unsigned)vr, (unsigned)p);
     }
 }
+
+#include "u2_c875.c"                                  /* C875 (#368): Driver 2's music traffic car (CHI_C875, default OFF) */

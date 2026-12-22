@@ -49,8 +49,8 @@ int chi_c861_now(void) { return c861_now(); }
 /* GlobalTimeStep entry: Driver 1's centre-test branches follow the cheat (written only when they differ) */
 static void c861_timestep(void) {
     static uint32_t orig_gen; static int bad, logged = -1;
-    if (!c861_on() || bad) return;
-    int want = c861_now() && psx_mod_game_started();
+    if ((!c861_on() && !c876_on()) || bad) return;
+    int want = (c861_now() || (c876_on() && c876_fallen())) && psx_mod_game_started();   /* C876 (#371): no drowning under RETURN TO FAULTS */
     uint32_t a = psx_mod_read_word(C861_W_INCAR), g = psx_mod_read_word(C861_W_GEN);
     if (g == C861_GEN_C17 || g == C861_GEN_D1) orig_gen = g;
     if (want) {

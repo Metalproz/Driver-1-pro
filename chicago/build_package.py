@@ -1836,6 +1836,18 @@ def car_packs_assets(pkg):
             print("C851: lamp points for %d packs + special sirens" % c851_data.build(dst))
         except Exception as e:                           # never stops a package build
             print("C851: no siren / lamp table (%s)" % (str(e).strip()[-200:] or type(e).__name__))
+    c873_dir = os.path.join(pkg, "assets", "c873")      # C873 (#372, default OFF): start-point map cards (disc-derived, made here
+    if os.path.isdir(c873_dir):                          # on the player's PC from the player's discs, never git)
+        shutil.rmtree(c873_dir)
+    if os.environ.get("CHI_C873_PKG") == "1":
+        try:
+            sys.path.insert(0, os.path.join(HERE, "c873"))
+            import c873_cards
+            res = c873_cards.build(c873_dir)
+            bad = [r for r in res if "FAILED" in r]
+            print("C873: %d map cards%s" % (len(res) - len(bad), (" (" + "; ".join(bad) + ")") if bad else ""))
+        except Exception as e:                           # never stops a package build (no card = the start-point list)
+            print("C873: no map cards (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     c715_flag = os.path.join(pkg, "assets", "c715_rows.bin")   # C715 (#265, CHI_C715=1): the exe / cosmetics-bin rows
     if c715_revlights.on():
         blob = c715_revlights.rows_blob(c715_packs)

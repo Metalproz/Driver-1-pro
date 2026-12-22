@@ -92,6 +92,35 @@ if C662 and _E.get("C861") == "1":
     for _n in ("PING PONG ULTRA", "PING PONG"):
         PAGES662[4].remove(_n)
         PAGES662[5].insert(0, _n)
+# #360 C881 (SHARED GATE TEST EDIT, additive): C876=1 = the RETURN TO FAULTS row (SPD2 0x8000): with C662=1 (and C861=1) right after
+# NO DROWNING on page 4; with C641=1 the fullest older layout (C642 + DENSE TRAFFIC + NO DROWNING + RETURN TO FAULTS, CHI_C662=0):
+# page 5 would hold 9 rows, so RETURN TO FAULTS is the 8th row of page 2
+if _E.get("C876") == "1":
+    ENV["CHI_C876"] = "1"
+    B.WORDS["RETURN TO FAULTS"] = (0x800933CC, 0x8000)
+    if C662:
+        PAGES662[4].insert(PAGES662[4].index("NO DROWNING") + 1, "RETURN TO FAULTS")
+    elif C641:
+        ENV.update({"CHI_C662": "0", "CHI_C861": "1", "CHI_C573": "1", "CHI_C642": "1"})
+        B.WORDS.update({"NO DROWNING": (0x800933CC, 0x4000), "DENSE TRAFFIC": (0x800933CC, 0x20), "MIRROR": (0x8009D8F0, 1)})
+        PAGES641[2].append("RETURN TO FAULTS")
+        PAGES641[5][:] = ["ANTIPODEAN", "MIRROR", "PING PONG", "PING PONG ULTRA", "CHAOS", "DENSE TRAFFIC", "ALL BUSES", "NO DROWNING"]
+    SESSION["env"].update(ENV)
+    B.ALLW[:] = sorted({w for w, _v in B.WORDS.values()})
+
+# #369 C886 (SHARED GATE TEST EDIT, additive): C886=1 (with C662=1) = the LEAVE CAR row (SPD2 0x10000) after the last row: on the
+# last page if it has room, else a new last page (probe-80 switches: page 6 = LEAVE CAR + PAGE 1, page 5's selector = PAGE 6)
+if C662 and _E.get("C886") == "1":
+    ENV["CHI_C886"] = "1"
+    SESSION["env"].update(ENV)
+    B.WORDS["LEAVE CAR"] = (0x800933CC, 0x10000)
+    B.ALLW[:] = sorted({w for w, _v in B.WORDS.values()})
+    _l = max(PAGES662)
+    if len(PAGES662[_l]) < 8:
+        PAGES662[_l].insert(len(PAGES662[_l]) - 1, "LEAVE CAR")
+    else:
+        PAGES662[_l][-1] = "PAGE %d" % (_l + 1)
+        PAGES662[_l + 1] = ["LEAVE CAR", "PAGE 1"]
 
 
 def page662(s):
@@ -182,7 +211,7 @@ def run662(s):
         s.check("C662 page 1 = CREDITS + cheats + PAGE 2 (rows 0-7)", norm641(lab.values()) == PAGES662[1] and list(lab.keys()) == list(range(8)),
                 "%s cursor %d" % (lab, s.word(B.CUR)))
         shots.append(s.screenshot("p662_1"))
-        for p in (2, 3, 4, 5):                            # the selector row: cross -> the page it names, cursor stays on it
+        for p in range(2, max(PAGES662) + 1):             # the selector row: cross -> the page it names, cursor stays on it (#369 C886: N pages)
             lab0 = turn662(s, "sel")
             lab = B.labels(s)
             k0 = 0 if len(PAGES662[p]) == 8 else 1
@@ -191,8 +220,9 @@ def run662(s):
             s.check("C662 page %d: cursor on the selector row" % p, s.word(B.CUR) == max(lab), "cursor %d" % s.word(B.CUR))
             shots.append(s.screenshot("p662_%d" % p))
         turn662(s, "sel")
-        s.check("C662 page 5 selector 'PAGE 1' -> page 1", page662(s) == 1, "%s" % B.labels(s))
-        for way, want, what in (("left", 5, "page 1 LEFT -> page 5 (wrap)"), ("right", 1, "page 5 RIGHT -> page 1 (wrap)"),
+        NP = max(PAGES662)                                # #369 C886: the last page (5, or 6 with LEAVE CAR on a full page 5)
+        s.check("C662 page %d selector 'PAGE 1' -> page 1" % NP, page662(s) == 1, "%s" % B.labels(s))
+        for way, want, what in (("left", NP, "page 1 LEFT -> page %d (wrap)" % NP), ("right", 1, "page %d RIGHT -> page 1 (wrap)" % NP),
                                 ("right", 2, "page 1 RIGHT -> page 2"), ("right", 3, "page 2 RIGHT -> page 3"),
                                 ("left", 2, "page 3 LEFT -> page 2"), ("left", 1, "page 2 LEFT -> page 1")):
             turn662(s, way)
@@ -200,7 +230,11 @@ def run662(s):
             k0 = min(B.labels(s)) if want != 1 else 0
             s.check("C662 %s: cursor on the first row" % what, s.word(B.CUR) == k0, "cursor %d" % s.word(B.CUR))
         s.check("C662: still on the Cheats screen after the page turns", B.screen_up(s), "screen %d" % s.word(0x801CDE5C))
+    n0_886 = len(B.left_lines(s))
     B.leave(s)
+    if only in ("", "order") and _E.get("C886") == "1":     # #369 C886 r2: the selector rows (page 6's on row 2 too) toggle nothing
+        got = B.left_words(s, n0_886)
+        s.check("C662: selector presses + page turns left no cheat on", got == B.expect([]), B.fmt(got))
     if only in ("", "rows"):
         for p in [int(x) for x in _E.get("ROWPAGES", "1,2,3,4,5").split(",") if x]:
             for name in PAGES662[p]:

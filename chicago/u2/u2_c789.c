@@ -68,13 +68,29 @@ static void c789_stopcops_frame(void) {                        /* cop_ai.c CopCo
  * ferry 1 = FERRY 1476 + deck 1484 + ramps 1468 x 2 / 1469 x 2; Rio's ship = BOAT01 1229 + hull 1228 x 18 + stern ramp 1227
  * x 6 + CRATE 1234 x 13. #89 moves the FERRY / BOAT01 stand-in; these move here. */
 static int c796_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C796"); v = e && *e == '1'; } return v; }
+/* C888 (Infrastructure #369, 16.12., user probe 80 Havana M16 'Get to the docks and follow up the Rosanna Soto clue': "the
+ * platforms doesn't move (the one that the player is standing on). like it's just placed there poorly"). Ferry 2 carries the
+ * same level-0 cell sub-list as ferry 1 at its home (D2 (315750, 130740)): FERRY 1476 + deck 1484 + ramps 1468 / 1469 x 2,
+ * and a level-100 copy of the docked ferry at its far end (FERRY + deck + ramps at (315723, 135960), d2cells.sublist_levels).
+ * Driver 2 (REDRIVER2 event.c): M16's CutsceneEvent -> TriggerEvent(1) moves the one Havana ferry event to HavanaFerryData[6..]
+ * (node = &data[10] = 130740); DrawEvents -> SetCamera(ev) draws the level-0 list (flags 0x800: events.draw = 0) through the
+ * event camera with BoatOffset z = data[4] - position.vz, so ferry 2's home deck sails with it; level-100 lists are never drawn
+ * in play (cell.c GetFirstPackedCop level -1 stops at the first 0x4000 header). Ours: #89 moves the FERRY stand-in, C789 only
+ * handled ferry 1, so ferry 2's deck + ramps stayed at home and the level-100 deck + ramps at the dock end were drawn static
+ * (the car rode the invisible EventSurface plane across them). Fix (CHI_C888, runtime getenv, default OFF; =1 on): C789's
+ * learn / move / relink / bob for ferry 2 (boat 11 = Havana boat_set 1, home = HavanaFerryData[9] / [10]) and, during a Driver 2
+ * mission in Havana, every listing of a level-100 deck / ramp at ferry 2's dock end unlinked from the cell lists each frame
+ * (no collision block on those models: collision unchanged). PS1 (M8): guest data writes (cell lists / objects) as C789; the
+ * bob is C235's host draw hook (M8 list). */
+static int c888_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C888"); v = e && *e == '1'; } return v; }
+static void c888_dock_frame(void);
 #define C789_NOBJ 48
 typedef struct { int ok; uint32_t model, e, o, next; int32_t c, ox, oz; } C789Obj;   /* model, entry, object, next, cell, home (D1) */
 static C789Obj s_c789o[C789_NOBJ];
 static int s_c789_n, s_c789_city;                              /* objects learnt at home this level, for city 1 / 3 */
 static void c789_level_reset(void) { memset(s_c789o, 0, sizeof s_c789o); s_c789_n = 0; s_c789_city = 0; }
 static int c789_model(int c, uint32_t m) {
-    if (c == 1) return m == 1484u || m == 1468u || m == 1469u;                    /* deck, bow / stern ramps (#278) */
+    if (c == 1 || c == 11) return m == 1484u || m == 1468u || m == 1469u;         /* deck, bow / stern ramps (#278); 11 = ferry 2 (C888) */
     return m == 1227u || m == 1228u || m == 1234u;                                /* stern ramp, hull, crates */
 }
 /* C796 (b): the Rio boat plane u2e2_plane answers (EventSurface: deck / stern ramp) gives its height direct (d ^ 0x40000000,
@@ -90,6 +106,7 @@ static int c796_boat_plane(const uint8_t* pl) {
 static int c789_boat(int32_t* hx, int32_t* hz, int32_t* bw, int32_t* bl) {
     int c = u2e2_city();
     if (!s_u2.boat_on) return 0;
+    if (c == 1 && c888_on() && s_u2.boat_set == 1) { *hx = u2_to_d1(u2e2_havana_ferry[9], 0); *hz = u2_to_d1(u2e2_havana_ferry[10], 1); *bw = 4000; *bl = 4000; return 11; }
     if (c == 1 && c789_on() && s_u2.boat_set == 0) { *hx = u2_to_d1(u2e2_havana_ferry[3], 0); *hz = u2_to_d1(u2e2_havana_ferry[4], 1); *bw = 4000; *bl = 4000; return 1; }
     if (c == 3 && c796_on()) { *hx = u2_to_d1(u2e2_rio_ferry[3], 0); *hz = u2_to_d1(u2e2_rio_ferry[4], 1); *bw = 2600; *bl = 7800; return 3; }
     return 0;
@@ -132,6 +149,7 @@ static void c789_walk(int city, int32_t x0, int32_t z0, int32_t hx, int32_t hz, 
 }
 static void c789_deck_frame(void) {                            /* after u2e2_boat_relink (GlobalTimeStep entry) */
     int32_t hx, hz, bw, bl;
+    c888_dock_frame();                                         /* C888 (CHI_C888) */
     int city = c789_boat(&hx, &hz, &bw, &bl);
     if (!city) return;
     if (s_c789_city != city) { c789_level_reset(); s_c789_city = city; }
@@ -149,7 +167,7 @@ static void c789_deck_frame(void) {                            /* after u2e2_boa
         } else if (d->c >= 0 && !u2e2_list_has(d->c, d->e)) d->c = -1;
     }
     if (!s_c789_n || lost) {                                   /* learn at home (idle) / find again at home and at the boat */
-        c789_walk(city, hx, hz, hx, hz, bw, bl, dz, !s_c789_n && !dz);
+        c789_walk(city, hx, hz, hx, hz, bw, bl, dz, !s_c789_n && (!dz || city == 11));
         if (dz) c789_walk(city, hx, bz, hx, hz, bw, bl, dz, 0);
         if (c789_log()) fprintf(stdout, "driver.chicago: C789 U2 f%d city %d boat objects %d (step %d)\n", (int)s_u2.frame, city, s_c789_n, (int)dz);
     }
@@ -171,6 +189,34 @@ static void c789_deck_frame(void) {                            /* after u2e2_boa
     if (c789_log() && (s_u2.frame % 60) == 0 && s_c789_n)
         fprintf(stdout, "driver.chicago: C789 U2 f%d city %d %d boat objects, first model %u cell %d at %d %d (step %d)\n", (int)s_u2.frame,
                 city, s_c789_n, (unsigned)s_c789o[0].model, (int)s_c789o[0].c, (int)s_c789o[0].ox, (int)(s_c789o[0].oz + dz), (int)dz);
+}
+/* C888: the level-100 copy of the docked ferry 2 (deck 1484, ramps 1468 / 1469 x 2 around D2 (315723, 135960)) is not drawn
+ * during a Driver 2 mission in Havana (D2 never draws level-100 lists in play); ferry 2's own moving objects are kept */
+static int s_c888_hid;
+static void c888_dock_frame(void) {
+    if (!c888_on() || u2e2_city() != 1 || s_u2.magic != U2_MAGIC || !s_u2.active) return;
+    int32_t dx0 = u2_to_d1(315723, 0), dz0 = u2_to_d1(135960, 1);
+    uint32_t heads = psx_mod_read_word(0x800970E0u), lst = psx_mod_read_word(0x800970D4u), objs = psx_mod_read_word(0x80097108u);
+    int n = 0;
+    for (int gx = -1; gx <= 1; gx++) for (int gz = -2; gz <= 2; gz++) {
+        int q, ld; int32_t reg, c = u2e2_cell_of(dx0 + 3000 * gx, dz0 + 3000 * gz, &q, &reg, &ld);
+        if (c < 0 || !ld) continue;
+        uint32_t k = psx_mod_read_half(heads + 2u * (uint32_t)c);
+        for (int g = 0; k != 0xFFFFu && g < 0x400; g++) {
+            uint32_t nx = psx_mod_read_half(lst + 4u * k + 2u), o = psx_mod_read_half(lst + 4u * k), ob = objs + 16u * o;
+            uint32_t m = psx_mod_read_word(ob + 12u) >> 16;
+            if (m == 1484u || m == 1468u || m == 1469u) {
+                int32_t x = u2e2_rd(ob), z = u2e2_rd(ob + 8u);
+                int own = 0;                                   /* ferry 2's own (moving) deck / ramps */
+                if (s_c789_city == 11) for (int i = 0; i < s_c789_n; i++) if (s_c789o[i].ok && s_c789o[i].o == o) { own = 1; break; }
+                if (!own && labs(x - dx0) < 600 && labs(z - dz0) < 3000 && x != u2_to_d1(315660, 0) && x != u2_to_d1(315900, 0) &&
+                    x != u2_to_d1(315750, 0)) { u2e2_unlink(c, k); n++; }
+            }
+            k = nx;
+        }
+    }
+    if (n && (u2_log() || c789_log())) fprintf(stdout, "driver.chicago: C888 U2 f%d ferry 2 dock-end level-100 deck / ramps unlinked %d (D2: not drawn)\n", (int)s_u2.frame, n);
+    s_c888_hid += n;
 }
 /* the boat's objects drawn with its mission bob (u2e2_boat_xform's clock and pitch / lift, + Rio's detonation rock) about the
  * moving pivot (camera x, 111 Havana / 256 Rio, boat z) = DrawEvents' SetCamera(ev) */

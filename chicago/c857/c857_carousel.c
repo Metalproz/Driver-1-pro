@@ -87,12 +87,14 @@ static uint32_t c857_tables(uint32_t tab, uint32_t lst, uint32_t s, int* nrows) 
     psx_mod_write_word(lst + 36u, 0x202u);
     psx_mod_write_word(lst + 40u, s);
     psx_mod_write_word(lst + 44u, 0xFFFFFFFFu);
-    s = cm_str(s, n > 1 ? "Left / Right: more cars" : "");
+    s = cm_str(s, c869_hint(n));                            /* C869 off: 'Left / Right: more cars' / '' as before */
     *nrows = 3;
     return s;
 }
 /* ---- pictures: the three-picture cache (current, previous, next of the open carousel) ---- */
-typedef struct { int idx; uint16_t w, h, ys; uint16_t clut[256]; uint8_t* px; uint32_t bytes; } C857Pic;   /* ys = screen lines per row */
+typedef struct { int idx; uint16_t w, h, ys; uint16_t clut[256]; uint8_t* px; uint32_t bytes;
+                 uint8_t* c9; uint16_t c9n, c9first, c9np; int c9k; uint16_t clut0[256]; } C857Pic;   /* ys = screen lines per row;
+                                                              * C869 (#367): the paint layer, the colour shown, the stored CLUT */
 static C857Pic s_c857_c[3];                                  /* slot 0..2, idx -1 = empty */
 static int s_c857_init, s_c857_grp = -1;
 static uint32_t s_c857_loads, s_c857_drops;
@@ -109,10 +111,12 @@ static void c857_drop(int slot) {
     if (s_c857_c[slot].idx < 0) return;
     fprintf(stdout, "driver.chicago: C857 cache -%s (%u B)\n", s_cars[s_c857_c[slot].idx].file, (unsigned)s_c857_c[slot].bytes);
     free(s_c857_c[slot].px); s_c857_c[slot].px = NULL; s_c857_c[slot].idx = -1; s_c857_drops++;
+    free(s_c857_c[slot].c9); s_c857_c[slot].c9 = NULL; s_c857_c[slot].c9n = 0;
 }
 static void c857_load(int slot, int idx) {
     C857Pic* p = &s_c857_c[slot];
     p->idx = idx; p->px = NULL; p->w = p->h = 0; p->bytes = 0;
+    p->c9 = NULL; p->c9n = p->c9np = 0; p->c9first = 0; p->c9k = -1;
     if (idx < 0 || idx >= s_cars_n || s_car_miss[idx]) return;
     char path[256];
     const char* dot = strrchr(s_cars[idx].file, '.');
@@ -128,6 +132,13 @@ static void c857_load(int slot, int idx) {
             && (p->px = (uint8_t*)malloc((size_t)w * h)) != NULL) {
             if (fread(p->px, 1, (size_t)w * h, f) == (size_t)w * h) { p->w = w; p->h = h; p->bytes = 12u + 512u + (uint32_t)w * h; }
             else { free(p->px); p->px = NULL; }
+            memcpy(p->clut0, p->clut, sizeof p->clut0);
+            uint8_t c9h[8];                                 /* C869 (#367): the paint layer after the pixels */
+            if (p->px && c869_on() && fread(c9h, 1, 8, f) == 8u && !memcmp(c9h, "C8P2", 4) && c9h[5] && c9h[6]
+                && (p->c9 = (uint8_t*)malloc(2u * c9h[5] * c9h[6])) != NULL) {   /* one CLUT set per paint */
+                if (fread(p->c9, 2u * c9h[5], c9h[6], f) == c9h[6]) { p->c9first = c9h[4]; p->c9n = c9h[5]; p->c9np = c9h[6]; p->bytes += 8u + 2u * c9h[5] * c9h[6]; }
+                else { free(p->c9); p->c9 = NULL; }
+            }
         }
     }
     fclose(f);
@@ -175,7 +186,7 @@ static const C857Pic* c857_current(void) {
 static int s_c857_tx = 832, s_c857_ty = 256, s_c857_cx = 768, s_c857_cy = 510;   /* CHI_C857_VRAM=tx,ty,cx,cy dev knob */
 static int s_c857_vram_init;
 static uint16_t s_c857_up[(C857_W_MAX / 2) * C857_H_MAX];
-static int s_c857_up_idx = -1, s_c857_up_n;
+static int s_c857_up_idx = -1, s_c857_up_n, s_c857_up_c9 = -1;   /* C869: the colour uploaded */
 static int s_c857_linked_log;
 static void c857_vram_cfg(void) {
     if (s_c857_vram_init) return;
@@ -185,7 +196,7 @@ static void c857_vram_cfg(void) {
     fprintf(stdout, "driver.chicago: C857 VRAM texture (%d, %d), CLUT (%d, %d)\n", s_c857_tx, s_c857_ty, s_c857_cx, s_c857_cy);
 }
 static int c857_slot_holds(const C857Pic* p) {
-    if (s_c857_up_idx != p->idx) return 0;
+    if (s_c857_up_idx != p->idx || s_c857_up_c9 != p->c9k) return 0;
     for (int i = 0; i < 256; i += 17) if (gpu_vram_peek(s_c857_cx + i, s_c857_cy) != p->clut[i]) return 0;
     int hw = p->w / 2;
     for (int i = 0; i < hw * p->h; i += 97) if (gpu_vram_peek(s_c857_tx + i % hw, s_c857_ty + i / hw) != s_c857_up[i]) return 0;
@@ -196,7 +207,7 @@ static void c857_upload(const C857Pic* p) {
     for (int i = 0; i < hw * p->h; i++) s_c857_up[i] = (uint16_t)(p->px[2 * i] | (uint16_t)p->px[2 * i + 1] << 8);
     vram_upload(s_c857_tx, s_c857_ty, hw, p->h, s_c857_up);
     vram_upload(s_c857_cx, s_c857_cy, 256, 1, p->clut);
-    s_c857_up_idx = p->idx; s_c857_up_n++;
+    s_c857_up_idx = p->idx; s_c857_up_c9 = p->c9k; s_c857_up_n++;
 }
 /* the menu background (two POLY_FT4, CLUTs 0x403C left / 0x407C right, C327) in the frame's OT: the one drawn LAST (the
  * picture goes right after it, so neither half covers it), else 0 */

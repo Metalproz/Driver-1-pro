@@ -375,13 +375,13 @@ def heli_m40(s):
     s.check("M40 follow: complete", st["state"] in (3, 5), str(st))
 
 
-def boat_trace(s, secs, tag, every=1.0):
+def boat_trace(s, secs, tag, every=1.0, shot=2.0):
     """player pos (D1) + the boat's D2 z (status +0xFC) + drown words every `every` s for secs"""
     base = U.status(s)["base"]; out = []; t = time.time(); k = 0
     while time.time() - t < secs:
         x, y, z = player(s); st = U.status(s)
         out.append((round(time.time() - t, 1), x, y, z, U.s32(s.word(base + 0xFC)), st["state"], st["done"]))
-        if time.time() - t >= k * 2.0:
+        if time.time() - t >= k * shot:
             s.screenshot("%s_%02d" % (tag, k)); k += 1
         time.sleep(every)
     s.record("trace " + tag, detail=str(out))
@@ -391,13 +391,21 @@ def boat_trace(s, secs, tag, every=1.0):
 def boat_m16(s):
     """M16: the player starts on ferry 2 (CutsceneEvent 1 = TriggerEvent 1: the ferry crosses 130740 -> 135960 at 25 a frame);
     the car rides it (carsOnBoat) on the deck (EventSurface) and drives off at the far end onto land"""
-    tr = boat_trace(s, 14, "m16")
+    # C888 (#369 17.12.): 22 s = through the docking (the eased end; 14 s ended ~700 D2 short of 135960); M16_SHOT = frame interval
+    tr = boat_trace(s, float(_E.get("M16_SECS", "22")), "m16", shot=float(_E.get("M16_SHOT", "2.0")))
     h = U.hdr(s)
     z0, z1 = d1(1, h[5], h[6])[1], tr[-1][3]                  # from the mission's start (the ride may be half over already)
     s.check("M16: the car rode the ferry (+%d D1)" % (z1 - z0), z1 - z0 > 5000, str(tr[:2] + tr[-2:]))
-    s.check("M16: the ferry docked (D2 z 135960)", tr[-1][4] == 135960, str(tr[-1]))
+    base = U.status(s)["base"]; t1 = time.time(); k = 0; bz = U.s32(s.word(base + 0xFC))
+    while bz != 135960 and time.time() - t1 < float(_E.get("M16_DOCK", "40")):   # C888: wait for the docking (eased end)
+        if time.time() - t1 >= k * 2.0:
+            s.screenshot("m16_d%02d" % k); k += 1
+        time.sleep(0.5); bz = U.s32(s.word(base + 0xFC))
+    s.record("docking wait", detail="%.1f s, boat z %d, player %s" % (time.time() - t1, bz, str(player(s))))
+    s.check("M16: the ferry docked (D2 z 135960)", bz == 135960, "boat z %d, trace end %s" % (bz, str(tr[-1])))
     s.check("M16: no drowning on board", s.word(0x80097004) in (0, 25) and U.status(s)["state"] == 1, "drown %d state %d" % (s.word(0x80097004), U.status(s)["state"]))
     x, y, z = player(s)
+    s.screenshot("m16_docked")
     s.drive(3.0, want=0.0)
     time.sleep(2.0)
     x2, y2, z2 = player(s)

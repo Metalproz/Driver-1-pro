@@ -148,6 +148,7 @@ typedef struct Block {
 } Block;
 
 extern int chi_c204_d2_height(int32_t x, int32_t y, int32_t z, int32_t* out);
+extern int chi_c889_tanner_ground(int32_t x, int32_t y, int32_t z, int32_t* out);   /* C889 (#372): driver_chicago.c */
 int chi_u2_c613d2(void);                                   /* C613D2 (#198, chicago/u2/u2_c613.c): a wrecked car may be left (D2) */
 
 static int s_opt;                  /* Mods option */
@@ -607,6 +608,7 @@ int chi_c861_water(int32_t x, int32_t y, int32_t z, int32_t* h);
 static int32_t env_ground_c204(int32_t x, int32_t y, int32_t z) {
     int32_t h;
     if (chi_c204_d2_height(x, y, z, &h)) return h;
+    if (chi_c889_tanner_ground(x, y, z, &h)) return h;   /* C889 (#372): the tunnel road under our water (CHI_C889=1) */
     int ok;
     h = d1_mapheight(x, z, &ok);
     return ok ? h : (int32_t)0x80000000;
@@ -1156,6 +1158,13 @@ static int c245_test(void) { static int on = -1; if (on < 0) { const char* e = g
  * the cops' front sight distance of it); a state-4 record without a live cop slot pointing at its car (Driver 1's drop loop
  * walks the cop slots, never the records) is no pursuer at all. */
 static int c474_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C474"); v = e && *e == '1'; } return v; }
+/* C877 (#369 13.12.; CHI_C877, runtime, default OFF; =1 on): user 13.12. 'when Tanner is chased by the police on foot he
+ * can't get into the cars he normally could; it has to work' = Driver 2's rule again: ai.c:20-47 TannerCanEnterCar (called by
+ * pedest.c:3003 DeActivatePlayerPedestrian <- pedest.c:2713 on TRIANGLE, gated only by the mission flag gCantDrive) has no
+ * pursuit or felony test: CIV_AI / CUTSCENE cars without CONTROL_FLAG_COP / COP_SLEEPING, not flipped, |wheel_speed| < 3, range
+ * 2 x colBox.vx (cap 5000). On: the Q105 refusal below (user rule 08.11., beyond Driver 2) is skipped; cops stay locked
+ * (rec_is_patrol / C248), moving cars stay refused (the rules core's speed test), the chase music rule Q105 (2) is unchanged. */
+static int c877_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C877"); v = e && *e == '1'; } return v; }
 #define COP_SLOT_SZ   0x7A8u           /* cop slot: +0x1C mode, +0x44 hiddenTimer, +0x78C active, +0x798 dying, +0x7A0 close */
 #define COP_SLOTS     24               /* pursuit, +0x7A4 the car (record = car - 1). C88: the exe reads its slots from SLOT0 */
 static uint32_t cop_slot(int s) {      /* 0x800933D4 (24-slot array in mod memory, driver_chicago.c cop_slots_vblank) */
@@ -1332,6 +1341,9 @@ static void env_init(C204Env* e) {
     e->collide = env_collide; e->exit_blocked = env_exit_blocked;      /* (d) Driver 2's TannerCollision */
     e->door_zones = c245_on();
 }
+static int c886_now(void);                             /* C886 (#369) LEAVE CAR (block 'C886' below) */
+static int c886_moving(int k, const C204Car* c);
+static void c886_hud_reset(void);                     /* C886 r3 (CHI_C886_HUD) */
 static void cars_for_foot(const Block* b) {
     memset(s_cars, 0, sizeof s_cars);
     if (b->flags & F_PARKED) fill_car(&s_cars[PARK_CAR], PARK_CAR, C204_CAR_CIV, 1);
@@ -1347,6 +1359,9 @@ static void cars_for_foot(const Block* b) {
         }
         fill_car(&s_cars[id + 1], id + 1, cop ? C204_CAR_COP : C204_CAR_OTHER, 0);
     }
+    if (c886_now())                                       /* C886 (#369) LEAVE CAR: a left car still sliding / flying is not enterable */
+        for (int k = 1; k <= PARK_CAR; k++)
+            if (s_cars[k].kind == C204_CAR_CIV && b->empty[k] && c886_moving(k, &s_cars[k])) s_cars[k].kind = C204_CAR_OTHER;
 }
 
 /* ---- car 0 as Tanner's body, the stand-in ped ------------------------------------------------------------------ */
@@ -3745,6 +3760,7 @@ void c204_mission_start(void) {
         if (c419) { s_t_swapped = 0; s_t_m = -1; s_t_hdr = 0; memset(s_t_key, 0, sizeof s_t_key); }
     }
     c683_mission_start();                               /* C683 (#237): phase word back to 0 (only written with CHI_C683=1) */
+    c886_hud_reset();                                   /* C886 r3: Driver 1's level init sets its felony bar again */
     if (!c204_enabled()) return;
     rcs_load();
     tpk_load();                                         /* 1c: Driver 2's Tanner (once) */
@@ -4118,8 +4134,27 @@ static void left_mark(Block* b, int k, int on) {
 }
 
 /* GlobalTimeStep entry (after the AI dispatcher): the parked car joins the physics */
+/* C886 (#369) test aid CHI_C886_KICK=<file> (devtest only, never in a probe; like CHI_C595_SHOVE): 'vy wx wy wz frames' = car 0's
+ * linear y velocity (+0x44) and angular velocity (+0x4C / +0x50 / +0x54) set at this timestep entry for `frames` game frames while
+ * car 0 is the player's car (a jump / a roll for the LEAVE CAR proof runs; the runner's byte pokes are not atomic) */
+static void c886_kick(void) {
+    static int on = -1; static const char* f; static int32_t v[4], n;
+    if (on < 0) { f = getenv("CHI_C886_KICK"); on = f && *f ? 1 : 0; }
+    if (!on) return;
+    FILE* fp = fopen(f, "r");
+    if (fp) {
+        long a, b, c, d; int m;
+        if (fscanf(fp, "%ld %ld %ld %ld %d", &a, &b, &c, &d, &m) == 5) { v[0] = (int32_t)a; v[1] = (int32_t)b; v[2] = (int32_t)c; v[3] = (int32_t)d; n = m; }
+        fclose(fp); remove(f);
+    }
+    if (n > 0 && rdb(CAR0 + 3u) == 1u) {
+        wr(CAR0 + 0x44u, (uint32_t)v[0]); wr(CAR0 + 0x4Cu, (uint32_t)v[1]); wr(CAR0 + 0x50u, (uint32_t)v[2]); wr(CAR0 + 0x54u, (uint32_t)v[3]);
+        n--;
+    }
+}
 void c204_timestep(void) {
-    c683_timestep();                                      /* C683 (#237): Driver 2's wrecked-car pad lock (CHI_C683=1) */
+    c683_timestep();
+    c886_kick();                                          /* C886 (#369) test aid (CHI_C886_KICK only) */                                      /* C683 (#237): Driver 2's wrecked-car pad lock (CHI_C683=1) */
     if ((traffic_on() || (c226c_on() && leftcar_on())) && c204_enabled() && s_blk && s_rcs_ok && !s_bad) {   /* (g)/(i), C226c */
         Block b;
         blk_load(&b);
@@ -4390,8 +4425,121 @@ static uint32_t c683_word(void) {
     }
     return s_c683_w;
 }
+/* C886 LEAVE CAR (Infrastructure #369, 15.12.; user 15.12.: 'create a new cheat called LEAVE CAR - it lets you get out of the car
+ * at ANY time, doesnt matter if the player is speeding, jumping, getting chased, or upside down etc - basically AT ANY TIME and the
+ * player gets out. the chases dont need to stop'). Runtime CHI_C886 (default OFF, =1 on): the cheat-menu row (driver_chicago.c,
+ * after the last row) and this rule exist only with it; off = nothing read or written. Cheat word = SPD2 0x800933CC bit 0x10000
+ * (RAM: replays / rewind follow it like the other SPD2 cheats; never during the attract demo). Test aid CHI_C886_FORCE=1 = on
+ * without the menu.
+ * Driver 2's exit (REDRIVER2): handling.c:1121-1131 ProcessCarPad: UP + TRIANGLE -> unless ai.c:50-90 TannerStuckInCar(1) ->
+ * pedest.c:2777 ActivatePlayerPedestrian: wbody = colBox.vx + 90, the door side, else the other side (QuickBuildingCollision-
+ * Check / TannerCarCollisionCheck), pedest.c:2902 y = -130 - MapHeight = on the ground at that spot; PedGetOutCar; players.c:93
+ * ChangeCarPlayerToPed: the car -> CIV_AI, wheel_angle 0, THRUST_STOP, CTRL_EMPTY (= C204's c204_begin_exit / park_car /
+ * leave_taken / left_cars_step, unchanged).
+ * BEYOND DRIVER 2 (the user's rule; Driver 2 needs a stop): TannerStuckInCar is not asked (felony > 658 with the position known,
+ * |wheel speed| > 2, m11 <= 99 = on its side / roof, rear wheels in water); only lockAllTheDoors (a Driver 2 mission script) and
+ * the on-foot gate (onfoot_allowed: where on foot exists) stay. Also: the Q105 refusal on foot (C248) is off, and a car wrecked
+ * in a chase (C683 'stuck') lets him out instead of Driver 1's wreck end.
+ * The car keeps its motion: park_car / leave_taken copy the whole car incl. its velocities, then Driver 2's empty car (no thrust,
+ * all four wheels locked) skids, flies or tumbles out under Driver 1's physics. Tanner: on the ground (env_ground = MapHeight) at
+ * Driver 2's door spot or its other side, tested at his own height; when both are blocked, off the map / void, or their ground is
+ * far above the car, more spots around the car are tried (both sides x 2, behind, in front, the four corners, both sides x 3), dry
+ * ground first (then Driver 2's water rules: C770 drowning unless NO DROWNING); none -> no exit this frame (the next frame tries
+ * again while UP + TRIANGLE is held). A moving, flying or overturned car: no get-out animation (Tanner stands at once = the end of
+ * PedGetOutCar), else Driver 2's animation. Felony: Driver 2's (it stays with the car, 0 on foot); Driver 1's pursuit records stay
+ * and chase car 0 = Tanner. Host-only binding (M8: the same tests in guest code next to the C204 exit). */
+static int c886_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C886"); v = e && *e == '1'; } return v; }
+#define C886_SPD2     0x800933CCu
+#define C886_BIT      0x10000u
+#define C886_EXIT_END 14               /* tanner.c EXIT_FRAMES: PedGetOutCar's last frame */
+#define C886_AIR      300              /* car centre this far over its ground (Driver 1 units) = in the air */
+#define C886_ABOVE    600              /* a spot whose ground is this far above the car's centre is not below it */
+static int c886_now(void) {
+    if (!c886_on() || rd(0x80096844u) == 1u) return 0;   /* the attract demo: no cheat */
+    static int force = -1;
+    if (force < 0) { const char* e = getenv("CHI_C886_FORCE"); force = e && *e == '1'; }
+    return force || (rd(C886_SPD2) & C886_BIT) != 0u;
+}
+/* a car Tanner left: its wheels are locked (wheel speed 0) while it still slides or flies -> moving = body speed >= 3 << 12 (Driver 2's
+ * TannerCanEnterCar limit |FIXEDH(wheel_speed)| < 3, linear velocity in the same units) or its centre > C886_AIR over its ground */
+static int c886_moving(int k, const C204Car* c) {
+    uint32_t a = CAR_OF(k);
+    int64_t vx = rds(a + 0x40u), vy = rds(a + 0x44u), vz = rds(a + 0x48u);
+    int32_t g = env_ground(NULL, c->x, c->y, c->z);
+    return vx * vx + vy * vy + vz * vz >= (int64_t)(3 << 12) * (3 << 12) || g == (int32_t)0x80000000 || c->y - g > C886_AIR;
+}
+/* Tanner out of car 0 (s_cars[0] filled): 1 = placed (t set up for PedGetOutCar, *inst = no animation), 0 = no free spot */
+static int c886_exit(C204Tanner* t, const C204Env* e, int* inst) {
+    static const int8_t k[12][2] = { { 1, 0 }, { -1, 0 }, { 2, 0 }, { -2, 0 }, { 0, -1 }, { 0, 1 },
+                                     { 1, -1 }, { -1, -1 }, { 1, 1 }, { -1, 1 }, { 3, 0 }, { -3, 0 } };   /* (side, length) units */
+    const C204Car* c = &s_cars[0];
+    C204Env e2 = *e;
+    e2.exit_blocked = NULL;
+    c204_begin_exit(t, &e2, 0);                          /* Driver 2's fresh ped + SetupGetOutCar (the spot is chosen below) */
+    int32_t pel = 130 * SCALE / 100, w = c->half_w + 90 * SCALE / 100, l = c->half_l + 90 * SCALE / 100;
+    int d = c->dir & 4095;
+    int32_t sn = s_rcs[d * 2], cs = s_rcs[d * 2 + 1];
+    int32_t g0 = env_ground(NULL, c->x, c->y, c->z), above = g0 == (int32_t)0x80000000 ? 99999 : c->y - g0;
+    int32_t ws = (c->wheel_speed + 2048) >> 12;
+    *inst = ws > 2 || ws < -2 || c->m11 <= 99 || above > C886_AIR;
+    for (int pass = 0; pass < 3; pass++)                  /* 0: dry at the car's own ground level, 1: dry, 2: water too */
+        for (int i = 0; i < 12; i++) {
+            int64_t s = (int64_t)k[i][0] * w, f = (int64_t)k[i][1] * l;
+            int32_t px = c->x + (int32_t)((-s * cs + f * sn) >> 12), pz = c->z + (int32_t)((s * sn + f * cs) >> 12);
+            int32_t g = env_ground(NULL, px, c->y, pz);
+            if (g == (int32_t)0x80000000 || env_blocked(NULL, px, c->y, pz) || g > c->y + C886_ABOVE) continue;
+            if (pass < 2 && env_deep(NULL, px, g + pel, pz)) continue;
+            if (!pass && g0 != (int32_t)0x80000000 && (g - g0 > 400 || g0 - g > 400)) continue;
+            if (env_exit_blocked(NULL, px, g + pel, pz, (int16_t)d)) continue;
+            t->x = px; t->z = pz; t->y = g + pel;
+            t->exit_side = (c204_s16)(k[i][0] < 0);
+            t->dir = (c204_s16)((int64_t)cs * (c->x - px) - (int64_t)sn * (c->z - pz) + 0x800 > -1 ? d - 1024 : d + 1024);   /* SetupGetOutCar */
+            if (*inst) t->frame = C886_EXIT_END;
+            if (logging())
+                fprintf(stdout, "driver.personal: C886 f%u LEAVE CAR: spot %d (side %d, length %d)%s at %d %d %d, car at %d %d %d speed %d m11 %d "
+                                "above ground %d vy %d -> %s\n", (unsigned)rd(FRAME_CTR), i, k[i][0], k[i][1], pass == 2 ? " (water)" : pass ? " (other level)" : "",
+                        (int)px, (int)t->y, (int)pz, (int)c->x, (int)c->y, (int)c->z, (int)ws, (int)c->m11, (int)above,
+                        (int)rds(CAR0 + 0x44u), *inst ? "out at once" : "Driver 2's get-out animation");
+            return 1;
+        }
+    if (logging())
+        fprintf(stdout, "driver.personal: C886 f%u LEAVE CAR: no free spot around the car at %d %d %d (above ground %d), tries again\n",
+                (unsigned)rd(FRAME_CTR), (int)c->x, (int)c->y, (int)c->z, (int)above);
+    return 0;
+}
+/* C886 r3 (#369, user 16.12.: 'lets not have a felony bar meter for tanner on foot'): CHI_C886_HUD (runtime, default OFF, independent of
+ * CHI_C886: every on-foot spell, LEAVE CAR or the normal exit, Driver 1 and Driver 2 cities). Driver 1's felony bar = the PERCENTAGE_BAR
+ * 0x800BE998 (FUN_800542CC; bar + its 'Felony' label), +0x18 active: 0 on every frame Tanner is on foot (as C386 does for Driver 2's
+ * tail missions); in a car the level's own value is remembered every frame and written back on the first frame in a car again (also
+ * after a rewind into an on-foot state: the remembered in-car value of this level). The Damage bar is untouched.
+ * BEYOND DRIVER 2: Driver 2 keeps both bars on foot (overlay.c:717-726 DisplayOverlays draws FelonyBar / PlayerDamageBar whatever the
+ * player type; main.c:2130-2135 FelonyBar.position = the pedestrian felony, main.c:2196-2198 PlayerDamageBar.position = 0 for a
+ * non-car player = an empty Damage bar). Host-only binding (M8: one guest store in the same frame hook). */
+static int c886_hud_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C886_HUD"); v = e && *e == '1'; } return v; }
+#define C886_FELBAR 0x800BE998u
+static int s_c886_hid = 0;                 /* 1 = we hid it (on foot) */
+static int64_t s_c886_save = -1;           /* the level's in-car +0x18 (-1 = not seen yet this level) */
+static void c886_hud_reset(void) { s_c886_hid = 0; s_c886_save = -1; }
+static void c886_hud(int on_foot) {
+    if (!c886_hud_on()) return;
+    uint32_t a = rd(C886_FELBAR + 0x18u);
+    if (on_foot) {
+        if (s_c886_save < 0) s_c886_save = a;                  /* a level that starts on foot: Driver 1's init value */
+        if (a) wr(C886_FELBAR + 0x18u, 0u);
+        if (!s_c886_hid && logging()) fprintf(stdout, "driver.personal: C886 f%u felony bar hidden on foot (was %u)\n", (unsigned)rd(FRAME_CTR), (unsigned)a);
+        s_c886_hid = 1;
+    } else if (s_c886_hid) {
+        uint32_t v = s_c886_save < 0 ? 1u : (uint32_t)s_c886_save;
+        if (a != v) wr(C886_FELBAR + 0x18u, v);
+        if (logging()) fprintf(stdout, "driver.personal: C886 f%u in a car: felony bar back (%u)\n", (unsigned)rd(FRAME_CTR), (unsigned)v);
+        s_c886_hid = 0;
+    } else {
+        s_c886_save = a;                                       /* in a car, not hidden by us: the level's own value */
+    }
+}
 static int c683_may_leave(void) { return s_c683_w && c683_active() && rd(C683_PH) == 2u; }
 static int c683_stuck_with(int32_t felony, int32_t known) {   /* Driver 2 ai.c TannerStuckInCar(0, player) for car 0 */
+    if (c886_now()) return s_u2_doors;                  /* C886 (#369) LEAVE CAR: only a mission's locked doors keep him in */
     return c204_stuck_in_car(0, felony, known >= 1, sea_at(rds(CAR0 + 0x18u), rds(CAR0 + 0x20u)), 0, rdh(CAR0 + 0xCu), s_u2_doors);
 }
 static int c683_stuck(void) { return c683_stuck_with(rds(FELONY), rds(PURSUIT)); }
@@ -4660,6 +4808,7 @@ void c204_post_physics(void) {
                     (int)(rd(CAM_YAW) & 4095u), (int)rds(CAM_CURD), (int)rds(CAM_HEIGHT));
     }
     c384_frame(b.magic == C204_MAGIC && (b.flags & F_FOOT) && b.t.state != C204_ST_GETIN && b.t.state != C204_ST_GETOUT);
+    c886_hud(b.magic == C204_MAGIC && (b.flags & F_FOOT) != 0);   /* C886 r3 (CHI_C886_HUD): no felony bar on foot */
     C204Env e;
     env_init(&e);
     uint32_t pad = rd(PAD_REC) & 0xFFFFu;
@@ -4722,12 +4871,19 @@ void c204_post_physics(void) {
                                       rdh(CAR0 + 0xCu), !onfoot_allowed() || s_u2_doors);
         if (logging()) fprintf(stdout, "driver.personal: C204 f%u exit request: stuck %d (felony %d pursuit %d speed %d m11 %d ride %d)\n",
                                (unsigned)fc, stuck, (int)rds(FELONY), (int)rds(PURSUIT), (int)rds(CAR0 + 0x104u), (int)rdh(CAR0 + 0xCu), onfoot_allowed());
+        int c886 = c886_now(), c886_inst = 0;            /* C886 (#369) LEAVE CAR: out at ANY time (user rule, beyond Driver 2) */
+        if (stuck && c886) {
+            int st2 = !onfoot_allowed() || s_u2_doors;
+            if (logging()) fprintf(stdout, "driver.personal: C886 f%u LEAVE CAR: TannerStuckInCar ignored%s\n", (unsigned)fc,
+                                   st2 ? ", but no on foot here / doors locked by the mission" : "");
+            stuck = st2;
+        }
         if (stuck) return;
         cars_for_foot(&b);                               /* (d) the exit point is tested against the other cars too */
         fill_car(&s_cars[0], 0, C204_CAR_OTHER, 0);
         s_coll_car0 = 1; s_coll_parked = c347_on() && (b.flags & F_PARKED) != 0;   /* C347 (1): the own empty car counts */
         s_c347_n = 0; s_c347_why[0] = s_c347_why[1] = -1;
-        int c347_ok = c204_begin_exit(&b.t, &e, 0);
+        int c347_ok = c886 ? c886_exit(&b.t, &e, &c886_inst) : c204_begin_exit(&b.t, &e, 0);   /* C886: its own spot search */
         if (logging()) fprintf(stdout, "driver.personal: C347 f%u exit sides: door side %s, other side %s -> %s\n", (unsigned)fc,
                                s_c347_why[0] == 1 ? "wall" : s_c347_why[0] == 2 ? "car" : s_c347_why[0] == 0 ? "free" : "-",
                                s_c347_why[1] == 1 ? "wall" : s_c347_why[1] == 2 ? "car" : s_c347_why[1] == 0 ? "free" : "-",
@@ -4833,7 +4989,7 @@ void c204_post_physics(void) {
         prev_tri = tri;
     }
     c474_diag(&b, fc, 0);
-    if (c248_on() && (pad & C204_PAD_ACTION) && b.t.state != C204_ST_GETIN && b.t.state != C204_ST_GETOUT && chase_on_tanner(&b)) {
+    if (c248_on() && !c877_on() && !c886_now() && (pad & C204_PAD_ACTION) && b.t.state != C204_ST_GETIN && b.t.state != C204_ST_GETOUT && chase_on_tanner(&b)) {
         static uint32_t refused_f;                       /* Q105: no car while the cops chase him (user rule beyond Driver 2) */
         if (logging() && fc != refused_f + 1u) {
             fprintf(stdout, "driver.personal: C248 f%u TRIANGLE refused: a pursuit is on (position known %d)\n", (unsigned)fc, (int)rds(PURSUIT));

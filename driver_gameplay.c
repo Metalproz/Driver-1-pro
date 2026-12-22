@@ -233,11 +233,52 @@ static void c209_log(const char* fmt, ...) {
 #define C310_LATE_UP 10
 static int s_c310_late3 = -1;                            /* late share (%) of the game frames in the last 3 s */
 static uint32_t s_c310_fc, s_c310_lc;                    /* game frames / late frames (>= 3 vblanks) this second */
+static int s_c310_f3 = -1;                               /* C871B=2: game frames in the last 3 s */
 static int c310_oc_on(void) {
     static int v = -1;
     if (v < 0) { const char* e = getenv("CHI_C310_OC"); v = e && e[0] == '1'; }
     return v;
 }
+/* C871B (Infrastructure #357, 13.12., user decision C871 'keep speed, drop frames'; CHI_C871B=1, default OFF): with CHI_C310_OC
+ * the guard kept an Uncap ceiling the host could not run (user probe 78, Rio Survival + NIGHTMARE pile: CPU 825 %, emulation
+ * 59-70 % for 15+ s, 'ceiling kept'): game time, sound and timers then ran at 60-70 % speed. Now (1) a 3-s emulation average
+ * below C871B_EMU % is a miss even with frames on time (the C189 / C209 cut to the speed the host sustained, back-off as before)
+ * and such seconds no longer store the speed as 'held'; (2) C310's late-frame climb needs full emulation speed (3-s average
+ * >= 97 %) and stops one step below a failing speed during its back-off. Hitches (C202 / C202b) are unchanged. Frames get
+ * late instead (the FPS dips, as on a PS1); Driver 1's game time is per game frame, so the game timer follows the FPS (as on
+ * a PS1) while sound stays real-time. Host-only (M8 list: no overclock on a PS1). */
+#define C871B_EMU 95
+static int c871b_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C871B"); v = e && e[0] == '1'; }
+    return v;
+}
+/* C871B=2 (Infrastructure #360, 15.12., Strategy: the laptop's S0j rows with C871B=1 ran 20-21 fps where probe 78 ran 27-29): on this
+ * laptop a vblank costs ~8-13 ms of host work on its own, so a higher ceiling (2 vblanks per game frame instead of 3-4) gives MORE game
+ * frames per second even when the emulation % (vblanks per second) drops to 80-95 %; Driver 1's game time runs per game frame, so the
+ * game itself is faster there. Rule (1) / (2) of C871B=1 judged such climbs by the emulation % and cut them. Now: probe 78's rules
+ * (C871B off) + an emulation floor (80 %, CHI_C871B_FLOOR) + every C310 climb checked by its effect: after 3 measured seconds at the
+ * new ceiling (1 when it ran at >= 97 % emulation: the next climb may follow at once) it goes back one step, and that speed counts as failing (C189 back-off; C310
+ * climbs stop one step below it meanwhile), when the emulation fell below the floor or fewer game frames ran than in the 3 s before
+ * the climb by more than CHI_C871B_DROP % (test knob, default off: in the laptop traces the chase scene changes the frame cost by 30-40 % within seconds, so a 3-s frame count reverted good climbs); a 'ceiling kept' (frames on time) below the floor is a miss, cut toward the floor (cur x a3 / floor).
+ * The runaway (probe 78: 1000 % at 60-70 % emulation) stops at the floor; above it the laptop climbs as in probe 78. */
+static int c871e_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C871B"); v = e && e[0] == '2'; }
+    return v;
+}
+static int c871e_floor(void) {                           /* emulation % below which sound / vblank timing count as too slow */
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C871B_FLOOR"); v = e ? atoi(e) : 80; if (v < 50 || v > 97) v = 80; }
+    return v;
+}
+static int c871e_drop(void) {                            /* a climb whose 3 s ran this % fewer game frames goes back */
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C871B_DROP"); v = e ? atoi(e) : 100; if (v < 0 || v > 100) v = 100; }
+    return v;
+}
+static int s_c871e_pend, s_c871e_from, s_c871e_g0;       /* a climb waiting for its verdict: ceiling before, frames before */
+static int s_c871e_fast;                                 /* the last climb kept full emulation speed: the next may follow at once */
 /* C447 (2): repeated hitches -> C310 keep / climb (see overclock_guard), default OFF */
 static int c447_hitch_on(void) {
     static int v = -1;
@@ -249,6 +290,7 @@ static void c310_second(void) {                          /* once per guard secon
     f[n % 3u] = s_c310_fc; l[n % 3u] = s_c310_lc; n++; s_c310_fc = s_c310_lc = 0;
     uint32_t sf = f[0] + f[1] + f[2], sl = l[0] + l[1] + l[2];
     s_c310_late3 = n >= 3u && sf >= 20u ? (int)(sl * 100u / sf) : -1;
+    s_c310_f3 = n >= 3u ? (int)sf : -1;
 }
 #ifdef _WIN32
 __declspec(dllimport) int __stdcall QueryThreadCycleTime(void* thread, unsigned long long* cycles);
@@ -325,8 +367,28 @@ static uint32_t c201_fnv(const char* a, const char* b) {
  * machine's learnt CPU speed and every other setup line lost (back to 100 % + exploring). CHI_C461=1: written to <file>.tmp,
  * then swapped in (remove + rename); c189_init reads the .tmp when the main file is missing (a cut between the two). */
 static int c461_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C461"); v = e && *e == '1'; } return v; }
+int c872_on(void);                                       /* C872 (#360): chicago/c872/c872_hostio.c, CHI_C872 */
+int c872_write_async(const char* path, const char* data, size_t n);
+int c872_take_tmp(const char* path, char* tmp, size_t tn, int (*valid)(const char* text));   /* C881 */
+int c872_remove_after(const char* path, const char* old);
+static int c881_oc_valid(const char* t) {                 /* C881: a whole oc_host text (v2 or v1), ending in a newline */
+    size_t n = strlen(t);
+    return n && t[n - 1] == '\n' && ((!strncmp(t, "c201 v2", 7) && strstr(t, "\nhw=")) || !strncmp(t, "ok=", 3));
+}
 static void c189_save(void) {
     if (!s_c189_path[0] || s_c189_ro) return;
+    if (c872_on()) {                                      /* C872: the rewrite goes to the background writer (OneDrive) */
+        static char buf[8192]; int n = 0, m;
+        if (s_c201 > 0) {
+            n = snprintf(buf, sizeof(buf), "c201 v2\nhw=%08x exe=%08x ok=%d fail=%d wait=%u explore=%u # %s\n", (unsigned)s_c201_hw,
+                         (unsigned)s_c201_exe, s_c189_ok, s_c189_fail, (unsigned)s_c189_fail_s, (unsigned)s_c189_explore, s_c201_desc);
+            for (int i = 0; i < s_c201_nrest && n > 0 && n < (int)sizeof(buf); i++)
+                if ((m = snprintf(buf + n, sizeof(buf) - (size_t)n, "%s\n", s_c201_rest[i])) > 0) n += m;
+        } else
+            n = snprintf(buf, sizeof(buf), "ok=%d fail=%d wait=%u explore=%u\n", s_c189_ok, s_c189_fail, (unsigned)s_c189_fail_s,
+                         (unsigned)s_c189_explore);
+        if (n > 0 && n < (int)sizeof(buf) && c872_write_async(s_c189_path, buf, (size_t)n)) return;
+    }
     char tmp[sizeof(s_c189_path) + 8];
     snprintf(tmp, sizeof(tmp), "%s.tmp", s_c189_path);
     FILE* f = fopen(c461_on() ? tmp : s_c189_path, "w");
@@ -355,6 +417,7 @@ static void c189_save(void) {
  * Strategy pre-approved); CHI_C632=0: the PC-named file exactly as before.
  * Host-only (no overclock on a PS1; nothing for M8). */
 static char s_c632_old[128];                            /* old file to read when its rename failed */
+static char s_c881_old[128];                            /* C881: PC-named file beside the new one: removed after its next write */
 static int c632_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C632"); v = !(e && *e == '0'); } return v; }
 static int c632_exists(const char* p) { FILE* f = fopen(p, "rb"); if (!f) return 0; fclose(f); return 1; }
 static void c632_path(const char* nm) {
@@ -364,8 +427,10 @@ static void c632_path(const char* nm) {
     snprintf(old, sizeof(old), "oc_host_%s.txt", nm);
     snprintf(oldtmp, sizeof(oldtmp), "%s.tmp", old);
     snprintf(newtmp, sizeof(newtmp), "%s.tmp", s_c189_path);
-    if (strcmp(old, s_c189_path) == 0 || c632_exists(s_c189_path) || c632_exists(newtmp)) return;
+    if (strcmp(old, s_c189_path) == 0) return;
     int had = c632_exists(old), hadtmp = c632_exists(oldtmp), moved = 0;
+    if (c872_on() && (had || hadtmp)) snprintf(s_c881_old, sizeof(s_c881_old), "%s", old);   /* C881 (also one an earlier session left) */
+    if (c632_exists(s_c189_path) || c632_exists(newtmp)) return;
     if (!had && !hadtmp) return;
     if (had) {
         if (rename(old, s_c189_path) == 0) moved++;
@@ -393,7 +458,8 @@ static void c189_init(void) {
     name[n] = 0;
     if (c632_on()) c632_path(n ? name : "host");          /* C632: oc_host_<hash>.txt, old PC-named file migrated */
     else snprintf(s_c189_path, sizeof(s_c189_path), "oc_host_%s.txt", n ? name : "host");
-    FILE* f = fopen(s_c189_path, "r");
+    char ctmp[sizeof(s_c189_path) + 8];                   /* C881: a newer text whose swap never got through */
+    FILE* f = fopen(c872_take_tmp(s_c189_path, ctmp, sizeof(ctmp), c881_oc_valid) ? ctmp : s_c189_path, "r");
     if (!f && c461_on()) {                                /* C461: a save cut between remove and rename */
         char tmp[sizeof(s_c189_path) + 8];
         snprintf(tmp, sizeof(tmp), "%s.tmp", s_c189_path);
@@ -467,6 +533,12 @@ static void c189_init(void) {
         c209_log("start at CPU %d %% (failing %d %%, back-off %u s, %s); setup %s; Uncap %s, Extra draw %s", s_c189_ok,
                  s_c189_fail, (unsigned)s_c189_fail_s, how, s_c201 > 0 ? s_c201_desc : "-", s_uncap_on ? "on" : "off",
                  s_xd_pct ? "on" : "off");
+    /* C881: with the background writer the new file does not exist yet here: the writer removes the old one after the write */
+    if (s_c881_old[0] && !s_c189_ro) {
+        char ot[sizeof(s_c881_old) + 8];
+        snprintf(ot, sizeof(ot), "%s.tmp", s_c881_old);
+        if ((c632_exists(s_c881_old) || c632_exists(ot)) && c872_remove_after(s_c189_path, s_c881_old)) s_c632_old[0] = 0;
+    }
     if (s_c201 > 0) c189_save();                         /* the setup line exists from the start */
     if (s_c632_old[0] && c632_exists(s_c189_path)) {     /* C632: the new file is in place -> the old one may go */
         int rm = remove(s_c632_old) == 0;
@@ -474,6 +546,21 @@ static void c189_init(void) {
                 rm ? "removed" : "could not be removed (kept)", s_c189_path);
         s_c632_old[0] = 0;
     }
+}
+/* C310's two verdicts with C871B's limits, in one place (C881): C447's hitch rule asks them before it lifts a hitch, so a
+ * repeated hitch can never fall through to the miss cut. */
+static int c310_climbs(int a3, int measured) {            /* (2) late frames at the ceiling that runs: raise it */
+    /* C871B (2); measured = a3 is a real 3-s average: every climb (and cut / hitch) restarts it and it reads 100 until 3 new
+     * seconds are in, so without this the next climbs came every second whatever the host did (unit: 70 % emulation, 30 %
+     * late frames: 300 -> 1000 %) */
+    return c310_oc_on() && s_c310_late3 >= C310_LATE_UP && s_oc_cap < OC_MAX && s_oc_cur >= s_oc_cap &&
+           !(c871b_on() && (!measured || a3 < 97 || (s_c189_fail && s_oc_cap + 25 >= s_c189_fail))) &&
+           !(c871e_on() && ((!measured && !s_c871e_fast) || s_c871e_pend || s_c310_f3 < 0 || (s_c189_fail && s_oc_cap + 25 >= s_c189_fail)));
+}
+static int c310_keeps(int a3) {                           /* (1) short host, frames on time: keep it */
+    return c310_oc_on() && a3 < 97 && s_oc_cur > 100 && s_c310_late3 >= 0 && s_c310_late3 < C310_LATE_UP &&
+           !(c871b_on() && a3 < C871B_EMU) &&                                                 /* C871B (1) */
+           !(c871e_on() && a3 < c871e_floor());                                               /* C871B=2: floor */
 }
 static void overclock_guard(int menu) {
     static uint32_t last_upd, good, menu_seen, hold, probe, vn, need = 10u, short_logged, warm;
@@ -545,8 +632,8 @@ static void overclock_guard(int menu) {
             if (!hitch) { if (nr >= 3u && !warming) hitch_run = 0; }
             else if (++hitch_run >= 3u) {
                 hitch_run = 0;
-                int climb = s_c310_late3 >= C310_LATE_UP && s_oc_cap < OC_MAX && s_oc_cur >= s_oc_cap;
-                if (c310_oc_on() && s_c310_late3 >= 0 && (s_c310_late3 < C310_LATE_UP || climb)) {
+                int climb = c310_climbs(a3, c871e_on() ? nr >= 3u : 1);   /* C881: with C871B's limits (else: the miss cut) */
+                if (climb || c310_keeps(a3)) {
                     hitch = 0;
                     c209_log("3 hitch verdicts in a row (emulation %d %%, thread busy %d %%, %d %% late): C310 %s (C447)", a3,
                              busy3, s_c310_late3, climb ? "climb" : "keep");
@@ -560,6 +647,22 @@ static void overclock_guard(int menu) {
             hitch = 0; hitch_run = 0;
             c209_log("3 hitch verdicts in a row (emulation %d %%, thread busy %d %%): counted as a miss", a3, busy3);
         }
+        int c871e_back = 0;
+        if (c871e_on() && s_c871e_pend && !hitch && !warming &&
+            (nr >= 3u || (nr == 1u && r[0] >= 97))) {   /* C871B=2: the last climb's verdict (1 s when at full speed) */
+            int g = s_c310_f3, up = s_oc_cap;
+            s_c871e_pend = 0; s_c871e_fast = nr < 3u;
+            if (nr >= 3u && a3 < 97 && (a3 < c871e_floor() || g < 0 || g * 100 < s_c871e_g0 * (100 - c871e_drop())) && s_oc_cur >= s_oc_cap) {
+                if (s_c189_fail == up) s_c189_fail_s = s_c189_fail_s * 2u > 600u ? 600u : s_c189_fail_s * 2u;
+                s_c189_fail = up; fail_age = 0;
+                s_oc_cap = s_c871e_from; nr = 0; up_run = 0; dirty = 1; c871e_back = 1; s_c871e_fast = 0;
+                fprintf(stdout, "driver.personal: CPU %d %% ran %d game frames in 3 s (emulation %d %%), %d at %d %%: back to %d %% (C871B effect, retry after %u s)\n",
+                        up, g, a3, s_c871e_g0, s_c871e_from, s_oc_cap, (unsigned)s_c189_fail_s);
+                c209_log("C871B effect: CPU %d %%: %d game frames in 3 s (emulation %d %%) vs %d at %d %%: back to %d %%", up, g, a3,
+                         s_c871e_g0, s_c871e_from, s_oc_cap);
+            } else
+                c209_log("C871B effect: CPU %d %% kept (%d game frames in 3 s vs %d, emulation %d %%)", up, g, s_c871e_g0, nr >= 3u ? a3 : 97);
+        }
         if (hitch) {
             static uint32_t hitch_logged;
             if (hitch_logged < 20u) {
@@ -570,8 +673,11 @@ static void overclock_guard(int menu) {
                                         a3, s_oc_cur, idle3, max3, busy3);
             }
             nr = 0; up_run = 0;
-        } else if (c310_oc_on() && !warming && s_c310_late3 >= C310_LATE_UP && s_oc_cap < OC_MAX && s_oc_cur >= s_oc_cap) {
+        } else if (c871e_on() && (s_c871e_pend || c871e_back)) {
+            up_run = 0;                                   /* C871B=2: a climb waits for its verdict / just went back */
+        } else if (!warming && c310_climbs(a3, nr >= 3u)) {
             /* C310 (2): frames late at the ceiling that runs = the guest needs more speed, whatever the vblank rate */
+            if (c871e_on()) { s_c871e_pend = 1; s_c871e_from = s_oc_cap; s_c871e_g0 = s_c310_f3; s_c871e_fast = 0; }
             if (s_c189_fail && s_c189_fail <= s_oc_cap + 25) { s_c189_fail = 0; fail_age = 0; }
             s_oc_cap = s_oc_cap + 25 > OC_MAX ? OC_MAX : s_oc_cap + 25;
             nr = 0; up_run = 0; dirty = 1;
@@ -582,7 +688,7 @@ static void overclock_guard(int menu) {
                         s_c310_late3, s_oc_cur, a3, s_oc_cap);
                 c209_log("C310 climb: %d %% late frames at CPU %d %% (emulation %d %%): ceiling %d %%", s_c310_late3, s_oc_cur, a3, s_oc_cap);
             }
-        } else if (c310_oc_on() && !warming && a3 < 97 && s_oc_cur > 100 && s_c310_late3 >= 0 && s_c310_late3 < C310_LATE_UP) {
+        } else if (!warming && c310_keeps(a3)) {
             /* C310 (1): the host is short but the frames are on time: a lower ceiling would only make them late */
             static uint32_t keep_logged;
             if (keep_logged < 20u) {
@@ -591,15 +697,32 @@ static void overclock_guard(int menu) {
                         a3, s_oc_cur, s_c310_late3, busy3);
                 c209_log("C310 keep: emulation %d %% at CPU %d %%, %d %% late frames, thread busy %d %%: ceiling kept", a3, s_oc_cur, s_c310_late3, busy3);
             }
-            if (s_oc_cur > s_c189_held) s_c189_held = s_oc_cur;   /* frames on time here: the next session starts here */
-            if (s_c189_held > s_c189_ok) { s_c189_ok = s_c189_held; dirty = 1; }
+            if (!c871b_on()) {                                    /* C871B (1): a short host stores no 'held' speed */
+                if (s_oc_cur > s_c189_held) s_c189_held = s_oc_cur;   /* frames on time here: the next session starts here */
+                if (s_c189_held > s_c189_ok) { s_c189_ok = s_c189_held; dirty = 1; }
+            }
             nr = 0; up_run = 0;
+        } else if (!warming && c871e_on() && a3 >= c871e_floor() && a3 < 97 && s_c310_late3 >= C310_LATE_UP) {
+            up_run = 0;                                   /* C871B=2: late frames, no climb allowed now, above the floor: hold */
+        } else if (!warming && c871b_on() && a3 >= C871B_EMU && a3 < 97 && s_oc_cur > 100) {
+            /* C881: 95-96 % with late frames is no miss under C871B (only < 95 % cuts) and no reason to climb: hold */
+            static uint32_t hold_logged;
+            if (hold_logged < 20u) {
+                hold_logged++;
+                c209_log("C871B hold: emulation %d %% at CPU %d %%, %d %% late frames: ceiling %d %% kept", a3, s_oc_cur,
+                         s_c310_late3, s_oc_cap);
+            }
+            up_run = 0;
         } else if (!warming && a3 < 97 && s_oc_cur > 100) {
             if (s_c189_fail == s_oc_cur) s_c189_fail_s = s_c189_fail_s * 2u > 600u ? 600u : s_c189_fail_s * 2u;
             s_c189_fail = s_oc_cur; fail_age = 0;
             int to = a3 < 90 ? s_oc_cur / 2 / 25 * 25 : s_oc_cur - 25;
             if (c209_on()) {                              /* C209: the speed the host just sustained, not half */
                 to = s_oc_cur * (a3 - 3) / 100 / 25 * 25;
+                if (to > s_oc_cur - 25) to = s_oc_cur - 25;
+            }
+            if (c871e_on()) {                             /* C871B=2: toward the floor (emulation ~ 1 / speed when short) */
+                to = s_oc_cur * a3 / c871e_floor() / 25 * 25;
                 if (to > s_oc_cur - 25) to = s_oc_cur - 25;
             }
             if (s_c189_held < s_oc_cur && to < s_c189_held) to = s_c189_held;   /* the last speed that held */
@@ -1764,6 +1887,46 @@ static void c610_vblank(int xd) {
     for (uint32_t i = 0; i < 3u; i++) psx_mod_write_code_word(0x8002C714u + 4u * i, to[i]);
     fprintf(stdout, "driver.personal: C610 draw_trees depth test %s\n", want ? (d2c ? "on (Extra draw, Driver 2 city)" : "on (Extra draw, Driver 1 city)") : "off (Driver 1 words)");
 }
+/* C887 (Infrastructure #360, 16.12., user probe 80 SF Survival 191956 / 192001: 'empty gaps in between the street, basically
+ * not being connected for what is considered far distance (in the mod) and its normal distance render'): with Extra draw the
+ * ground and road TILES stopped at a camera axis offset of 32767 (C217's 16-bit cut: Driver 1's tile transform 0x8002680C /
+ * 0x80026794 loads the object - camera offset into the GTE's 16-bit IR and reads the SATURATED IR back as the translation)
+ * while plain buildings / hills / hedges take C283 / C546's halved-offset FAR path out to the window edge (39-42k): from a
+ * raised view the street ended in a straight line ~33k ahead with sky dome between it and the far objects. CHI_C887=1 (runtime,
+ * default OFF; only while Extra draw owns the window = XWRAP set and FARW = 1): (1) C283W's mask (0x80093D38 ori) no longer
+ * keeps tiles (0x400 / 0x80) on C217's axis cut; (2) both tile setups share one rewritten body: |x| + |z| >= 0x7000 -> offset
+ * halved into IR, MVMVA, translation = unsaturated MAC1..3 x 2 (exact to one unit, C546's rule); nearer tiles bit for bit as
+ * Driver 1 (MAC == IR, shift 0). Words generated by devtest/infra373/c887/gen_words.py. Extra draw off / switch off = Driver 1's
+ * words. Host-only switch of 55 code words (M8: the same words as an exe group). */
+/* generated by devtest/infra373/c887/gen_words.py */
+static const uint32_t c887_d1[54] = {
+    0x8C880000u, 0x8C890004u, 0x8C8A0008u, 0x484BA800u, 0x484CB000u, 0x484DB800u, 0x010B4022u, 0x012C4822u, 0x014D5022u,
+    0x48884800u, 0x48895000u, 0x488A5800u, 0x8CA80000u, 0x8CA90004u, 0x4A4DE012u, 0x8CAA0008u, 0x48C80000u, 0x8CAB000Cu,
+    0x48C90800u, 0x8CAC0010u, 0x48CA1000u, 0x48CB1800u, 0x48CC2000u, 0x48084800u, 0x48095000u, 0x48025800u, 0x48C82800u,
+    0x48C93000u, 0x03E00008u, 0x48C23800u, 0x8C880000u, 0x8C890004u, 0x8C8A0008u, 0x484BA800u, 0x484CB000u, 0x484DB800u,
+    0x010B4022u, 0x012C4822u, 0x014D5022u, 0x48884800u, 0x48895000u, 0x488A5800u, 0x00000000u, 0x00000000u, 0x4A4DE012u,
+    0x00000000u, 0x00000000u, 0x48084800u, 0x48095000u, 0x48025800u, 0x48C82800u, 0x48C93000u, 0x03E00008u, 0x48C23800u };
+static const uint32_t c887_far[54] = {
+    0x8CAB0000u, 0x8CAC0004u, 0x8CAD0008u, 0x8CAE000Cu, 0x8CAF0010u, 0x48CB0000u, 0x48CC0800u, 0x48CD1000u, 0x48CE1800u,
+    0x48CF2000u, 0x8C880000u, 0x8C890004u, 0x8C8A0008u, 0x484BA800u, 0x484CB000u, 0x484DB800u, 0x010B4023u, 0x012C4823u,
+    0x014D5023u, 0x000877C3u, 0x010E7826u, 0x01EE7823u, 0x000A77C3u, 0x014EC026u, 0x030EC023u, 0x01F87821u, 0x2DEE7000u,
+    0x39CE0001u, 0x08009A05u, 0x01C84007u, 0x080099EFu, 0x00000000u, 0x01C94807u, 0x01CA5007u, 0x48884800u, 0x48895000u,
+    0x488A5800u, 0x4A4DE012u, 0x4808C800u, 0x4809D000u, 0x4802D800u, 0x01C84004u, 0x01C94804u, 0x01C21004u, 0x48C82800u,
+    0x48C93000u, 0x03E00008u, 0x48C23800u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u, 0x00000000u };
+static int c887_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C887"); v = e && *e == '1'; } return v; }
+static void c887_vblank(int xd) {
+    if (!c887_on()) return;
+    const uint32_t MASKW = 0x80093D38u, MASK_D1 = 0x3718448Cu, MASK_T = 0x3718400Cu;   /* ori t8, t8, 0x448C / tiles exempt */
+    int want = xd && psx_mod_read_word(C217_XWRAP) == 0xFFFFFFFFu && psx_mod_read_word(0x800939E8u) == 1u;
+    const uint32_t* from = want ? c887_d1 : c887_far; const uint32_t* to = want ? c887_far : c887_d1;
+    int body = 1;
+    for (uint32_t k = 0; k < 54u; k++) if (psx_mod_read_word(0x80026794u + 4u * k) != from[k]) { body = 0; break; }
+    if (body) for (uint32_t k = 0; k < 54u; k++) psx_mod_write_code_word(0x80026794u + 4u * k, to[k]);
+    uint32_t mw = psx_mod_read_word(MASKW), mto = want ? MASK_T : MASK_D1;
+    int mask = mw == (want ? MASK_D1 : MASK_T);
+    if (mask) psx_mod_write_code_word(MASKW, mto);
+    if (body || mask) fprintf(stdout, "driver.personal: C887 far tiles %s (body %d, mask %d)\n", want ? "on" : "off (Driver 1 words)", body, mask);
+}
 static void extra_draw_vblank(void) {
     c217_log_frame();
     c212_vblank();
@@ -1821,6 +1984,7 @@ static void extra_draw_vblank(void) {
         if (psx_mod_read_word(XW_ADDR(off[i])) != val[i]) psx_mod_write_word(XW_ADDR(off[i]), val[i]);
     c217_vblank((parts & 1) != 0);                       /* C217: the 16-bit range test while the 27 x 27 window is on */
     c610_vblank((parts & 1) != 0);                       /* C610 (#200): no saturated-depth trees with Extra draw */
+    c887_vblank((parts & 1) != 0);                       /* C887 (#360): far tiles past the 16-bit axis */
     /* C300 (Infrastructure #96, user probe 45 Las Vegas: "cars weirdly render in ... when driving closer"): Driver 1's car
      * draw list drops cars beyond Manhattan 27000 from the camera (and, exe c300, its visibility test now reads the window
      * words): with the 27 x 27 window the limit is 44000 (XCAR 0x800939C8 = limit ^ 27000, 0 = Driver 1): together with
@@ -1849,6 +2013,11 @@ static void extra_draw_vblank(void) {
         static int c359r = -1;
         if (c359r < 0) { const char* e = getenv("CHI_C359_RING"); c359r = !(e && *e == '0'); }   /* default ON since #116's window */
         if (c359r && psx_mod_read_word(0x80096844u) != 0u) xring = 0u;
+        /* C579 (#370): Driver 1's Pursuit (type 0x14) plays the chase's recorded ping-ins: cell numbers of Driver 1's own ring, so the
+         * wide ring put other cars than the recorded ones in the target's way. CHI_C579=1 (default OFF). PS1-native (exe + RAM word). */
+        static int c579r = -1;
+        if (c579r < 0) { const char* e = getenv("CHI_C579"); c579r = e && *e == '1'; }
+        if (c579r && psx_mod_read_word(0x800967F4u) == 0x14u) xring = 0u;
         if (psx_mod_read_word(0x800939C8u) != xcar) psx_mod_write_word(0x800939C8u, xcar);
         if (psx_mod_read_word(0x800939CCu) != xring) psx_mod_write_word(0x800939CCu, xring);
     }
@@ -1925,3 +2094,4 @@ PSX_MOD_CONSTRUCTOR(driver_gameplay_register) {
     psx_mod_register_vblank_plugin("driver.uncap-gpu", uncap_gpu_vblank);
 }
 #include "chicago/c679/c679_xd.c"   /* C679 (#247): Extra draw trees to the building edge + lamp glow list nearest-first (CHI_C679 + exe CHI_C679_EXE, default off) */
+#include "chicago/c579/c579_pursuit.c"   /* C579 (#370): Driver 1 Pursuit trace (CHI_C579_LOGF, default off) */

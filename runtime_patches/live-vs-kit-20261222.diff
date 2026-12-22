@@ -1,0 +1,227 @@
+--- a/psxrecomp/runtime/src/freeze_heartbeat.c
++++ b/psxrecomp/runtime/src/freeze_heartbeat.c
+@@ -922,6 +922,25 @@
+         freeze_dump_policy_record_result(&s_dump_policy, written);
+     }
+ 
++    /* driver_personal C872 (Infrastructure #360, 13.12.; CHI_C872=1, default OFF): the ring + wedge detection + automatic
++     * dump above still run every tick (100 ms); the status FILE is replaced at most once per second and not at all while
++     * frame and guest cycles stand still (after one write of that state; again every 10 s), unless a fatal reason is set.
++     * Before: psx_freeze_heartbeat.json replaced 10x per second with WRITE_THROUGH in the game folder = constant sync
++     * work for OneDrive (dev copies; user probe 78). Host-only. */
++#ifdef _WIN32
++    {
++        static int on = -1;
++        if (on < 0) { const char *e = getenv("CHI_C872"); on = e && e[0] == '1'; }
++        if (on && !g_psx_fatal_reason) {
++            static ULONGLONG last_ms; static uint64_t last_frame = ~0ull, last_cyc = ~0ull;
++            const ULONGLONG now_ms = GetTickCount64();
++            if (now_ms - last_ms < 1000u) return;
++            if (frame == last_frame && cyc == last_cyc && now_ms - last_ms < 10000u) return;
++            last_ms = now_ms; last_frame = frame; last_cyc = cyc;
++        }
++    }
++#endif
++
+     /* Timer1/RootCounter1 decode (Tomba 2 RCnt-wait diagnosis): if the game
+      * spins on an RCnt1-based wait that never completes, t1_irq_fired stays
+      * flat and/or t1_count never reaches t1_target. clock-source (mode bits
+--- a/psxrecomp/runtime/src/mod_runtime.cpp
++++ b/psxrecomp/runtime/src/mod_runtime.cpp
+@@ -109,6 +109,68 @@
+     return option.default_value;
+ }
+ 
++/* driver_personal C880 (Infrastructure #368, user 14.12.: "a setting where we CANT turn it off ever - its like a greyed out
++ * option that is just on"): CHI_C880=1 (default OFF) keeps the Driver 1 Pro features on. They are forced on after
++ * mods/state.toml is read, after every launcher change and before every start, so an old or edited state file cannot start
++ * the plain game; the launcher greys the entry (RecompLauncherCModFeature.locked_on). A damaged state.toml is kept as
++ * state.toml.broken and the defaults are used (before: no mods at all = the plain game). All other selections stay as they
++ * are. Developers only: CHI_FEATURES_OFF=driver.chicago:chicago-slot (the runner's variable, comma list) switches a locked
++ * feature off for that start. Host-only (a PS1 disc has no Mods page). */
++struct C880Lock { const char* package; const char* feature; };
++const C880Lock kC880Locks[] = {{"driver.chicago", "model-table"}, {"driver.chicago", "chicago-slot"}};
++
++bool c880_on() {
++    static int v = -1;
++    if (v < 0) { const char* e = std::getenv("CHI_C880"); v = (e && e[0] == '1') ? 1 : 0; }
++    return v == 1;
++}
++
++bool c880_dev_off(const C880Lock& lock) {
++    const char* e = std::getenv("CHI_FEATURES_OFF");
++    if (!e || !*e) return false;
++    const std::string list = std::string(",") + e + ",";
++    return list.find(std::string(",") + lock.package + ":" + lock.feature + ",") != std::string::npos;
++}
++
++bool c880_locked(const std::string& package_id, const std::string& feature_id) {
++    if (!c880_on()) return false;
++    for (const C880Lock& lock : kC880Locks)
++        if (package_id == lock.package && feature_id == lock.feature) return !c880_dev_off(lock);
++    return false;
++}
++
++void c880_enforce() {
++    if (!c880_on()) return;
++    ModPackageManager& manager = state().manager;
++    for (const C880Lock& lock : kC880Locks) {
++        const auto installed = manager.packages().find(lock.package);
++        if (installed == manager.packages().end() || installed->second.empty()) continue;
++        std::string error;
++        if (!manager.selected_package(lock.package))   /* the state names a version that is not installed */
++            manager.select_version(lock.package, installed->second.rbegin()->first, &error);
++        const bool want = !c880_dev_off(lock);
++        if (!manager.selected_feature(lock.package, lock.feature) ||
++            manager.feature_enabled(lock.package, lock.feature) == want) continue;
++        const bool ok = manager.set_feature_enabled(lock.package, lock.feature, want, &error);
++        std::fprintf(stdout, "driver_personal C880: %s/%s switched %s%s%s\n", lock.package, lock.feature,
++                     want ? "on (always on)" : "off (CHI_FEATURES_OFF, developer)", ok ? "" : " FAILED: ",
++                     ok ? "" : error.c_str());
++        std::fflush(stdout);
++    }
++}
++
++/* load_state failed (damaged mods/state.toml): keep a copy, start from the defaults */
++bool c880_recover_state(const std::filesystem::path& root, std::string* error) {
++    if (!c880_on()) return false;
++    std::fprintf(stderr, "driver_personal C880: %s -> defaults (copy: state.toml.broken)\n", error->c_str());
++    std::error_code ec;
++    std::filesystem::copy_file(root / "state.toml", root / "state.toml.broken",
++                               std::filesystem::copy_options::overwrite_existing, ec);
++    state().manager.set_root(root);   /* drops the half-read selections */
++    error->clear();
++    return state().manager.scan(error);
++}
++
+ /* Resolve the manifest's disabled_by link against the CURRENT selection: the
+  * named boolean sibling being true makes this option inert. Both the launcher
+  * (greys the control) and psx_mod_option_value (returns the default instead of
+@@ -755,6 +817,7 @@
+     copy_text(out->source_url, sizeof(out->source_url), package->source_url);
+     copy_text(out->group, sizeof(out->group), feature->group);
+     out->hidden = feature->hidden ? 1 : 0;
++    out->locked_on = c880_locked(package->id, feature->id) ? 1 : 0;   /* driver_personal C880 */
+     out->enabled =
+         state().manager.feature_enabled(package->id, feature->id) ? 1 : 0;
+     out->option_count =
+@@ -827,6 +890,10 @@
+                             const char* feature_id, int enabled) {
+     if (!package_id || !feature_id) return 0;
+     return mutate([&](std::string& error) {
++        if (!enabled && c880_locked(package_id, feature_id)) {   /* driver_personal C880 */
++            error = "Driver 1 Pro is always on.";
++            return false;
++        }
+         const ModFeature* feature =
+             state().manager.selected_feature(package_id, feature_id);
+         if (feature && feature->legacy)
+@@ -1009,6 +1076,7 @@
+         set_error(error);
+         return 0;
+     }
++    c880_enforce();   /* driver_personal C880 */
+     if (!state().disc_path.empty())
+     {
+         state().validation = state().manager.resolve(
+@@ -1146,10 +1214,12 @@
+     s.manager.set_root(root);
+     s.game_id = game_id;
+     s.entry_phys = game_entry_pc & 0x1FFFFFFFu;
+-    if (!s.manager.scan(&s.error) || !s.manager.load_state(&s.error)) {
++    if (!s.manager.scan(&s.error) ||
++        (!s.manager.load_state(&s.error) && !c880_recover_state(root, &s.error))) {   /* driver_personal C880 */
+         if (error) *error = s.error;
+         return false;
+     }
++    c880_enforce();   /* driver_personal C880 */
+     if (!sha256_file(exe_path, s.exe_sha256, &s.error)) {
+         /* Release installs commonly do not carry a loose PS-X EXE; game-id and
+          * expected-byte guards remain available in that case. */
+@@ -1192,6 +1262,7 @@
+         s.disc_path = disc_path;
+         s.disc_sha256 = std::move(digest);
+     }
++    c880_enforce();   /* driver_personal C880 */
+     ModResolution plan =
+         s.manager.resolve(s.game_id, s.exe_sha256, s.disc_sha256);
+     c776_set_validation(s.validation, plan);   /* driver_personal C776: was s.validation = plan; */
+--- a/recomp-ui/src/common/backends/imgui/launcher_c661.inl
++++ b/recomp-ui/src/common/backends/imgui/launcher_c661.inl
+@@ -96,6 +96,16 @@
+     ImGui::PopID();
+     return pressed;
+ }
++// C880: a switch that is always on: same shape, grey, no button behind it (mouse, keyboard and controller all pass it by)
++static void switch_locked_on() {
++    const ImVec2 a = ImGui::GetCursorScreenPos();
++    ImDrawList* dl = ImGui::GetWindowDrawList();
++    const ImVec2 pa = add(a, ImVec2(0, 6)), pb = add(a, ImVec2(56, 34));
++    dl->AddRectFilled(pa, pb, IM_COL32(60, 60, 60, 255), 14.0f);
++    dl->AddCircleFilled(ImVec2(pb.x - 14, (pa.y + pb.y) * 0.5f), 11.0f, IM_COL32(125, 125, 125, 255), 24);
++    text_at(dl, f_bold, 17.0f, add(a, ImVec2(64, 9)), MUTED, "On");
++    ImGui::Dummy(ImVec2(96, 40));
++}
+ // value button that steps to the next choice (mouse, Enter, controller A)
+ static bool cycle_ctl(const char* id, const char* value, float w = 260.0f, bool dim = false) {
+     ImGui::PushID(id);
+@@ -391,6 +401,7 @@
+     std::snprintf(rid, sizeof(rid), "mod:%s", f.id);
+     std::string one = first_sentence(f.description);
+     if (f.has_error && f.status[0]) one = std::string("Problem: ") + f.status;
++    if (f.locked_on && !f.has_error) one = "Always on. This is Driver 1 Pro itself, so it cannot be switched off.";   // C880
+     const bool on = f.enabled != 0;
+     if (g_scroll_to == rid) {
+         ImGui::SetScrollHereY(0.15f);
+@@ -400,6 +411,7 @@
+     card_begin(k, w, on ? YEL : IM_COL32(80, 80, 80, 255));
+     const float iw = w - 36;
+     row(rid, f.name, one, iw, 110, [&] {
++        if (f.locked_on) { switch_locked_on(); return; }   // C880
+         if (switch_ctl(rid, on)) {
+             if (!mods->feature_enable(mods->ctx, f.package_id, f.id, on ? 0 : 1)) mod_note_error(m);
+             else if (!on && f.option_count > 0) g_scroll_to = rid;
+--- a/recomp-ui/src/common/backends/imgui/launcher_c674.inl
++++ b/recomp-ui/src/common/backends/imgui/launcher_c674.inl
+@@ -1002,6 +1002,10 @@
+         if (std::sscanf(arg("mouse:").c_str(), "%f,%f", &x, &y) == 2) ImGui::GetIO().AddMousePosEvent(x * g.u, y * g.u);
+         return 1;
+     }
++    if (s.rfind("mbtn:", 0) == 0) {   // C880: left button down (1) / up (0) at the mouse: position
++        ImGui::GetIO().AddMouseButtonEvent(0, arg("mbtn:") == "1");
++        return 1;
++    }
+     if (s.rfind("padgroup:", 0) == 0) { g_c675_group = std::atoi(arg("padgroup:").c_str()); return 1; }
+     if (s.rfind("vpad:", 0) == 0) {
+         const std::string k = arg("vpad:");
+--- a/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp
++++ b/recomp-ui/src/common/backends/imgui/launcher_imgui.cpp
+@@ -7086,6 +7086,7 @@
+         const RecompLauncherCModFeature& feature = features[index];
+         if ((feature.enabled != 0) == enabled) continue;
+         if (driver_c224_on() && feature.hidden && !enabled) continue;   /* C224: never switch a hidden (required) feature off */
++        if (feature.locked_on && !enabled) continue;   /* driver_personal C880: always on */
+         if (!mods->feature_enable(mods->ctx, feature.package_id, feature.id,
+                                   enabled ? 1 : 0)) {
+             char failure[sizeof(m->mod_status)] = {};
+@@ -7231,6 +7232,7 @@
+                     ImGui::PushID(feature.id);
+ 
+                     bool enabled = feature.enabled != 0;
++                    if (feature.locked_on) ImGui::BeginDisabled();   /* driver_personal C880: ON, greyed out */
+                     if (ImGui::Checkbox("##enabled", &enabled)) {
+                         if (!mods->feature_enable(
+                                 mods->ctx, feature.package_id, feature.id,
+@@ -7238,7 +7240,11 @@
+                             mod_note_error(m);
+                         }
+                     }
+-                    if (ImGui::IsItemHovered())
++                    if (feature.locked_on) {
++                        ImGui::EndDisabled();
++                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
++                            ImGui::SetTooltip("%s", ui_text("Always on"));
++                    } else if (ImGui::IsItemHovered())
+                         ImGui::SetTooltip("%s %s",
+                                           enabled ? ui_text("Disable") : ui_text("Enable"),
+                                           feature.name);

@@ -131,6 +131,23 @@ class Overlay:
         return self.dummy & 15
 
 
+# C890 (#360, user 16.12., snap 'd2 cities 80' 20261216-172335 Rio Flamengo: the minimap dot sits beside the road line):
+# Driver 2's REG pictures are drawn off the real roads by up to 0.75 cell (under overmap.c WorldToMultiplayerMap only
+# 67 % of Flamengo's / 52 % of Plaza's / 62 % of Lakes' road points fall on a road cell; Driver 2 itself draws its dot
+# truncated, one cell or more off there). Per arena (city, MissionHeader region) the registration that puts the road
+# straights (lump 40, every 512) closest to the road-cell centres, in cells (dc, dr), 1/8 steps (devtest/infra373/c890/
+# fit2.py; Cabrini Green / Lakes / Ghost Town from the engine-frame fit fit3.py = the painted minimap pixels). The tracks
+# (Mountain Track, Circuit: no road records) r2: the red line cells centred on Driver 2's own track surface (d2surface top
+# level: concrete / sand; fit6.py, cell centres on the surface 39 -> 70 % / 56 -> 86 %). Used only with CHI_C890=1 on top
+# of CHI_C856=1.
+C890_SHIFT = {("RIO", 203): (-0.25, -0.25), ("RIO", 135): (-0.125, -0.625),
+              ("CHICAGO", 198): (-0.125, -0.125), ("CHICAGO", 104): (0.125, 0.1875),
+              ("HAVANA", 55): (0.25, -0.75), ("HAVANA", 108): (-0.25, -0.25),
+              ("VEGAS", 882): (0.125, -0.25), ("VEGAS", 845): (0.75, -0.1875),
+              ("VEGAS", 977): (0.25, -0.25),   # Ghost Town (942) r2: out (its driven route got worse in game)
+              ("RIO", 156): (0.75, 0.125), ("RIO", 58): (0.375, -0.75)}
+
+
 def mp_regs(ov: "Overlay", d2_path: str) -> "Overlay":
     """#349 MAPS (CHI_349_MP=1 only, minimap / pause map): Driver 2's multiplayer map = one 64 x 64 4-bit picture per arena
     (MAPS/REG<region>.<city>, REDRIVER2 overmap.c InitMultiplayerMap; same CLUT as the level's overlay), 1 pixel per cell:
@@ -143,12 +160,12 @@ def mp_regs(ov: "Overlay", d2_path: str) -> "Overlay":
     h = MapHeader.parse(Lev.parse(open(d2_path, "rb").read()).loadtime.get(MAP).data)
     ra, gid = h.regions_across, {"CHICAGO": 0, "HAVANA": 1, "VEGAS": 2, "RIO": 3}[P.name]
     m = MP_349[P.name]
-    regs = []
+    regs, rids = [], []
     for reg, _name, _xz, _rot in tuple(m["arenas"]) + tuple(m.get("tracks", ())):
         raw = inputs.read("d2_REG%d.%d" % (reg, gid))
         x0 = ((reg % ra) * 32 - h.cells_across // 2) * 2048
         z0 = ((reg // ra) * 32 - h.cells_down // 2) * 2048
-        regs.append((x0, z0, raw))
+        regs.append((x0, z0, raw)); rids.append(reg)
     px = bytearray([ov.dummy & 15]) * (ov.w * ov.h)
     # #360 C856 (CHI_C856=1, converter, default OFF): the engine draws the player through the C154 road-fitted frame
     # (minimap_cal.CAL: px = xo + DX0 + BX * x2 / s2, py = yo + DY0 - BZ * z2 / s2, fitted on the story overlay), not
@@ -158,16 +175,21 @@ def mp_regs(ov: "Overlay", d2_path: str) -> "Overlay":
     if __import__("os").environ.get("CHI_C856") == "1":
         from minimap_cal import CAL
         cal = CAL.get(P.name)
+    c890 = cal is not None and __import__("os").environ.get("CHI_C890") == "1"   # C890 (#360): see C890_SHIFT
+    math = __import__("math")
     for py in range(ov.h):
         for qx in range(ov.w):
             x, z = (qx - ov.xo - WINDOW) * ov.scale + ov.scale // 2, (ov.yo + WINDOW - py) * ov.scale - ov.scale // 2
             if cal:
                 x = int((qx + 0.5 - ov.xo - cal[0]) * ov.scale / cal[1])
                 z = int((ov.yo + cal[2] - py - 0.5) * ov.scale / cal[3])
-            for x0, z0, raw in regs:
+            for (x0, z0, raw), reg in zip(regs, rids):
                 c, r = (x - x0) // 2048, 32 - (z - z0) // 2048
                 if cal:                              # C856: overmap.c's C division (truncation toward zero)
                     c, r = int((x - x0) / 2048), 32 - int((z - z0) / 2048)
+                if c890 and (P.name, reg) in C890_SHIFT:   # C890: the picture registered on the real roads
+                    dc, dr = C890_SHIFT[(P.name, reg)]
+                    c, r = math.floor((x - x0) / 2048 + dc), math.floor(32 - (z - z0) / 2048 + dr)
                 if 0 <= c < 64 and 0 <= r < 64:
                     b = raw[r * 32 + c // 2]
                     px[py * ov.w + qx] = (b >> 4) if c & 1 else (b & 15)

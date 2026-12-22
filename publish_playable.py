@@ -993,6 +993,9 @@ def publish_probes(dry: bool, spots_only: bool, only: str | None = None) -> None
         pin_folder(root / "_disc")
     if not dry and not spots_only and only is None and root.exists():
         for old in root.iterdir():                          # probes no longer in probes.json
+            ver = old / "VERSION.txt"                       # C882: only folders this script published (not the user's / C879 client)
+            if not ver.is_file() or not ver.read_text(encoding="utf-8", errors="replace").startswith("PROBE '"):
+                continue
             if old.is_dir() and old.name not in plist and old.name != "_disc" and not running_from(old):
                 why = retire_probe_folder(old)               # C447 (#152): same helper as probes.py retire (verified backup)
                 print("WARNING: outdated probe folder %s: %s" % (old.name, why) if why else

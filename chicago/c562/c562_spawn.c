@@ -268,6 +268,57 @@ static const C562Spot s_c780_spots[] = {
     { 8, "Lagoa",               -134999,  -203924, 1024 },
 };
 #define C780_NSPOTS ((int)(sizeof s_c780_spots / sizeof s_c780_spots[0]))
+/* C883 (Infrastructure #372, 15.12., user probe 80: 'lets add 4 more spawns for each map *less for smaller ones* for more variety
+ * ... doublecheck that this all works too in the survival minigame'; CHI_C883=1, default OFF, needs CHI_C780=1 like C780's rows,
+ * Survival also CHI_C835=1): the 8 cities get rows 9-12 after C780's four, Newtown and Desert rows 5-6 after C562's three
+ * (Interview none). Driver 1 cities: the middle of a straight Driver 1 road (road-map cells, >= 5 cells of the same road each
+ * way), facing along it towards the city's road centre, in the lane Driver 1's traffic drives (runner c883_roads, Miami + NY
+ * 15.12.: traffic keeps to the (cos h, -sin h) side of the road centre, +750 on 2-cell roads, +1500 on 3-cell roads; the cells'
+ * rot bits do not give the direction). Driver 2 cities: a legal AI lane of a Driver 2 straight (STRAIGHTS2, REDRIVER2 civ_ai
+ * rules, as C780's d2lane.py). Newtown: its AI road cells; Desert: the runway end bowl + a dirt track (C883's own map card).
+ * Names from each map's own labels (Navy Pier, Meigs Field, Dodge Island, LAX ...) or what the place is. Same parse rewrite as
+ * C562 (PS1-native data: the '0x13 x z' + '0x34 heading' operands; host-only: the rows / table). Beyond Driver 1 / 2. */
+static int c883_on(void) { static int v = -1; if (v < 0) v = c56x_flag("CHI_C883"); return v; }
+static const C562Spot s_c883_spots[] = {
+/*@C883TABLE@*/
+    { 0, "Dodge Island",          198000,   130500, 2048 },
+    { 0, "Star Island",            63000,   277500, 2048 },
+    { 0, "Coconut Grove",         249000,  -369000,    0 },
+    { 0, "Intracoastal",         -196500,   279000, 1024 },
+    { 1, "Nob Hill",               42000,   193500, 2048 },
+    { 1, "Golden Gate",           481500,   -69000,    0 },
+    { 1, "Financial District",   -528000,    93000, 1024 },
+    { 1, "South of Market",      -355500,   508500, 2048 },
+    { 2, "LAX",                  -483000,  -388500,    0 },
+    { 2, "Pacific Coast",        -552000,   -54000, 1024 },
+    { 2, "LA River",              210000,  -205500, 3072 },
+    { 2, "Hollywood",            -166500,   -96000, 1024 },
+    { 4, "Battery Park",         -207000,  -238500,    0 },
+    { 4, "Chinatown",             -66000,   -43500,    0 },
+    { 4, "Harlem",               -283500,   534000, 2048 },
+    { 4, "Upper East Side",        75000,   415500, 2048 },
+    { 5, "Navy Pier",             329725,   -58038,    0 },
+    { 5, "Meigs Field",           282416,  -663591,    0 },
+    { 5, "Goose Island",         -108895,   152824, 2048 },
+    { 5, "Downtown",              -32187,  -300327, 3072 },
+    { 6, "Necropolis",           -162341,  -284788, 1024 },
+    { 6, "Atares",                391607,  -167966, 2560 },
+    { 6, "Universidad",           100561,    51104, 3072 },
+    { 6, "Colon",                -160314,   -55003, 3072 },
+    { 7, "Airport",               300031,  -707262, 1024 },
+    { 7, "Upper Strip",           238868,   120304, 2048 },
+    { 7, "Tropicana",            172973,  -451795, 1024 },
+    { 7, "North Vegas",           300031,   696457, 3072 },
+    { 8, "Santa Tereza",          -47210,   172519, 1024 },
+    { 8, "Tijuca",               -367976,   191309, 3072 },
+    { 8, "Ipanema",               -87761,  -410055, 3072 },
+    { 8, "Urca",                  229546,    -8944, 2048 },
+    { 9, "West Road",             -45000,    21000, 1024 },
+    { 9, "East End",               34500,    67500, 2048 },
+    { 10, "Canyon Bowl",            -6900,    85400, 2048 },
+    { 10, "Sand Flats",              8400,   -23390,    0 },
+};
+#define C883_NSPOTS ((int)(sizeof s_c883_spots / sizeof s_c883_spots[0]))
 static int s_c562_pick, s_c562_map = -1, s_c562_surv, s_c562_logged;
 static const C562Spot* m353_spot(int set, int slot);       /* #353 (chicago/m353/m353_maps.c): an MP set's other arenas */
 static int m353_cop(const C562Spot* sp, int32_t* cx, int32_t* cz, int32_t* crot);
@@ -283,6 +334,10 @@ static const C562Spot* c562_spot(int map, int slot) {      /* slot 1..3 = the ma
     if (slot < 4 || k < 3 || !c780_on()) return NULL;     /* C780: only after the map's three C562 rows */
     for (int i = 0; i < C780_NSPOTS; i++)
         if (s_c780_spots[i].map == map && ++k == slot) return &s_c780_spots[i];
+    if (!c883_on() || k != (map == 9 || map == WXM_DESERT ? 3 : 7)) return NULL;   /* C883: after C780's four (Newtown / Desert:
+                                                          * after C562's three) */
+    for (int i = 0; i < C883_NSPOTS; i++)
+        if (s_c883_spots[i].map == map && ++k == slot) return &s_c883_spots[i];
     return NULL;
 }
 static int c562_game(void) {                               /* 1 Free Ride (Take a Ride, type 0x17), 2 Survival, 0 other */
@@ -292,13 +347,15 @@ static int c562_game(void) {                               /* 1 Free Ride (Take 
 }
 static int c562_screen(void) {
     if (!c562_on() || !s_slot_enabled || s_classic || c561_mission_row() || !c562_game()) return 0;
-    if (m859_on() && m353_row_set() >= 0) return 0;      /* C859: an arena row = its own start (the other arenas have their rows) */
+    if (m859_on() && m353_row_set() >= 0) return c873_arena_card();   /* C859: an arena row = its own start (the other arenas have
+                                                          * their rows); C873 (#372): with its map card, a one-point card */
     return c562_spot(c562_map_now(), 1) != NULL;
 }
 static int c562_nslots(void) {
+    if (c873_arena_card()) return 1;                      /* C873 (#372): an arena card = its own start only */
     int m = c562_map_now(), n = 1;
     int g = c562_game();
-    while (n < (c780_on() && (g == 1 || (g == 2 && c835_on())) ? 8 : 4) && c562_spot(m, n)) n++;   /* C780: Free Ride up to 8 rows (CM_ROWS >= 10); C835: Survival too */
+    while (n < (c780_on() && (g == 1 || (g == 2 && c835_on())) ? (c883_on() ? 12 : 8) : 4) && c562_spot(m, n)) n++;   /* C780: Free Ride up to 8 rows (CM_ROWS >= 10); C835: Survival too; C883: 12 (CM_ROWS 12) */
     return n;
 }
 static const char* c562_slot_name(int k) {
@@ -308,6 +365,10 @@ static const char* c562_slot_name(int k) {
 static const char* c562_title(void) { return "Choose where to start"; }
 static void c562_dn_open(void) { s_c562_pick = 0; s_c562_map = -1; s_c561_d2pick = 0; m859_dn_open(); }   /* C859: an arena row's start */
 static void c562_choose(int k) {
+    if (c873_arena_card()) {                               /* C873 (#372): an arena card keeps m859_dn_open's pick */
+        fprintf(stdout, "driver.chicago: C873 arena start kept (map %d, start row %d)\n", s_c562_map, s_c562_pick + 1); fflush(stdout);
+        return;
+    }
     s_c562_pick = k; s_c562_map = c562_map_now(); s_c562_surv = c562_game() == 2; s_c562_logged = 0;
     const C562Spot* sp = k > 0 ? c562_spot(s_c562_map, k) : NULL;
     fprintf(stdout, "driver.chicago: C562 start point %d (%s) map %d %s\n", k + 1, sp ? sp->name : "Default Spawn", s_c562_map,

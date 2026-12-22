@@ -635,6 +635,11 @@ static uint32_t road_cell_fast(int32_t x, int32_t z) {
     return fr32u(table + 4u * (uint32_t)ca + 240u * (uint32_t)ra);
 }
 static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address);
+static int c876_on(void);                                                   /* C876 (#371), chicago/c876/c876_faults.c */
+static int c876_fallen(void);
+static int c876_entry(struct CPUState* cpu, uint32_t address);
+static int c876_lowered(const uint8_t* pl);
+static int32_t c876_cam_y(int32_t oy);
 /* ---- C236 (Infrastructure #60 07.11., Q94): Driver 2's water in the Driver 2 cities ----------------------------------
  * REDRIVER2 wheelforces.c AddWheelForcesDriver1: a wheel whose plane is SURF_WATER (6) / SURF_DEEPWATER (9) gets surface |1
  * and, while it touches, an extra force -75 x the car's linear velocity (x / z) next to the -12 x v every wheel gets;
@@ -907,7 +912,7 @@ static void c481_draw_entry(struct CPUState* cpu) {
     /* cap: base + (farthest polygon offset) + bias must stay inside the OT (0x4200 bytes from draw_buffer[1]) */
     uint32_t db = psx_mod_read_word(0x80097530u), ot0 = psx_mod_read_word(db + 4u);
     int32_t dx = (int32_t)psx_mod_read_word(obj) - (int32_t)psx_mod_read_word(0x8008A8F0u);
-    int32_t dy = (int32_t)psx_mod_read_word(obj + 4u) - (int32_t)psx_mod_read_word(0x8008A8F4u);
+    int32_t dy = (int32_t)psx_mod_read_word(obj + 4u) - (c876_on() ? c876_cam_y((int32_t)psx_mod_read_word(obj + 4u)) : (int32_t)psx_mod_read_word(0x8008A8F4u));   /* C876 (#371) */
     int32_t dz = (int32_t)psx_mod_read_word(obj + 8u) - (int32_t)psx_mod_read_word(0x8008A8F8u);
     double dist = sqrt((double)dx * dx + (double)dy * dy + (double)dz * dz);   /* >= any polygon's SZ minus the radius */
     int32_t rad = (int16_t)(psx_mod_read_word(mp + 8u) & 0xFFFFu);
@@ -1444,6 +1449,7 @@ static void c236_wheel(struct CPUState* cpu) {
     if (wet && (!pl || le16(pl) == 9) && cpu->gpr[7] == 0u && y < 0xDC && c253_sink())
         wet = 0;                                  /* C253: deep water = Driver 1's sea ground + drowning, no D2 drag */
     if (wet && idx == 0u && c861_now()) wet = 0;  /* C861 (#370) NO DROWNING: the player's wheels feel no water (CHI_C861) */
+    if (wet && idx == 0u && c876_on() && c876_fallen()) wet = 0;   /* C876 (#371): nor under RETURN TO FAULTS (no drag / water damage / fade) */
     int32_t f = wet ? -87 : -12;
     psx_mod_write_word(sp + 0x12Cu, (uint32_t)(fr32(sp + 0x40u) * f));
     psx_mod_write_word(sp + 0x134u, (uint32_t)(fr32(sp + 0x48u) * f));
@@ -1541,6 +1547,29 @@ static int c867_on(void) {
     if (on < 0) { const char* e = getenv("CHI_C867"); on = e && *e == '1'; }
     return on;
 }
+/* C889 (Infrastructure #372 16.12., user probe 80 snap 20261216-171715-v7386: 'driving under the water in havana should not kill
+ * the player'): Havana's harbour tunnel (and its west tunnel, Chicago's sunken freeway) is a Driver 2 ROAD plane far under our water
+ * cell (the harbour is drawn above it), so C867 took it for a deep bowl: Driver 1's sea flag, drowning countdown + 100-frame sink
+ * ('Your vehicle's wrecked'), or with NO DROWNING the car lifted onto the water surface. Driver 2 decides water by the surface
+ * type under the wheel only (wheelforces.c: surface |= 1 only for SURF_WATER / SURF_DEEPWATER; main.c UpdatePlayerInformation
+ * 'fix for Havana tunnels and Chicago freeway'). CHI_C889=1 (runtime, default OFF): a point on a Driver 2 road plane (surface >= 32 =
+ * GetSurfaceIndex >= 0, incl. curves 0x4000 + n) close above that road is never C867-deep; terrain bowls (grass 4 / sand 11 /
+ * concrete 0: Vegas Lakes, the lake / sea floors) keep C867. M8: the plane height C867 computes anyway + two compares. */
+static int c889_on(void) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("CHI_C889"); on = e && *e == '1'; }
+    return on;
+}
+/* the point (D1 y, up) on a Driver 2 road plane = within CHI_C889_NEAR (D1, 700) above it: the car drives on the tunnel's road
+ * (Driver 2: the wheel touches that surface, not water). A car falling into the harbour above the tunnel meets the water surface
+ * ~2400 above that road first, is C867-deep there and drowns as before (or rests on it with NO DROWNING). */
+static int c889_dry(const uint8_t* pl, int32_t x2, int32_t z2, int32_t y) {
+    static int32_t m = -1;
+    if (!c889_on() || !pl || le16(pl) < 32u) return 0;
+    if (m < 0) { const char* e = getenv("CHI_C889_NEAR"); m = e && *e ? atoi(e) : 700; }
+    int32_t h1 = (int32_t)lround(d2sf_height(pl, x2, z2) * ((double)s_d2sf_scale / 65536.0));
+    return y < h1 + m;
+}
 static int c867_deep(const uint8_t* pl, int32_t x2, int32_t z2) {
     static int32_t m = -1;
     if (!c867_on() || !pl) return 0;
@@ -1551,6 +1580,35 @@ static int c867_deep(const uint8_t* pl, int32_t x2, int32_t z2) {
     /* with NO DROWNING (C861) no margin: any such plane under the water height = the sea ground at the surface, so the player
      * never dips below the water (no nose-down slide, no bump onto the surface at the margin) */
     return h1 < (int32_t)psx_mod_read_word(SEA_LEVEL_ADDR) - (c861_now() ? 0 : m);
+}
+/* C867 + C861: the flat water surface (SEA_LEVEL, no Driver 1 waves: the Lakes' drawn water is Driver 2's flat lake model) as a
+ * plain plane for the player's queries on a C867 deep cell while NO DROWNING is on (in d2sf_height's form, like c253_sea_plane) */
+static const uint8_t* c867_flat(void) {
+    static uint8_t o[12];
+    int32_t h2 = (int32_t)(((int64_t)(int32_t)psx_mod_read_word(SEA_LEVEL_ADDR) << 16) / s_d2sf_scale), d = -h2;
+    o[0] = 0; o[1] = 0; o[2] = 0; o[3] = 0; o[4] = 0x00; o[5] = 0x40; o[6] = 0; o[7] = 0;
+    o[8] = (uint8_t)d; o[9] = (uint8_t)(d >> 8); o[10] = (uint8_t)(d >> 16); o[11] = (uint8_t)(d >> 24);
+    return o;
+}
+/* C889 test aid CHI_C889_LOG=1: the player's water state (centre plane, deep, sea flag, drowning countdown / timer / end, wet
+ * wheels, pad motors) on every change and every 30 game frames */
+void sio_get_pad_rumble(int slot, uint8_t* small, uint8_t* large);
+static void c889_log(uint32_t car, uint32_t fc, const uint8_t* pl, int deep, int water, uint32_t type) {
+    static int lg = -1; static uint32_t last = 0xFFFFFFFFu, lfc = 0;
+    if (lg < 0) { const char* e = getenv("CHI_C889_LOG"); lg = e && *e == '1'; }
+    if (!lg) return;
+    uint32_t mdl = type < 900u ? psx_mod_read_word(MODEL_TABLE_ADDR + 4u * type) : 0u;
+    int flag = mdl && (mdl & 0x1FFFFFFFu) >= 0x10000u ? (psx_mod_read_half(mdl) & 0x80u) != 0 : 0;
+    uint8_t sm = 0, lgm = 0; sio_get_pad_rumble(0, &sm, &lgm);
+    int cd = (int)(int32_t)psx_mod_read_word(0x80097004u), tm = (int)(int32_t)psx_mod_read_word(0x800970DCu);
+    int end = (int)psx_mod_read_word(0x8009709Cu);
+    uint32_t key = (uint32_t)deep | (uint32_t)water << 1 | (uint32_t)flag << 2 | (uint32_t)(cd != 0) << 3 | (uint32_t)(end != 0) << 4
+                 | (uint32_t)(s_c236_wet[0] & 15u) << 5 | (uint32_t)(sm != 0) << 9 | (uint32_t)(lgm != 0) << 10;
+    if (key == last && fc - lfc < 30u) return;
+    last = key; lfc = fc;
+    fprintf(stdout, "driver.chicago: C889 f%u pos %d %d %d plane %d deep %d water %d flag %d cd %d timer %d end %d wet %x rumble %u %u dmg %d\n",
+            (unsigned)fc, (int)fr32(car + 0x18u), (int)fr32(car + 0x1Cu), (int)fr32(car + 0x20u), pl ? (int)le16(pl) : -1, deep, water,
+            flag, cd, tm, end, (unsigned)(s_c236_wet[0] & 15u), (unsigned)sm, (unsigned)lgm, (int)(int16_t)psx_mod_read_half(car + 0x17Cu));
 }
 static void c253_post(uint32_t car, uint32_t fc, int* fade) {
     static uint32_t cfc = 0xFFFFFFFFu;
@@ -1565,7 +1623,7 @@ static void c253_post(uint32_t car, uint32_t fc, int* fade) {
     const uint8_t* pl = c236_d2_plane(cx, cy, cz, &x2, &z2, &vy2);
     if (pl) pl = c235_event_plane(pl, x2, z2, vy2);
     int deep = pl ? le16(pl) == 9 : water;
-    if (!deep && water && c867_deep(pl, x2, z2)) deep = 1;   /* C867 (#370): a bowl far under our water = deep */
+    if (!deep && water && !(c876_on() && c876_lowered(pl)) && !c889_dry(pl, x2, z2, cy) && c867_deep(pl, x2, z2)) deep = 1;   /* C867 (#370): a bowl far under our water = deep */
     if (deep && !water && c515_on() && cy > c515_y())  /* C515 (#171): a gap the car has not dropped into is no water yet */
         deep = 0;
     if (water) c253_water_flag(type, deep);           /* the draw's centre test reads it after the physics */
@@ -1578,6 +1636,7 @@ static void c253_post(uint32_t car, uint32_t fc, int* fade) {
         }
     }
     if (deep) *fade = 64;                              /* Driver 1's drowning instead of C236's death fade */
+    c889_log(car, fc, pl, deep, water, type);          /* C889 test aid (CHI_C889_LOG=1) */
     {   static int lg = -1, ld = -1;
         if (lg < 0) { const char* e = getenv("CHI_C236_LOG"); lg = e && *e == '1'; }
         if (lg && deep != ld) {
@@ -2195,7 +2254,7 @@ static void c236_post_physics(void) {
         if (s_c236_wet[0] & (1u << k)) { if (psx_mod_read_byte(car + 0x78u + 4u * k)) in++; else above++; }
     /* gDieWithFade: Driver 2's car y < -1000 = ours below 164 - 1320 - 1.32 x ~100 (both cars' centre over the street) */
     int32_t y = (int32_t)psx_mod_read_word(car + 0x1Cu);
-    if (!fade && above > 0 && y < -1288 && (d2_parent(s_assets_city) > 1 || above == 4)) fade = 1;
+    if (!fade && above > 0 && y < -1288 && (d2_parent(s_assets_city) > 1 || above == 4) && !(c876_on() && c876_fallen())) fade = 1;   /* C876 (#371): not under RETURN TO FAULTS */
     else if (fade && fade < 64) fade++;
     if (fade == 16) {
         /* CheckForPause: gDieWithFade == 16 -> PAUSEMODE_GAMEOVER = Driver 1's end of a drowning (FUN_8002360C: timer < 0 ->
@@ -2339,6 +2398,7 @@ static void c332_after(struct CPUState* cpu, uint32_t address) {
     if (c != wc) psx_mod_write_code_word(C332_C, wc);
 }
 static void c365_mapheight(struct CPUState* cpu); static void c366_lamp(struct CPUState* cpu);   /* C365 / C366 (#118) */
+static void c891_mapheight(struct CPUState* cpu); static void c891_begin(struct CPUState* cpu);   /* C891 r2 (#370, CHI_C891, default off) */
 /* C387 (Infrastructure #110 12.11.) test aid, inert without the env: CHI_C387_LOG=1 logs the player car's FindSurfaceD2 queries
  * (body points ra 0x8001D938 / wheels 0x8001E488) whose Driver 2 floor (chi_c204_d2_height, unsmoothed) lies more than 300 above
  * the query point = a lift Driver 1's StepOneCar applies in full (Driver 2: depths 1..799 only, along the normal). */
@@ -2376,10 +2436,12 @@ static void d2sf_entry(struct CPUState* cpu, uint32_t address) {
     c638_body(cpu, address);                                 /* C638 (#208): inert without CHI_C638 */
     c311_pool(cpu, address);                                 /* C311 (Pro Miami decks; inert elsewhere) */
     if (address == MAPHEIGHT_FN) { c365_mapheight(cpu); c366_lamp(cpu); }   /* C365 / C366 (#118, default off) */
+    if (address == MAPHEIGHT_FN) c891_mapheight(cpu);       /* C891 r2 (#370): head-beam pool drawn clipped (inert unless CHI_C891=1) */
     static int tr = -2, t0, t1;
     if (tr == -2) { const char* e = getenv("CHI_D2SF_TRACE"); tr = e && sscanf(e, "%d:%d", &t0, &t1) == 2 ? 1 : 0; }
     if (address == FINDSURF_FN && cpu->gpr[31] == 0x8001E488u && c236_active()) c236_wheel(cpu);   /* C236 */
     c387_log(cpu, address);                                  /* C387 (#110) test aid, inert without CHI_C387_LOG */
+    if (c876_on() && c876_entry(cpu, address)) { c332_after(cpu, address); return; }   /* C876 (#371) RETURN TO FAULTS: the lowered ground / ground far above */
     uint32_t fc = tr ? psx_mod_read_word(0x800970D8u) : 0u;
     if (!tr || (int)fc < t0 || (int)fc > t1) { d2sf_entry_inner(cpu, address); c332_after(cpu, address); return; }
     uint32_t pos = cpu->gpr[4], ra = cpu->gpr[31];
@@ -2458,6 +2520,21 @@ int chi_c204_d2_height(int32_t x, int32_t y, int32_t z, int32_t* out) {
     const uint8_t* pl = d2sf_cell(x2, z2, vy2);
     if (!pl) return 0;
     if (s_assets_city == 1) { const uint8_t* q = c528_lift_plane(pl); if (q) pl = q; }   /* C529 (#183): Havana's lift (CHI_C529 only) */
+    *out = (int32_t)lround(d2sf_height(pl, x2, z2) * ((double)s_d2sf_scale / 65536.0));
+    return 1;
+}
+/* C889 (#372) r2: Tanner's ground on our water cell when he stands on Driver 2's tunnel road (c889_dry: a road plane, within
+ * CHI_C889_NEAR above it). Called only by c204_plugin.c env_ground_c204 after chi_c204_d2_height said 'no height' (our water);
+ * chi_c204_d2_height itself is unchanged for its other callers (C638 / C666 corners, c562 / u2 placement). CHI_C889=1 only. */
+int chi_c889_tanner_ground(int32_t x, int32_t y, int32_t z, int32_t* out) {
+    if (!c889_on() || !s_d2sf || !chicago_active() || s_d2sf_scale <= 0) return 0;
+    uint32_t cell = road_cell_fast(x, z), type = (cell >> 16) & 0x3FFu;
+    if (!cell || type >= 900u || !c236_water_type(type)) return 0;
+    int32_t x2 = (int32_t)(((int64_t)(x - s_d2sf_offx) << 16) / s_d2sf_scale);
+    int32_t z2 = (int32_t)(((int64_t)(z - s_d2sf_offz) << 16) / s_d2sf_scale);
+    int32_t vy2 = (int32_t)(((int64_t)y << 16) / s_d2sf_scale);
+    const uint8_t* pl = d2sf_cell(x2, z2, vy2);
+    if (!c889_dry(pl, x2, z2, y)) return 0;
     *out = (int32_t)lround(d2sf_height(pl, x2, z2) * ((double)s_d2sf_scale / 65536.0));
     return 1;
 }
@@ -2567,10 +2644,10 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
         /* C253: the player on our water: deep (no D2 surface / sea / a raised leaf's gap) = Driver 1's own water (the
          * model's sea flag on: FindSurfaceD2's sea branch = land on the water, sink while drowning); shallow (D2 type 6)
          * = Driver 2's plane with the flag off (C236) */
-        int dp = !pl || le16(pl) == 9;
-        if (!dp && c867_deep(pl, x2, z2)) dp = 1;   /* C867 (#370): a Driver 2 bowl far under our water = deep */
+        int dp = !pl || le16(pl) == 9, c867 = 0;
+        if (!dp && !(c876_on() && c876_lowered(pl)) && !c889_dry(pl, x2, z2, y) && c867_deep(pl, x2, z2)) dp = c867 = 1;   /* C867 (#370): a Driver 2 bowl far under our water = deep */
         c253_water_flag(type, dp);
-        if (dp) pl = NULL;
+        if (dp) pl = (c867 && c861_now()) ? c867_flat() : NULL;   /* C867 + NO DROWNING: the flat surface, no wave dips */
     } else {
         if (!pl && wcell) pl = c236_sea;              /* C236: no surface over our water = Driver 2's sea plane */
         if (pl && le16(pl) == 9 && address == FINDSURF_FN && cpu->gpr[7] == 0u && y < 0xDC && c253_sink())
@@ -3425,6 +3502,11 @@ static int c838_top(int game, int city, int first, int n); static void c838_own(
 static int c857_carousel(void); static int c857_skip_row(int i); static void c857_cursor(int row); static void c857_tick(void);   /* C857 (#367) */
 static void c857_present(uint32_t ra); static void c857_list_extra(int game, int city);
 static uint32_t c857_tables(uint32_t tab, uint32_t lst, uint32_t s, int* nrows);
+static int c873_card(void); static int c873_arena_card(void); static void c873_present(uint32_t ra);   /* C873 (#372) */
+static uint32_t c873_tables(uint32_t tab, uint32_t lst, uint32_t s, int* nrows);
+static int c869_on(void); static const char* c869_hint(int n); static int c869_input(uint32_t press);   /* C869 (#367) */
+static void c869_pic_tick(void); static int c869_own(int idx, int mis); static void c869_pick(int idx, int mis);
+static int c869_tex_block(int is_a, uint32_t blk);
 static int pack_active(void) {
     if (!pack_loaded()) return 0;
     if (s_pick_d1 < 0) return chicago_active();
@@ -3610,7 +3692,8 @@ static void pack_tex_entry(struct CPUState* cpu, uint32_t address) {
         psx_mod_write_word(s_pack_blk + i, w);
     }
     cpu->gpr[7] = s_pack_blk;
-    c833_tex_block(is_a, s_pack_blk);                     /* C833 / C834 (#350): paint CLUTs (default off) */
+    if (!c869_tex_block(is_a, s_pack_blk))                /* C869 (#367): the carousel's colour (CHI_C869, default off) */
+        c833_tex_block(is_a, s_pack_blk);                 /* C833 / C834 (#350): paint CLUTs (default off) */
     fprintf(stdout, "driver.chicago: C157 pair page %d <- pack %s (%u B)\n", (int)page, is_a ? "A" : "B", (unsigned)n); fflush(stdout);
 }
 static uint32_t pack_put_model(uint32_t dst, const uint8_t* blob, uint32_t n) {
@@ -4917,6 +5000,8 @@ static void c206_vblank(const MenuRow* row) {
 #include "chicago/c684/c684_cam.c"      /* C684 / C685 (#238): per-car camera on every car change, WIDE VIEW cheat (default off) */
 #include "chicago/c684/c691_gta.c"      /* C691 (#238): GTA VIEW cheat, top-down camera + 360-degree culling (default off) */
 #include "chicago/c861/c861_nodrown.c"  /* C861 (#370): NO DROWNING cheat, water carries the player (CHI_C861, default off) */
+#include "chicago/c876/c876_faults.c"   /* C876 (#371): RETURN TO FAULTS cheat, L1 drops the ground of the car's region (CHI_C876, default off) */
+#include "chicago/c884/c884_sky.c"      /* C884 (#371): per-frame sky log (CHI_C884_LOG, test aid, default off); the fall fix = CHI_C884F in c876 */
 #include "chicago/c642/c642_mirror.c"   /* C642 (#215): MIRROR (Driver 1's dormant flag 0x8009D8F0 + cull / input / map words; CHI_C642, default off) */
 /* C88 (24.10., layout 2 after the user's probe review): Cheats screen pages (FRONTEND screen id 0x801CDE5C == 6).
  * Driver 1's screen: row k (0..count-1, count 0x800967D8 = 8) is drawn when its unlock entry 0x8008671C + 0x38 k starts
@@ -4958,7 +5043,9 @@ enum { C_NONE = -1, C_INV, C_IMM, C_REAR, C_MINIS, C_STILTS, C_LOWG, C_ANTI, C_I
        C_MEGA,                                                       /* #225 C662 MEGA HORN JUMP: SPD2 0x200 | 0x800 together */
        C_WIDE,                                                       /* #238 C685 WIDE VIEW: SPD2 0x1000 (camera only) */
        C_GTA,                                                        /* #238 C691 GTA VIEW: SPD2 0x2000 (camera only) */
-       C_NODR, C_N,                                                  /* C861 (#370) NO DROWNING: SPD2 0x4000 */
+       C_NODR,                                                       /* C861 (#370) NO DROWNING: SPD2 0x4000 */
+       C_FAULT,                                                      /* C876 (#371) RETURN TO FAULTS: SPD2 0x8000 */
+       C_LEAVE, C_N,                                                 /* C886 (#369) LEAVE CAR: SPD2 0x10000 */
        C_ORIG = 99, C_PAGE = 100 };
 static const uint32_t c_real[C_N] = { 0x8009681Cu, 0x80096820u, 0x8009D8DCu, 0x8009D8E0u, 0x8009D8E4u, 0x8009D8E8u,
                                       0x8009D8ECu, 0x800933C4u, 0x800933CCu, 0x800933C8u, 0x800933C4u, 0x8009342Cu,
@@ -4973,7 +5060,13 @@ static const uint32_t c_real[C_N] = { 0x8009681Cu, 0x80096820u, 0x8009D8DCu, 0x8
                                       0x800933CCu,                                /* #225 C662 MEGA HORN JUMP: SPD2 0xA00 */
                                       0x800933CCu,                                /* #238 C685 WIDE VIEW: SPD2 0x1000 */
                                       0x800933CCu,                                /* #238 C691 GTA VIEW: SPD2 0x2000 */
-                                      0x800933CCu };                              /* C861 (#370) NO DROWNING: SPD2 0x4000 */
+                                      0x800933CCu,                                /* C861 (#370) NO DROWNING: SPD2 0x4000 */
+                                      0x800933CCu,                                /* C876 (#371) RETURN TO FAULTS: SPD2 0x8000 */
+                                      0x800933CCu };                              /* C886 (#369) LEAVE CAR: SPD2 0x10000 */
+/* C886 (#369) LEAVE CAR (user 15.12.): the row exists only with CHI_C886=1 (runtime, default OFF); the rule itself is in
+ * chicago/c204/c204_plugin.c (block 'C886'). No either-or partner. */
+static int c886_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C886"); v = e && *e == '1'; } return v; }
+#define C886_BIT 0x10000u
 /* C286 (Infrastructure #84 09.11., user probe 45): TANK = the player car's damage capacity x 5, ONE HIT = its capacity - 99 %,
  * either-or like NIGHTMARE / HELL; page 3 under PING PONG ULTRA. Word DMGX 0x80093990 (zero block, gp-0x2DE0): bit 0 TANK,
  * bit 1 ONE HIT; exe c286 scales the player's damage in Driver 1's damage routine 0x8003FAE8 (/ 5, x 100; the HUD bar, the
@@ -5024,6 +5117,8 @@ static uint32_t ch_get(int c) {
     case C_WIDE: return c685_on() && (w & C6_WIDE) != 0u;            /* #238 C685 */
     case C_GTA:  return c691_on() && (w & C6_GTA) != 0u;             /* #238 C691 */
     case C_NODR: return c861_on() && (w & C861_BIT) != 0u;           /* C861 (#370) */
+    case C_FAULT: return c876_on() && (w & C876_BIT) != 0u;          /* C876 (#371) */
+    case C_LEAVE: return c886_on() && (w & C886_BIT) != 0u;          /* C886 (#369) */
     default:     return w != 0u;
     }
 }
@@ -5032,7 +5127,7 @@ static void ch_put_all(const uint32_t* tv) {
         if (c != C_INFM && c != C_FTHR && c != C_PING && c != C_PPU && c != C_SPD2 && c != C_SPDU && c != C_TANK && c != C_ONEH
             && c != C_HIGHG && c != C_HAND && c != C_CHAOS && c != C_DENSE
             && c != C_GIANT && c != C_BUSES && c != C_GHOST && c != C_HJUMP && c != C_FREEZE   /* #204 */
-            && c != C_SHJUMP && c != C_MEGA && c != C_WIDE && c != C_GTA && c != C_NODR)       /* #207; #225; #238; C861 */
+            && c != C_SHJUMP && c != C_MEGA && c != C_WIDE && c != C_GTA && c != C_NODR && c != C_FAULT && c != C_LEAVE)   /* #207; #225; #238; C861; C876; C886 */
             psx_mod_write_word(c_real[c], tv[c]);
     if (c286_on() || psx_mod_read_word(0x80093990u))                 /* C286: DMGX (only the menu writes it) */
         psx_mod_write_word(0x80093990u, (tv[C_TANK] ? 1u : 0u) | (tv[C_ONEH] ? 2u : 0u));
@@ -5047,10 +5142,13 @@ static void ch_put_all(const uint32_t* tv) {
                                        | (tv[C_MEGA] && c662_mega_on() ? C6_HJUMP | C6_SHJUMP : 0u)) & c6_mask()   /* #204; #207 C639; #225 MEGA */
                                     | (tv[C_WIDE] && c685_on() ? C6_WIDE : 0u)                       /* #238 C685 WIDE VIEW */
                                     | (tv[C_GTA] && c691_on() ? C6_GTA : 0u)                         /* #238 C691 GTA VIEW */
-                                    | (tv[C_NODR] && c861_on() ? C861_BIT : 0u));                    /* C861 (#370) NO DROWNING */
+                                    | (tv[C_NODR] && c861_on() ? C861_BIT : 0u)                      /* C861 (#370) NO DROWNING */
+                                    | (tv[C_FAULT] && c876_on() ? C876_BIT : 0u)                     /* C876 (#371) RETURN TO FAULTS */
+                                    | (tv[C_LEAVE] && c886_on() ? C886_BIT : 0u));                   /* C886 (#369) LEAVE CAR */
 }
-/* C252 exclusive pairs: the cheat that just went on wins (prev = last vblank's values); returns a mask of cheats changed */
-static uint32_t ch_exclusive(uint32_t* tv, const uint32_t* prev) {
+/* C252 exclusive pairs: the cheat that just went on wins (prev = last vblank's values); returns a mask of cheats changed
+ * (C881: 64 bits, C_GTA and later are cheats 32+) */
+static uint64_t ch_exclusive(uint32_t* tv, const uint32_t* prev) {
     /* user 08.11. (Q107 + correction): either-or = PING PONG / ULTRA, SUPER / ULTRA SPEED, NIGHTMARE / HELL; NIGHTMARE or HELL
      * with ULTRA SPEED is allowed */
     static const int pr[11][2] = { { C_PING, C_PPU }, { C_SPD2, C_SPDU }, { C_NGHT, C_HELL }, { C_TANK, C_ONEH },   /* C286 */
@@ -5060,7 +5158,7 @@ static uint32_t ch_exclusive(uint32_t* tv, const uint32_t* prev) {
                                   { C_HJUMP, C_MEGA }, { C_SHJUMP, C_MEGA },   /* #225 C662: one either-or group of 3 (pairwise: only
                                                                                 * one of them is on before a toggle, the new one wins) */
                                   { C_WIDE, C_GTA } };                         /* #238 C691: WIDE VIEW | GTA VIEW */
-    uint32_t ch = 0;
+    uint64_t ch = 0;
     if (!c252_on()) return 0;
     for (int i = 0; i < 11; i++) {
         if ((i == 10 && !(c685_on() && c691_on())) || (i == 4 && !c570_on()) || (i == 5 && !c571_on()) || (i == 6 && !c627_on()) || (i == 7 && !(c630_on() && c639_on()))
@@ -5068,7 +5166,7 @@ static uint32_t ch_exclusive(uint32_t* tv, const uint32_t* prev) {
         int a = pr[i][0], b = pr[i][1];
         if (!tv[a] || !tv[b]) continue;
         int drop = !prev[b] ? a : b;                     /* b just turned on -> a off, else (a new / both old) b off */
-        tv[drop] = 0; ch |= 1u << drop;
+        tv[drop] = 0; ch |= 1ull << drop;
     }
     return ch;
 }
@@ -5131,6 +5229,40 @@ static const uint32_t ch_draw_new[12] = { 0x8E420004u, 0x02202821u, 0x1200000Du,
 static const uint32_t ch_draw_252[12] = { 0x8E420004u, 0x02202821u, 0x0440000Du, 0x00003021u, 0x00003821u, 0x0C039BC5u,
                                           0xAFA00010u, 0x8E420004u, 0x00000000u, 0x10560004u, 0x26A4079Cu, 0x00000000u };
 static int ch_toggled_by_plugin(uint32_t k) { return k == 0u || k == 6u; }   /* rows whose jump is the no-op */
+/* C876 (#371, probe 80 sheet: 'RETURN TO FAULTS' ran into its OFF): Driver 1's value column stays at x 380 (0x17C); only the
+ * row that shows RETURN TO FAULTS draws its On / Off 32 further right (same font, same row). With CHI_C876 the C252 block
+ * 0x801C765C..88 becomes: lw t1,4(s2) / xori v1,s0,ROW / bltz t1,769C / move a1,s1 / bnez v1,+2 / move a2,zero /
+ * addiu a0,a0,32 / move a3,zero / jal 0x800E6F14 / sw zero,0x10(sp) / beq t1,s6,7694 (On) / addiu a0,s5,0x79C: the value
+ * stays in t1 across the position call (0x800E6F14 touches only t0 / v0 / v1), which frees the words. ROW = the plugin's row
+ * (0xFFFF = none). Row 1's own path: its x word 0x801C75F0 0x17C -> 0x19C; row 2's branch 0x801C7624 goes to the shared block
+ * (its On / Off then from the unlock entry +4 like every C252 row). Off / leaving the screen: Driver 1's words. Guest code only
+ * (PS1-native; M8: the row number from guest code). */
+static const uint32_t ch_draw_876[12] = { 0x8E490004u, 0x3A03FFFFu, 0x0520000Du, 0x02202821u, 0x14600002u, 0x00003021u,
+                                          0x24840020u, 0x00003821u, 0x0C039BC5u, 0xAFA00010u, 0x11360003u, 0x26A4079Cu };
+static void c876_menu_x(int row) {
+    if (psx_mod_read_word(0x801C765Cu) != ch_draw_876[0]) return;      /* not our block (C876 off / another overlay) */
+    uint32_t x = 0x3A030000u | (row == 0 || row >= 2 ? (uint32_t)row & 0xFFFFu : 0xFFFFu);
+    if ((psx_mod_read_word(0x801C7660u) & 0xFFFF0000u) == 0x3A030000u && psx_mod_read_word(0x801C7660u) != x)
+        psx_mod_write_code_word(0x801C7660u, x);
+    uint32_t w1 = psx_mod_read_word(0x801C75F0u), n1 = row == 1 ? 0x2404019Cu : 0x2404017Cu;
+    if ((w1 == 0x2404017Cu || w1 == 0x2404019Cu) && w1 != n1) psx_mod_write_code_word(0x801C75F0u, n1);
+    uint32_t w2 = psx_mod_read_word(0x801C7624u), n2 = row == 2 ? 0x1000000Du : 0x1602000Du;
+    if ((w2 == 0x1602000Du || w2 == 0x1000000Du) && w2 != n2) psx_mod_write_code_word(0x801C7624u, n2);
+}
+/* C886 (#369, Strategy review of p662_6: 'PAGE 1   OFF'): with LEAVE CAR a short last page (probe-80 switches: page 6 = LEAVE CAR +
+ * PAGE 1) puts the page selector on row 2, and Driver 1's row-2 path always draws its own On / Off. While row 2 is the PAGE row its
+ * branch 0x801C7624 (bne -> the shared block 0x801C765C) becomes 'b' to the shared C252 / C876 block, which draws no value for a row
+ * whose unlock entry +4 is negative (the PAGE rows' -1) - the same word C876 uses for its row 2. On every other page / when the screen
+ * is left: Driver 1's word back, unless C876's block is active (c876_menu_x owns the word then; called first). Only with CHI_C886.
+ * Guest code word only (PS1-native). */
+static void c886_menu_row2(int page_row2) {
+    if (!c886_on()) return;
+    uint32_t w2 = psx_mod_read_word(0x801C7624u), n2 = w2;
+    if (w2 != 0x1602000Du && w2 != 0x1000000Du) return;              /* not Driver 1's / our word: hands off */
+    if (page_row2) n2 = 0x1000000Du;
+    else if (psx_mod_read_word(0x801C765Cu) != ch_draw_876[0]) n2 = 0x1602000Du;   /* C876 block not active: Driver 1's word */
+    if (n2 != w2) psx_mod_write_code_word(0x801C7624u, n2);
+}
 /* #191 (C569-C573): the cheat pages after page 1 as one list in the old order, the new rows next to their kin (FEATHER under
  * INFINITE MASS (C570), HIGH GRAVITY under LOW GRAVITY (C571), HANDLING after ULTRA SPEED, CHAOS after PING PONG ULTRA, DENSE
  * TRAFFIC last), cut into pages of at most 7 cheats + the page row; an either-or pair never splits over two pages. All on:
@@ -5185,8 +5317,11 @@ static int c5_pages(int* lay, int want, int nm, int c286) {
  * Every row keeps its own word / bit (Driver 1's page-1 cheats too: their labels from Driver 1's own name table). 8 rows: rows
  * 0-7, fewer: rows 1.. (row 0 hidden). lay (8 rows) gets page 'want' (0 = page 1); returns the number of pages (5). */
 static int c641_pages(int* lay, int want, int nm, int c286) {
-    int list[5][9], n[5] = { 0, 0, 0, 0, 0 };
-#define C641A(p, c) do { list[p][n[p]++] = (c); } while (0)
+    int list[5][8], n[5] = { 0, 0, 0, 0, 0 };
+    /* C881: a page shows 8 rows; a 9th cheat goes to the first of pages 2-5 with a free row (all on: RETURN TO FAULTS on page
+     * 2 after FREEZE TIMER) */
+#define C641A(p, c) do { int q_ = (p); if (n[q_] >= 8) for (q_ = 1; q_ < 5 && n[q_] >= 8; q_++) { } \
+                         if (q_ < 5) list[q_][n[q_]++] = (c); } while (0)
     C641A(0, C_ORIG);
     C641A(1, C_INV); C641A(1, C_IMM);
     if (c286) { C641A(1, C_TANK); C641A(1, C_ONEH); }
@@ -5208,6 +5343,8 @@ static int c641_pages(int* lay, int want, int nm, int c286) {
     if (c573_on()) C641A(4, C_DENSE);
     if (c628_on()) C641A(4, C_BUSES);
     if (c861_on()) C641A(4, C_NODR);                    /* C861 (#370) NO DROWNING (C641 layout: the world page) */
+    if (c876_on()) C641A(4, C_FAULT);                   /* C876 (#371) RETURN TO FAULTS (C641 layout: the world page) */
+    if (c886_on()) C641A(4, C_LEAVE);                   /* C886 (#369) LEAVE CAR (C641 layout: last, next free row) */
 #undef C641A
     if (lay && want >= 0 && want < 5) {
         int k0 = n[want] >= 8 || want == 0 ? 0 : 1;      /* page 1: CREDITS on row 0, as Driver 1 */
@@ -5228,7 +5365,7 @@ static int c641_pages(int* lay, int want, int nm, int c286) {
  * BUSES FREEZE. Every row keeps its own word / bit and label (as C641). Returns the number of pages; lay (8 rows) gets page
  * 'want' (0 = page 1): 8 rows from row 0, fewer from row 1 (page 1: CREDITS on row 0). */
 static int c662_pages(int* lay, int want, int nm, int c286) {
-    int u[26][3], un = 0;                                 /* units of 1..3 cheats (-1 = none); C861: 24 -> 26 */
+    int u[30][3], un = 0;                                 /* units of 1..3 cheats (-1 = none); C861: 24 -> 26; C876: 28; C886: 30 */
 #define C662U(a, b, c) do { u[un][0] = (a); u[un][1] = (b); u[un][2] = (c); un++; } while (0)
     C662U(C_INV, -1, -1); C662U(C_IMM, -1, -1);
     if (c286) C662U(C_TANK, C_ONEH, -1);
@@ -5247,6 +5384,7 @@ static int c662_pages(int* lay, int want, int nm, int c286) {
     C662U(C_NOCL, c629_on() ? C_GHOST : -1, -1);          /* GHOST right next to NOCLIP (user 25.11.) */
     if (c861_on()) C662U(C_NODR, -1, -1);                 /* C861 (#370) NO DROWNING: right after NOCLIP / GHOST (probe-77b switches:
                                                            * page 4 HAND NOCL GHOST NODR ANTI MIRR, PING PONG | ULTRA open page 5) */
+    if (c876_on()) C662U(C_FAULT, -1, -1);                /* C876 (#371) RETURN TO FAULTS: right after NO DROWNING (world group) */
     C662U(C_ANTI,c642_on() ? C_MIRR : -1, -1);           /* MIRROR next to ANTIPODEAN (#215) */
     C662U(C_PING, C_PPU, -1);
     if (c685_on() || c691_on())                           /* #238 C691 GTA VIEW: one either-or unit with WIDE VIEW */
@@ -5256,6 +5394,7 @@ static int c662_pages(int* lay, int want, int nm, int c286) {
     if (c573_on()) C662U(C_DENSE, -1, -1);
     if (c628_on()) C662U(C_BUSES, -1, -1);
     if (c631_on()) C662U(C_FREEZE, -1, -1);
+    if (c886_on()) C662U(C_LEAVE, -1, -1);                /* C886 (#369) LEAVE CAR: last = the next free row (no other row moves) */
 #undef C662U
     int pg = 0, cnt = 0, list[8], n = 0;
     for (int i = 0; i < un; i++) {
@@ -5285,6 +5424,8 @@ static void cheats_vblank(void) {
     static uint32_t blk662, str_mg, str_pg[8];                          /* #225 C662: MEGA HORN JUMP + PAGE 1..8 (80-byte block) */
     static uint32_t str_wv, str_gt;                                     /* #238 C685: WIDE VIEW (own 12-byte guest block); C691 GTA VIEW */
     static uint32_t str_nd;                                             /* C861 (#370): NO DROWNING (own 12-byte guest block) */
+    static uint32_t str_rf;                                             /* C876 (#371): RETURN TO FAULTS (own 20-byte guest block) */
+    static uint32_t str_lc;                                             /* C886 (#369): LEAVE CAR (own 12-byte guest block) */
     static int sel_turn;                                               /* #225 C662: the last page turn came from the selector row */
     if (on < 0) { const char* e = getenv("CHI_C88_MENU"); on = !(e && *e == '0'); }
     if (!on) return;
@@ -5324,7 +5465,7 @@ static void cheats_vblank(void) {
             if (psx_mod_read_word(CH_UNLOCK + 0x38u * k) == CH_HIDDEN) psx_mod_write_word(CH_UNLOCK + 0x38u * k, 0xFFFFFFFEu);
         }
         psx_mod_write_word(CH_ROWS, saved_count);
-        uint32_t dropped = ch_exclusive(tv, prev);
+        uint64_t dropped = ch_exclusive(tv, prev);
         ch_put_all(tv);
         c265_from_words(); s_c265_cheats_up = 0;
         c695_commit();                                   /* #245 C695: the selection (CHI_C695) */
@@ -5335,8 +5476,10 @@ static void cheats_vblank(void) {
             char b[220]; int n = 0;
             for (int i = 0; i < 15; i++) n += snprintf(b + n, sizeof b - (size_t)n, " %X", (unsigned)psx_mod_read_word(cw[i]));
             if (c642_on()) n += snprintf(b + n, sizeof b - (size_t)n, " %X", (unsigned)psx_mod_read_word(C642_MIRR));   /* #215: 16th = MIRROR */
-            fprintf(stdout, "driver.chicago: C252 left: dropped %X words%s\n", (unsigned)dropped, b);
+            fprintf(stdout, "driver.chicago: C252 left: dropped %llX words%s\n", (unsigned long long)dropped, b);
         }
+        c876_menu_x(-1);                                 /* C876: Driver 1's value x words back */
+        c886_menu_row2(0);                               /* C886: Driver 1's row-2 branch back */
         inited = 0; page = 0;
         return;
     }
@@ -5434,15 +5577,29 @@ static void cheats_vblank(void) {
         psx_mod_write_word(a, 0x44204F4Eu); psx_mod_write_word(a + 4u, 0x4E574F52u); psx_mod_write_word(a + 8u, 0x00474E49u);   /* 'NO D' 'ROWN' 'ING' */
         str_nd = a;
     }
+    if (c876_on() && !str_rf) {                          /* C876 (#371): 'RETURN TO FAULTS' (20 bytes, Driver 1 menu font) */
+        uint32_t a = psx_mod_alloc_guest_memory(20u, 16u);
+        if (!a) return;
+        psx_mod_write_word(a, 0x55544552u); psx_mod_write_word(a + 4u, 0x54204E52u); psx_mod_write_word(a + 8u, 0x4146204Fu);   /* 'RETU' 'RN T' 'O FA' */
+        psx_mod_write_word(a + 12u, 0x53544C55u); psx_mod_write_word(a + 16u, 0u);                                             /* 'ULTS' */
+        str_rf = a;
+    }
+    if (c886_on() && !str_lc) {                          /* C886 (#369): 'LEAVE CAR' (12 bytes, Driver 1 menu font) */
+        uint32_t a = psx_mod_alloc_guest_memory(12u, 16u);
+        if (!a) return;
+        psx_mod_write_word(a, 0x5641454Cu); psx_mod_write_word(a + 4u, 0x41432045u); psx_mod_write_word(a + 8u, 0x00000052u);   /* 'LEAV' 'E CA' 'R' */
+        str_lc = a;
+    }
     uint32_t pad = psx_mod_read_word(PAD_PRESS) & 0xFFFFu, press = pad & ~pad_prev;
     pad_prev = pad;
     int want = page;
     if (!inited) {
         int ok = 1;                                      /* the draw patch (overlay code, checked word by word) */
-        const uint32_t* draw = c252 ? ch_draw_252 : ch_draw_new;
+        const uint32_t* draw = c252 ? (c876_on() ? ch_draw_876 : ch_draw_252) : ch_draw_new;   /* C876: per-row value x */
         for (int i = 0; i < 12; i++) {
             uint32_t w = psx_mod_read_word(0x801C765Cu + 4u * (uint32_t)i);
-            if (w != ch_draw_old[i] && w != ch_draw_new[i] && w != ch_draw_252[i]) ok = 0;
+            if (w != ch_draw_old[i] && w != ch_draw_new[i] && w != ch_draw_252[i] && w != ch_draw_876[i]
+                && !(i == 1 && (w & 0xFFFF0000u) == 0x3A030000u)) ok = 0;
         }
         if (!ok) { on = 0; return; }                     /* unexpected overlay: leave Driver 1's screen alone */
         for (int i = 0; i < 12; i++) psx_mod_write_code_word(0x801C765Cu + 4u * (uint32_t)i, draw[i]);
@@ -5487,7 +5644,7 @@ static void cheats_vblank(void) {
         }
     }
     if (page >= 0 && c252) {                         /* C252: exclusive pairs, then every row's On / Off (+4) and proxy */
-        uint32_t ch = ch_exclusive(tv, prev);
+        uint64_t ch = ch_exclusive(tv, prev);
         for (uint32_t k = 0; k < 8u; k++) {
             if (rows[k] < 0 || rows[k] >= C_N) continue;
             uint32_t v = tv[rows[k]] ? 1u : 0u;
@@ -5566,6 +5723,8 @@ static void cheats_vblank(void) {
                 else if (lay[k] == C_WIDE) nm = str_wv;                                            /* #238 C685 */
                 else if (lay[k] == C_GTA) nm = str_gt;                                             /* #238 C691 */
                 else if (lay[k] == C_NODR) nm = str_nd;                                            /* C861 (#370) */
+                else if (lay[k] == C_FAULT) nm = str_rf;                                           /* C876 (#371) */
+                else if (lay[k] == C_LEAVE) nm = str_lc;                                           /* C886 (#369) */
                 else if (lay[k] == C_ANTI) nm = saved_names[7];
                 else if (lay[k] >= C_INV && lay[k] <= C_STILTS) nm = saved_names[lay[k] + 1];   /* #207 C641: Driver 1's own label
                                                                                                  * (row 1-5 = INVINCIBILITY..STILTS) */
@@ -5585,6 +5744,10 @@ static void cheats_vblank(void) {
             psx_mod_write_word(CH_CURSOR, sel_turn ? (uint32_t)page_row : (uint32_t)(first < 0 ? 1 : first));
         else if (page >= 0) psx_mod_write_word(CH_CURSOR, (want || c641) ? (uint32_t)(first < 0 ? 1 : first) : (uint32_t)page_row);   /* #207 C641: no PAGE row */
         page = want; sel_turn = 0;
+        {   int rf = -1;                                 /* C876 (#371): the RETURN TO FAULTS row's value x */
+            for (int k = 0; k < 8; k++) if (rows[k] == C_FAULT) rf = k;
+            c876_menu_x(rf); }
+        c886_menu_row2(rows[2] == C_PAGE);               /* C886 (#369): a PAGE row on row 2 draws no value */
     }
 }
 
@@ -6195,8 +6358,11 @@ static int c704_row(int i) { return s_cars[i].game == 1u && s_cars[i].city == C7
 static int s_c704_grouped;                                  /* the groups list holds the beta group */
 /* the beta group is the 11th group (Rio would go to a second groups page nobody sees: the groups screen has no page hint) ->
  * with it the groups screen shows up to 12 rows on one page (row step 24 / 22 below); 10 rows everywhere else as before */
+static int c883_on(void);                                   /* C883 (#372, chicago/c562/c562_spawn.c) */
 static int cm_rows_cap(void) {
     if (s_cm_phase == 2 && c857_carousel()) return 1;      /* C857 (#367): the carousel = one car a page */
+    if (s_cm_phase == 3 && c873_card()) return 1;          /* C873 (#372): the map card = one start point a page */
+    if (s_cm_phase == 3 && c883_on() && c562_nslots() > 10) return 12;   /* C883 (#372): the list = up to 12 start points a page */
     if (s_cm_phase == 1 && s_c704_grouped && s_grp_n > 10) return s_grp_n > 12 ? 12 : s_grp_n;
     return 10;
 }
@@ -6461,6 +6627,8 @@ static void cm_tables(int car_mode) {
         }
     } else if (s_cm_phase == 2 && c857_carousel()) {         /* C857 (#367): the carousel page (picture drawn at the present) */
         (void)c857_tables(tab, lst, str, &n);
+    } else if (s_cm_phase == 3 && c873_card()) {             /* C873 (#372): the start-point map card (map drawn at the present) */
+        (void)c873_tables(tab, lst, str, &n);
     } else {
         int rows = cm_rows_on_page(s_cm_page), pages = cm_pages();
         n = rows;
@@ -6648,6 +6816,7 @@ static int cm_patch(int on) {
 }
 static void car_menu_vblank(void) {
     c857_tick();                                              /* C857 (#367): the carousel's picture cache */
+    c869_pic_tick();                                          /* C869 (#367): the pictures' paint follows the colour */
     static int en = -1;
     if (en < 0) { const char* e = getenv("CHI_C157_MENU"); en = !(e && *e == '0'); }
     static int fe_seen;                                       /* C174: the frontend was up last vblank */
@@ -6804,6 +6973,7 @@ static void car_menu_vblank(void) {
         c213_blink(1u);                                      /* C213 (b): back = the shutter opens (as Driver 1's back) */
         return;
     }
+    if (s_cm_phase == 2 && c869_input(press)) return;        /* C869 (#367): Up / Down = the car's colour (default off) */
     if ((press & (0x8000u | 0x2000u)) && pages > 1) {        /* left / right: turn the page */
         s_cm_page = (s_cm_page + ((press & 0x8000u) ? pages - 1 : 1)) % pages;
         int m = cm_rows_on_page(s_cm_page);
@@ -6835,10 +7005,12 @@ static void car_menu_vblank(void) {
         int raw_idx = idx;
         idx = c560_pick(idx);                                /* C560: the running map's own row = its own car (-1) */
         idx = c833_own(raw_idx, idx, mis);                   /* C833 / C834 (#350): an own Driver 2 car with a paint -> its pack */
+        idx = c869_own(idx, mis);                            /* C869 (#367): the own car in another colour -> its pack */
         c838_own(raw_idx, idx, mis);                         /* C838 (#354): the start car row = the city's own car (paint) */
         int pd1 = mis ? c561_d1_city() : cm_d1_city();       /* C561: a Driver 1 mission's map */
         if (idx != s_car_sel || (idx >= 0 && !s_pack) || s_pick_d1 != pd1) { s_pick_d1 = pd1; pack_select(idx); }
         c833_pick(idx, mis);                                 /* C833 / C834 (#350): the paint of this pick (default off) */
+        c869_pick(idx, mis);                                 /* C869 (#367): the carousel colour of this pick (default off) */
         if (race_game() && race_map() == 2) {               /* C181: a race in LA: the weather picks LA's day / night level */
             s_la_day = s_have_laday && s_wx >= 0 && !wx_is_night(s_wx); s_la_day_sel = 1;
             if (s_virtual != V_LA) select_virtual(V_LA);
@@ -6862,6 +7034,7 @@ static void chicago_slot_vblank(void) {
     c642_hdr_pre();                                      /* #215 C642: the replay header before the syncs below write it */
     cheats_vblank();
     c569_vblank();                                       /* #191 C569-C574: header bits, LOW POLY player, HANDLING */
+    c876_vblank();                                       /* C876 (#371): the dropped ground back on quit / cheat off / city change */
     c627_hdr_vblank();                                   /* #204 C627-C631: replay header bits 25-29 */
     c642_hdr_vblank();                                   /* #215 C642 MIRROR: header bit 31, demo, code words */
     c265_vblank();                                       /* C265: cheats back after the attract demo */
@@ -11920,6 +12093,7 @@ static void beam_entry(struct CPUState* cpu, uint32_t address) {
     s_beam_car = cpu->gpr[4];
     s_c281_new = 1;
     c365_begin(cpu);                                     /* C365 (#118): Driver 2's pool shape / tint (default off) */
+    c891_begin(cpu);                                     /* C891 r2 (#370): head-pool flag + point count */
 }
 /* C281 (Infrastructure #83, user probe 45 snapshot 165231 + runner c273_cars Havana night: 'car lights shine through other
  * cars'): FUN_80040BAC's head-beam pool = 4 big semi-transparent G4 quads (local z -550 .. -2250 ahead of the car) sorted
@@ -11945,6 +12119,18 @@ static void c281_ab_vblank(void) {                       /* runner A/B in one sc
     static uint32_t n;
     if ((n++ & 7u) == 0u) { FILE* g = fopen(f, "rb"); s_c281_ab = g != NULL; if (g) fclose(g); }
 }
+/* C891 (Infrastructure #370, 16.12., user probe 80 Rio night 172413..172425: an ONCOMING car's head-beam pool broke into
+ * pieces and vanished while still on screen): C281 sorted that pool behind the far end of a car standing in its beam box (here
+ * the player, nearer the camera than the beam car: 0x80097480 = 782..1694 = camera z ~2040), so every pool part between the
+ * camera and the player sorted under the road. CHI_C891=1 (runtime, default OFF): a car NEARER the camera than the beam car
+ * does not move the pool (Driver 2's PlacePoolForCar / sQuad: LightSortCorrect only, debris.c / shadow.c); a car beyond it
+ * (C281's own case, 165231) still does. Host-only like C281 (M8: one compare in the same guest cave). */
+static int c891_on(void) {
+    static int v = -1, ab = 1; static const char* f; static uint32_t n;
+    if (v < 0) { const char* e = getenv("CHI_C891"); v = e && *e == '1'; f = getenv("CHI_C891_ABFILE"); }
+    if (v && f && *f && (n++ & 31u) == 0u) { FILE* g = fopen(f, "rb"); ab = g != NULL; if (g) fclose(g); }   /* test aid: on while the file exists */
+    return v && ab;
+}
 static void c281_pool_sort(void) {
     if (!s_c281_new) return;
     s_c281_new = 0;
@@ -11960,6 +12146,7 @@ static void c281_pool_sort(void) {
     /* camera z of the beam's middle (car-local (0, 0, -1350) -> world via the car's draw matrix) */
     int64_t wx = px + (((int64_t)m[2] * -1350) >> 12), wz = pz + (((int64_t)m[8] * -1350) >> 12);
     int64_t zmid = ((int64_t)c20 * (wx - camx) + (int64_t)c22 * (wz - camz)) >> 12;
+    int64_t c891_zb = ((int64_t)c20 * (px - camx) + (int64_t)c22 * (pz - camz)) >> 12;   /* C891: the beam car's camera z */
     int64_t far = INT64_MIN;
     for (uint32_t j = 0; j <= 24u; j++) {
         if (j == s_beam_car) continue;
@@ -11973,6 +12160,7 @@ static void c281_pool_sort(void) {
             if (lz < -2600 / q || lz > -150 / q || lx < -750 / q || lx > 750 / q) continue;
         }
         int64_t zc = ((int64_t)c20 * (px + dx - camx) + (int64_t)c22 * (pz + dz - camz)) >> 12;
+        if (c891_on() && zc < c891_zb) continue;          /* C891: nearer the camera than the beam car */
         int64_t mg = c305_on() ? 150 : 600;
         if (zc + mg > far) far = zc + mg;
     }
@@ -11982,6 +12170,7 @@ static void c281_pool_sort(void) {
     if (bias > 4000) bias = 4000;
     psx_mod_write_word(0x80097480u, (uint32_t)(int32_t)bias);
 }
+#include "chicago/c891/c891_pool.c"    /* C891 r2 (#370): head-beam pool clipped like Driver 2 + kept under a car in it (CHI_C891, default off) */
 #include "chicago/c696/c696_tracks.c"  /* C696 (#246): tyre tracks at the rear tyre centres, strips centred, tyre width (CHI_C696, default off) */
 static void rotpoint_entry(struct CPUState* cpu, uint32_t address) {
     (void)address;
@@ -12293,6 +12482,7 @@ static void c305_skid_entry(struct CPUState* cpu, uint32_t address) {       /* F
     c504_bar_city();                                     /* C504 (#176): after the player's bar, before the AI cars' */
     c365_tint_flush();                                   /* C365 (#118): the last car's pool (after all cars) */
     c380_sky_halve();                                    /* C380 (#123): DrawSkyDome ran just before: D2's half-bright reflection */
+    c884_sky(cpu);                                       /* C884 (#371): sky log (CHI_C884_LOG, default off) */
     c696_skid();                                         /* #246 C696: new strips centred, the car's tyre width */
     c627_skid();                                         /* #204 C627 GIANT: tyre-track strips x 1.5 */
     if (!c305_on()) return;
@@ -15541,6 +15731,7 @@ static void c129_timestep_entry(struct CPUState* cpu, uint32_t address) {
     c627_timestep();                                     /* #204: round-3 cheats off in a demo; C630 HORN JUMP, C631 FREEZE TIMER (D1) */
     c642_timestep();                                     /* #215 C642 MIRROR: off in an attract demo */
     c861_timestep();                                     /* C861 (#370) NO DROWNING: DrawCar's centre-test words (CHI_C861) */
+    c876_timestep();                                     /* C876 (#371) RETURN TO FAULTS: L1 drops the ground (CHI_C876) */
     c267_frame();                                      /* C267: Driver 2's gravity (x1.32) in the D2 cities */
     c235_frame();                                        /* C235: Chicago's lifting bridges (timers, leaf models) */
     c492_frame();                                        /* C492 (#171): Driver 2's wall-barrier push rule (CHI_C492, D2 cities) */
@@ -15589,6 +15780,7 @@ static void c129_post_physics_entry(struct CPUState* cpu, uint32_t address) {
     c180_post_physics();                                 /* C180 ping pong caps (any city) */
     c236_post_physics();                                 /* C236: Driver 2's water damage / deep-water end (player) */
     c204_post_physics();                                 /* C204 on foot: one Tanner game frame (option on only) */
+    if (c876_on()) c876_unborrow();                      /* C876 (#371): the last ground answer's borrowed words back */
     c691_frame();                                        /* #238 C691 GTA VIEW: the top-down camera (after Tanner) */
     c701_garage_frame();                                 /* #255 C701 part B: the beta garage's camera (CHI_C701_GARAGE) */
     u2_post_physics();                                   /* C268 #79: chase stream car after physics (CHI_U2 only) */
@@ -15814,6 +16006,8 @@ static void c270_selftest_entry(struct CPUState* cpu, uint32_t address) { (void)
 #include "chicago/c373/c373_card.c"     /* C373 (#119): in-game card dialogs keep the font CLUT (CHI_C373, default off) */
 #include "chicago/c287/c287_stamp.c" /* C287 (#86): the PRO stamp on the main menu (CHI_C287) */
 #include "chicago/c857/c857_carousel.c" /* C857 (#367): car select carousel with pictures (CHI_C857, default off) */
+#include "chicago/c873/c873_mapcard.c" /* C873 (#372): start-point map card (CHI_C873, default off) */
+#include "chicago/c869/c869_colour.c"   /* C869 (#367): carousel colours, Up / Down (CHI_C869, default off) */
 #include "chicago/c336/c336_lights.c"   /* C336 (#103): Driver 2's traffic-light cycle in D2 cities (CHI_C336, default off) */
 #include "chicago/c335/c335_coplight.c"   /* C335 (#103): Driver 2's cop light bar per city (CHI_C335, default off) */
 #include "chicago/c851/c851_siren.c"      /* C851 (#361): emergency packs' own Driver 2 siren + lamp points (CHI_C851, default off) */

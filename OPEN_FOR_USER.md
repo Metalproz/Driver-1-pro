@@ -5,33 +5,13 @@ as they come up, and answered items move to "Answered" with the date. Ask "what'
 Every section is ordered by impact: what changes the engine / the whole game most comes first.
 
 ## Decisions waiting for you
-- **C796 Rio 'Boat jump' (ANSWERED 04.12.: (a) Driver 2 car physics on the ship)**: the ship and its ramp now move like in Driver 2, but at your timing our car still flies about a quarter short of the quay. Driver 2 itself would make it at that timing; the difference is how Driver 1's car physics handles the ramp. (a) use Driver 2's own car physics while you are on the ship and in the jump (recommended, closest to Driver 2, a bigger engine step), (b) a small jump helper Driver 2 doesn't have, or (c) leave it: the jump then only works if you start it earlier.
 
-- **C741 Chicago canal water (ANSWERED 04.12.: make them sink)**: the empty band in the canal at your snapshot is now filled with water (next test build). That new water is only a picture: a car that gets down there drives on hidden ground instead of sinking. (a) make those spots sink cars like the rest of the river, D2-style (recommended), or (b) leave them as picture only.
 - **C740 Extra draw far road (asked 29.11.)**: at your Havana sea-front snapshot (150102) our far promenade and sea-wall steps match Driver 2's own (REDRIVER2 at the same spot). Next time something in the distance looks wrong with Extra draw, take a snapshot and say which thing (e.g. "the road at the top left flickers"). Until then nothing changes.
-
-
-
 
 - **C532 / C533 'Stop the truck' (Havana, the bomb truck)**: we played it in story mode with videos on: the truck's damage bar disappears once you take the truck, and after the garage door closes 'Mission Complete' appears. Next time the damage bar stays or the mission doesn't end, please take a snapshot right then.
 
-- **C543 last mission, broken / missing cars**: FIXED 29.11. (cars not drawn while the heli is in view, Extra draw; #272) -> check in probe 66/67 (Rio mission 40).
-
-
-- **C579 Driver 1 pursuits (DECIDED 15.12., in work)**: user: fix the recordings with a hard crash in the middle of the chase (not the end crashes): keep each recording's intended route, minimal changes to the recorded steering just before the crash; first measure all 120 recordings. Worker #375. Extra draw traffic fix is in probe 80.
-
-
-
-
-
-
-- **Hyper-V VM test (08.12.)**: DONE 12.12. (VM D1P-Clean used for the 0.4.0 release test).
-
-
 ## Checks waiting for you
 - **Probe 'd2 cities 81' (published 17.12. 07:20, Desktop/Driver Probe Tests)**: fixes from your probe-80 reports: RETURN TO FAULTS fall sky clean + full speed (C884F), far streets join the near ones with Extra draw (C887), Havana harbour tunnel without drowning / water effects (C889), 'To the docks' ferry deck sails with the car (C888), MP minimap dot on the road (C890), LEAVE CAR cheat page 6 + no Felony bar on foot (C886), Pursuit crash fixes (C579R), more start points + Newtown / Desert cards (C883), CPU setting rework (C871B=2). Added 17.12. 08:55 (same exe, bat switch): oncoming headlight pool stays a soft pool up close (C891). CHECK: 1) RETURN TO FAULTS in a Driver 1 city, watch the sky while falling; 2) Havana: drive through the harbour tunnel; 3) Extra draw on: look down a long street. Laptop: run 'Driver S0k (probe 81)' once (one bat, lid open).
-- **Probe 'd2 cities 80' (user feedback 15.12.)**: map card + car colour selectors work as envisioned (C873, C869 DONE); RETURN TO FAULTS works perfectly (C876 DONE). New: C883 more start points (+4 per city, fewer on small maps) + Newtown card with a better view + a Desert card, all also in Survival (#372); C884 snap 20261215-190135-v37302: sky below the red line drawn again in Driver 2 maps (C559 look lost) (#371); C885 cheat explanations on the GitHub page.
-- **C887 far-distance gaps (ANSWERED 16.12.)**: user meant gaps between streets where Driver 1's normal draw area meets the Extra-draw far area (streets not connected); the far draw must be touched up. Sky stays the Driver 1 dome, no fade/tint. -> #360 r2.
 - **M11 check (08.12., optional)**: Miami story mission 'Bait for a Trap': does the last part ('Don't lose him' after the double-cross) finish when you play it? The test scripts can't drive that escort part (rammed lead car barely moves), so game vs script is undecided.
 - **Buses clipping / flipping downhill (C638), when you see it again** (24.11.): press the snapshot key right there. We have a fix that measurably keeps bus ends out of the road, but could not find your spot to prove it on screen.
 
@@ -62,6 +42,14 @@ Which cars and city, and what you were doing (speed, straight road / corner / bu
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 22.12.: checkup: yes to local commit, docs split into archives, deletion of unreferenced test screenshots -> done.
+- **C796 Rio 'Boat jump' (ANSWERED 04.12.: (a) Driver 2 car physics on the ship)**: the ship and its ramp now move like in Driver 2, but at your timing our car still flies about a quarter short of the quay. Driver 2 itself would make it at that timing; the difference is how Driver 1's car physics handles the ramp. (a) use Driver 2's own car physics while you are on the ship and in the jump (recommended, closest to Driver 2, a bigger engine step), (b) a small jump helper Driver 2 doesn't have, or (c) leave it: the jump then only works if you start it earlier.
+- **C741 Chicago canal water (ANSWERED 04.12.: make them sink)**: the empty band in the canal at your snapshot is now filled with water (next test build). That new water is only a picture: a car that gets down there drives on hidden ground instead of sinking. (a) make those spots sink cars like the rest of the river, D2-style (recommended), or (b) leave them as picture only.
+- **C543 last mission, broken / missing cars**: FIXED 29.11. (cars not drawn while the heli is in view, Extra draw; #272) -> check in probe 66/67 (Rio mission 40).
+- **C579 Driver 1 pursuits (DECIDED 15.12., in work)**: user: fix the recordings with a hard crash in the middle of the chase (not the end crashes): keep each recording's intended route, minimal changes to the recorded steering just before the crash; first measure all 120 recordings. Worker #375. Extra draw traffic fix is in probe 80.
+- **Hyper-V VM test (08.12.)**: DONE 12.12. (VM D1P-Clean used for the 0.4.0 release test).
+- **Probe 'd2 cities 80' (user feedback 15.12.)**: map card + car colour selectors work as envisioned (C873, C869 DONE); RETURN TO FAULTS works perfectly (C876 DONE). New: C883 more start points (+4 per city, fewer on small maps) + Newtown card with a better view + a Desert card, all also in Survival (#372); C884 snap 20261215-190135-v37302: sky below the red line drawn again in Driver 2 maps (C559 look lost) (#371); C885 cheat explanations on the GitHub page.
+- **C887 far-distance gaps (ANSWERED 16.12.)**: user meant gaps between streets where Driver 1's normal draw area meets the Extra-draw far area (streets not connected); the far draw must be touched up. Sky stays the Driver 1 dome, no fade/tint. -> #360 r2.
 - 16.12.: C879 Driver 2 PS1 test client: user took 9 snapshots (Chicago fall); says RETURN TO FAULTS already works perfectly as intended in our project -> closed, no change; PNGs kept as reference in devtest/_strategy/c879_ps1_ref.
 - 16.12.: C887 = gaps between the normal draw area and the Extra-draw area (streets not connected) -> fix the far draw, sky unchanged (#360 r2). C884 = the sky stays Driver 1's (no red-line cut); it glitches while falling with RETURN TO FAULTS -> fix that case (#371 r2; user may send a snapshot). C886 LEAVE CAR = no felony bar for Tanner on foot (#369 r3).
 - 16.12.: old probe check lists (probes 55-79, S0h/S0j) moved here; newer probes replaced them:

@@ -43,7 +43,8 @@ BIOS = APP / "psxrecomp" / "bios" / "SCPH1001.BIN"
 SPOTS = APP / "driver_personal" / "chicago" / "devtools" / "spots.json"
 # for a live-lookup chat on the laptop: debug client, command list, technical notes, roadmap
 DEVTOOLS = [APP / "driver_personal" / "driver_dbg.py", APP / "psxrecomp" / "TCP_COMMANDS.md",
-            APP / "driver_personal" / "chicago" / "NOTES.md", APP / "driver_personal" / "ROADMAP.md", SPOTS]
+            APP / "driver_personal" / "chicago" / "NOTES.md", APP / "driver_personal" / "ROADMAP.md", SPOTS,
+            APP / "driver_personal" / "chicago" / "NOTES_INDEX.md", APP / "driver_personal" / "chicago" / "NOTES_ARCHIVE.md"]
 LAPTOP_CHAT = r"""# Live lookup on this PC (for a Claude chat opened in this folder)
 
 This folder is a published copy of the user's Driver dev client (Chicago port, personal use).
@@ -53,7 +54,7 @@ snapshots and logs from here (dev\dumps, dev\logs) after OneDrive syncs them.
 - While the game runs, its debug server listens on 127.0.0.1:4370 (one JSON request per
   connection): `python devtools/driver_dbg.py frame | read ADDR N | watch ADDR N | snapshot`.
   Full command list: devtools/TCP_COMMANDS.md.
-- Addresses, formats, known bugs and the ruled-out list: devtools/NOTES.md. Open issues: devtools/ROADMAP.md.
+- Addresses, formats, known bugs and the ruled-out list: devtools/NOTES_INDEX.md (sections in NOTES.md / NOTES_ARCHIVE.md). Open issues: devtools/ROADMAP.md.
   Test spots: devtools/spots.json (Driver 2 coordinates) / spots.txt.
 - F9 or L3+R3 saves a snapshot to dev/dumps/<time>/ (ram.bin, regs.json, screen.png, heartbeat.json).
   Summarize with short scripts; don't read whole dumps.

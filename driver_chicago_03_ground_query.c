@@ -105,6 +105,65 @@ static void c332_after(struct CPUState* cpu, uint32_t address) {
     if (b != wb) psx_mod_write_code_word(C332_B, wb);
     if (c != wc) psx_mod_write_code_word(C332_C, wc);
 }
+/* C917 (Infrastructure #424 23.12., user probe 84 snap 20261223-183912-v37993: 'driving in this tunnel looks like i drive on water or
+ * grass, its slippery and controller vibrates'): our road cells over Havana's tunnels are the converter's water (the sea is drawn above).
+ * C37 / C889 give the car Driver 2's tunnel road as height, but Driver 1's FindSurfaceD2 still takes the ROUGH flag from the cell's model
+ * (flags2 0x4000 = water, 0x8001F074..84): half the wheel force (0x800 instead of 0x1000: grip AND suspension), +-8 bumps, wheel onGrass,
+ * and for the player 0x80097028 = 1 = the speed-dependent large pad motor (FUN_800359D0). Driver 2 asks the surface under the wheel
+ * only (REDRIVER2 wheelforces.c 249-299: forcefac 2048 / onGrass for SURF_GRASS only; dr2roads.c sdGetCell 320-417).
+ * CHI_C917=1 (runtime, default OFF): a FindSurfaceD2 query on our water cell whose Driver 2 plane is not grass / water / deep water /
+ * an event leaf, and which is really there - the plane at or above the cell's water height (quays, shore roads), or a road (surface >=
+ * 32) with the point within CHI_C889_NEAR (700) above it (tunnels under the water) - runs with the rough flag 0 ('andi v0, v0, 1' at
+ * 0x8001F084 -> 'andi v0, v0, 0'; the original word again for every other query). A point past the tunnel wall (C480 / C421: no plane, the
+ * centre's road continued) follows the car's centre. Under the water height without a road, C867-deep, sea: unchanged (water, drowning).
+ * MapHeight (shadow, light pool, camera) adds the same bumps from the same model flag at 0x8001F904: same rule. The third reader is Driver
+ * 1's AddTyreTrack FUN_80029C00 (0x80029CFC: a skidding player's tyre on our water cell = brown smoke, dirt, track type 2 and the rumble
+ * flag 0x80097028 again; REDRIVER2 shadow.c AddTyreTrack 137-160 asks sdGetCell): c917_track at FUN_800299B8's track points takes the
+ * answer of the car's rear wheels (1 / 3) in this step: all of them on Driver 2 ground -> no dirt (a wheel on grass / water: as before).
+ * CHI_C917=3: + Driver 2's moving decks (lifting bridge leaves, ferries) over our water; not proposed (their jumps are tuned).
+ * Host-only like the d2sf hook (M8: the guest FindSurfaceD2 takes the flag from the plane's surface it has just looked up). */
+#define C917_W 0x8001F084u                                    /* andi v0, v0, 1 = 0x30420001 */
+#define C917_M 0x8001F904u                                    /* andi v0, v0, 0x4000 = 0x30424000 (MapHeight) */
+#define C917_T 0x80029CFCu                                    /* andi v0, v0, 0x4000 = 0x30424000 (AddTyreTrack) */
+static int s_c917_wcell, s_c917_dry;                          /* this query: our water cell / Driver 2 ground there */
+static uint8_t s_c917_wheel[25][4];                           /* per car and wheel, last step: 0 not our water, 1 water, 2 Driver 2 ground */
+static int c917_on(void) {
+    static int v = -1;
+    if (v < 0) { const char* e = getenv("CHI_C917"); v = e && *e ? atoi(e) & 3 : 0; if (!(v & 1)) v = 0; }
+    return v;
+}
+static void c917_word(uint32_t a, uint32_t orig, uint32_t off, int dry) {
+    uint32_t w = psx_mod_read_word(a), want = dry ? off : orig;
+    if (w != want && (w == orig || w == off)) psx_mod_write_code_word(a, want);   /* unknown word: hands off */
+}
+static void c917_after(struct CPUState* cpu, uint32_t address) {
+    if (!c917_on()) return;
+    if (address != FINDSURF_FN) { c917_word(C917_M, 0x30424000u, 0x30420000u, s_c917_dry); return; }
+    c917_word(C917_W, 0x30420001u, 0x30420000u, s_c917_dry);
+    if (cpu->gpr[31] != 0x8001E488u) return;                 /* StepOneCar's wheel query: car s5, wheel s7 (as c236_wheel) */
+    uint32_t car = (cpu->gpr[21] & 0x1FFFFFFFu) | 0x80000000u;
+    if (car < 0x8009B0A4u || (car - 0x8009B0A4u) % 0x18Cu || (car - 0x8009B0A4u) / 0x18Cu >= 25u) return;
+    s_c917_wheel[(car - 0x8009B0A4u) / 0x18Cu][cpu->gpr[23] & 3u] = (uint8_t)(!s_c917_wcell ? 0 : s_c917_dry ? 2 : 1);
+}
+/* FUN_8004EAC0 entry (rotpoint_entry), ra 0x80029ADC = a track point of FUN_800299B8 (s6 = the car), right before AddTyreTrack */
+static void c917_track(struct CPUState* cpu) {
+    if (!c917_on() || cpu->gpr[31] != 0x80029ADCu) return;
+    uint32_t car = (cpu->gpr[22] & 0x1FFFFFFFu) | 0x80000000u;
+    if (car < 0x8009B0A4u || (car - 0x8009B0A4u) % 0x18Cu || (car - 0x8009B0A4u) / 0x18Cu >= 25u) return;
+    const uint8_t* w = s_c917_wheel[(car - 0x8009B0A4u) / 0x18Cu];
+    c917_word(C917_T, 0x30424000u, 0x30420000u, chicago_active() && w[1] != 1 && w[3] != 1 && (w[1] == 2 || w[3] == 2));
+}
+/* raw = d2sf_cell's plane at the D2 point, y = the point (D1, up), cell = our road-map word there (a water cell) */
+static int c917_ground(const uint8_t* raw, int32_t x2, int32_t z2, int32_t y, uint32_t cell) {
+    static int32_t nr = -1;
+    if (!raw) return 0;
+    int t = le16(raw);
+    if (t < 0 || t == 4 || t == 6 || t == 9 || (t >= 16 && t < 32)) return 0;
+    if (nr < 0) { const char* e = getenv("CHI_C889_NEAR"); nr = e && *e ? atoi(e) : 700; }
+    int32_t h1 = (int32_t)lround(d2sf_height(raw, x2, z2) * ((double)s_d2sf_scale / 65536.0));
+    if (h1 >= -(int32_t)(int16_t)(cell & 0xFFF8u)) return 1;
+    return t >= 32 && y < h1 + nr;
+}
 static void c365_mapheight(struct CPUState* cpu); static void c366_lamp(struct CPUState* cpu);   /* C365 / C366 (#118) */
 static void c891_mapheight(struct CPUState* cpu); static void c891_begin(struct CPUState* cpu);   /* C891 r2 (#370, CHI_C891, default off) */
 /* C387 (Infrastructure #110 12.11.) test aid, inert without the env: CHI_C387_LOG=1 logs the player car's FindSurfaceD2 queries
@@ -144,6 +203,7 @@ int chi_c204_u2_foot(void); int chi_c204_player_model(void);
 #include "chicago/c231/c231_log.c"    /* C231 (#385): test aids CHI_C231_LOG / _AB (inert without them) */
 #include "chicago/c231/c231_cam.c"    /* C231 (#385): Rio's Thunderbird: the chase camera's ground limit (CHI_C231, default off) */
 static void d2sf_entry(struct CPUState* cpu, uint32_t address) {
+    s_c917_wcell = s_c917_dry = 0;                                        /* C917 (#424): set by d2sf_entry_inner */
     c638_body(cpu, address);                                 /* C638 (#208): inert without CHI_C638 */
     c231_trace(cpu, address);                                /* C231 (#385): test aid, inert without CHI_C231_LOG */
     c311_pool(cpu, address);                                 /* C311 (Pro Miami decks; inert elsewhere) */
@@ -154,13 +214,14 @@ static void d2sf_entry(struct CPUState* cpu, uint32_t address) {
     if (tr == -2) { const char* e = getenv("CHI_D2SF_TRACE"); tr = e && sscanf(e, "%d:%d", &t0, &t1) == 2 ? 1 : 0; }
     if (address == FINDSURF_FN && cpu->gpr[31] == 0x8001E488u && c236_active()) c236_wheel(cpu);   /* C236 */
     c387_log(cpu, address);                                  /* C387 (#110) test aid, inert without CHI_C387_LOG */
-    if (c876_on() && c876_entry(cpu, address)) { c332_after(cpu, address); return; }   /* C876 (#371) RETURN TO FAULTS: the lowered ground / ground far above */
+    if (c876_on() && c876_entry(cpu, address)) { c332_after(cpu, address); c917_after(cpu, address); return; }   /* C876 (#371) RETURN TO FAULTS: the lowered ground / ground far above */
     uint32_t fc = tr ? psx_mod_read_word(0x800970D8u) : 0u;
-    if (!tr || (int)fc < t0 || (int)fc > t1) { d2sf_entry_inner(cpu, address); c332_after(cpu, address); return; }
+    if (!tr || (int)fc < t0 || (int)fc > t1) { d2sf_entry_inner(cpu, address); c332_after(cpu, address); c917_after(cpu, address); return; }
     uint32_t pos = cpu->gpr[4], ra = cpu->gpr[31];
     int32_t x = fr32(pos), y = fr32(pos + 4u), z = fr32(pos + 8u);
     d2sf_entry_inner(cpu, address);
     c332_after(cpu, address);
+    c917_after(cpu, address);
     uint32_t cell = road_cell_fast(x, z), ty = (cell >> 16) & 0x3FFu;
     uint32_t sp = ty < 900u ? psx_mod_read_word(SURF_PTRS + 4u * ty) : 0u;
     char b[256]; int k = snprintf(b, sizeof b, "driver.chicago: D2SFT f%u %c ra %08x q %d %d %d cell %08x sp %08x", (unsigned)fc,
@@ -367,8 +428,10 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
     int32_t z2 = (int32_t)(((int64_t)(z - s_d2sf_offz) << 16) / s_d2sf_scale);
     int32_t vy2 = (int32_t)(((int64_t)y << 16) / s_d2sf_scale);
     const uint8_t* pl = d2sf_cell(x2, z2, vy2);
+    const uint8_t* raw917 = pl; int deck917 = 0;      /* C917 (#424) */
     s_c321_body = c321_on() && address == FINDSURF_FN && cpu->gpr[31] == 0x8001D938u;   /* C321 r4 (below) */
     if (pl) pl = c235_event_plane(pl, x2, z2, vy2);   /* C235: Chicago's lifting bridges (NULL in a raised leaf's gap) */
+    deck917 = pl != raw917 || (raw917 && le16(raw917) >= 16 && le16(raw917) < 32);
     if (wcell && address == FINDSURF_FN && cpu->gpr[7] == 0u && c253_sink()) {
         /* C253: the player on our water: deep (no D2 surface / sea / a raised leaf's gap) = Driver 1's own water (the
          * model's sea flag on: FindSurfaceD2's sea branch = land on the water, sink while drowning); shallow (D2 type 6)
@@ -387,7 +450,7 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
         int32_t qx, qz;
         if (c912_own_level(cpu, pl, x2, z2, vy2, &qx, &qz)) {
             const uint8_t* q = d2sf_cell(qx, qz, vy2);
-            if (c912_surf_ok(q)) { c912_own = 1; c912_dx = x2 - qx; c912_dz = z2 - qz; x2 = qx; z2 = qz; pl = q; }
+            if (c912_surf_ok(q)) { c912_own = 1; c912_dx = x2 - qx; c912_dz = z2 - qz; x2 = qx; z2 = qz; pl = q; raw917 = q; deck917 = 0; }
         }
     }
     int c421_forced = 0;
@@ -465,6 +528,18 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
                     fprintf(stdout, "driver.chicago: C480 f%u pt %d,%d,%d centre %d,%d -> continued %.0f\n",
                             (unsigned)psx_mod_read_word(0x800970D8u), (int)x, (int)y, (int)z, (int)cx, (int)cz, ext * sc);
             }
+        }
+    }
+    s_c917_wcell = wcell;
+    if (wcell && c917_on() && pl && le16(pl) != 9 && le16(pl) != 6) {   /* C917 (#424): not water under the car */
+        if (deck917) s_c917_dry = (c917_on() & 2) != 0;
+        else if (raw917 && le16(raw917) != 9) s_c917_dry = c917_ground(raw917, x2, z2, y, cell);
+        else if (address == FINDSURF_FN) {            /* C421 / C480: no plane here, the car's centre decides */
+            uint32_t spc = cpu->gpr[29];
+            int32_t cx = fr32(spc + 0x34u), cy = fr32(spc + 0x38u), cz = fr32(spc + 0x3Cu), a2, b2, v2;
+            const uint8_t* cpl = c236_d2_plane(cx, cy, cz, &a2, &b2, &v2);
+            uint32_t cc = road_cell_fast(cx, cz);
+            if (cpl && cc) s_c917_dry = c236_water_type((cc >> 16) & 0x3FFu) ? c917_ground(cpl, a2, b2, cy, cc) : le16(cpl) != 4;
         }
     }
     {   static int lg2 = -1; static uint32_t nq;                /* C480 (#177) test aid CHI_C480_LOG=2: the player's StepOneCar queries */

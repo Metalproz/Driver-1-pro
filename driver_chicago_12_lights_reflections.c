@@ -471,6 +471,7 @@ static void rotpoint_entry(struct CPUState* cpu, uint32_t address) {
     static int en = -1;
     if (en < 0) { const char* e = getenv("CHI_C148_BEAM"); en = !(e && *e == '0'); }
     uint32_t ra = cpu->gpr[31];
+    c917_track(cpu);                                     /* C917 (#424): tyre dirt / rumble by Driver 2's surface (default off) */
     if (c696_rot(cpu, ra)) return;                       /* #246 C696: FUN_800299B8's track point = the rear tyre centre */
     if (ra == 0x80040E38u) c281_pool_sort();             /* C281 (#83) */
     if (c365_point(cpu, ra)) return;                     /* C365 (#118): Driver 2's pool points (default off) */

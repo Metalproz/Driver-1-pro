@@ -28,7 +28,42 @@ static int c311_on(void) {
     return on;
 }
 static int s_c311_pending; static uint32_t s_c311_city, s_c311_corner;
+/* C918B (Infrastructure #425, 23.12.; black wedge over walls, sky and the car's own roof when the car's nose is at a wall of Havana's base):
+ * the car shadow's quad stands on the car's 4 ground corners (FUN_8001D3EC: MapHeight per corner). A corner that reaches past the wall
+ * can lie in a cell where the map has only the street ~4050 units above: that corner jumps up and the subtractive quad is stretched up to the
+ * screen top. Driver 2 asks the same way and has no guard (REDRIVER2 handling.c:745-765 SetShadowPoints), so this goes beyond it.
+ * CHI_C918B=1 (runtime, default OFF; Driver 2 cities only): while DrawCar draws a car, a corner whose ground is more than 600 above the car
+ * body's own corner takes the body corner + the other corners' mean ground distance (normal: 38..58 below; in the air: far below,
+ * left alone). The real words come back at DrawCarWheels / the next DrawCar / game frame (C311's restore points): physics never
+ * sees it. PS1: the same test in the shadow path's C113 cave (~40 instructions). */
+static int c918b_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C918B"); v = e && *e == '1'; } return v; }
+static uint32_t s_c918b_car, s_c918b_y[4];
+static void c918b_restore(void) {
+    if (!s_c918b_car) return;
+    for (uint32_t k = 0; k < 4u; k++) psx_mod_write_word(s_c918b_car + 0x8Cu + 16u * k, s_c918b_y[k]);
+    s_c918b_car = 0;
+}
+static void c918b_corners(uint32_t id) {
+    if (!c918b_on() || id >= 20u || !chicago_active()) return;
+    uint32_t car = 0x8009B0A4u + 0x18Cu * id;
+    int32_t by[4], d[4], sum = 0; int good = 0;
+    for (uint32_t k = 0; k < 4u; k++) {                  /* the body's own corners: FUN_8001D3EC's table, matrix row 1, car y */
+        int32_t v = 0;
+        for (uint32_t j = 0; j < 3u; j++)
+            v += (int32_t)(int16_t)psx_mod_read_half(car + 4u + 2u * (3u + j)) * (int32_t)(int16_t)psx_mod_read_half(0x80086698u + 8u * k + 2u * j);
+        by[k] = fr32(car + 0x1Cu) + (v >> 12);
+        d[k] = fr32(car + 0x8Cu + 16u * k) - by[k];
+        if (d[k] <= 600) { sum += d[k]; good++; }
+    }
+    if (good == 0 || good == 4) return;
+    for (uint32_t k = 0; k < 4u; k++) s_c918b_y[k] = psx_mod_read_word(car + 0x8Cu + 16u * k);
+    s_c918b_car = car;
+    for (uint32_t k = 0; k < 4u; k++) if (d[k] > 600) psx_mod_write_word(car + 0x8Cu + 16u * k, (uint32_t)(by[k] + sum / good));
+    {   static int logs; if (logs < 12) { logs++;
+            fprintf(stdout, "driver.chicago: C918B car %u shadow: %d corner(s) on another floor (%d %d %d %d above the body)\n", (unsigned)id, 4 - good, (int)d[0], (int)d[1], (int)d[2], (int)d[3]); } }
+}
 static void c311_restore(void) {
+    c918b_restore();
     if (!s_c311_pending) return;
     psx_mod_write_word(0x80096834u, s_c311_city);
     psx_mod_write_word(0x8009B0A4u + 0x8Cu, s_c311_corner);
@@ -36,6 +71,7 @@ static void c311_restore(void) {
 }
 static void c311_shadow_entry(struct CPUState* cpu, uint32_t address) {
     c311_restore();
+    if (address == 0x8003A698u) c918b_corners(cpu->gpr[4]);   /* C918B */
     if (address != 0x8003A698u || !c311_on() || cpu->gpr[4] != 0u) return;
     {   static int lg = -1; static uint32_t n;
         if (lg < 0) { const char* e = getenv("CHI_C311_LOG"); lg = e && *e == '1'; }

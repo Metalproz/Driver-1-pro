@@ -182,6 +182,14 @@ static int c918_levels(int32_t cx, int32_t cy, int32_t cz, int* lo, int* hi, int
         if (t == 17) { draw = 9; s_c918_draw = -1; s_c918_ref = 0; }
         else {
             int in = t >= 25 && t <= 31, d = t & 15;
+            if (!in && c918b_on()) {
+                /* C918B (#425): camera behind a wall and the remembered level is not the car's (teleport, restart, state load: this
+                 * memory is not in a state): the whole room was missing. The player's car stands inside, its own floor decides. */
+                const uint8_t* cp = d2sf_cell((int32_t)floor(fr32(0x8009B0A4u + 0x18u) / 1.32 - 11158.0), (int32_t)floor(fr32(0x8009B0A4u + 0x20u) / 1.32 - 90171.0),
+                                              (int32_t)(fr32(0x8009B0A4u + 0x1Cu) / 1.32) + 60);
+                int ct = cp ? le16(cp) : -1, cd = ct & 15;
+                if (ct >= 25 && ct <= 31 && (s_c918_draw < 0 || s_c918_draw > 15 || abs(s_c918_draw - cd) >= 2)) { s_c918_draw = cd; s_c918_ref = 0; }
+            }
             if (in && (s_c918_draw == -1 || abs(s_c918_draw - d) < 2 || ++s_c918_ref >= 10)) { draw = s_c918_draw = d; s_c918_ref = 0; }
             else if (s_c918_draw == -1) return 0;                          /* no level known yet: the v1.0 rule */
             else { draw = s_c918_draw; *sky = 1; }

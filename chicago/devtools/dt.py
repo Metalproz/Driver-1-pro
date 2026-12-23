@@ -16,7 +16,7 @@ from __future__ import annotations
 import glob, json, math, os, random, re, shutil, socket, struct, subprocess, sys, time
 from pathlib import Path
 
-HERE = Path(__file__).resolve().parent
+HERE = Path(os.environ.get("DT_HOME") or Path(__file__).resolve().parent)   # DT_HOME: a private copy of the tools works on the shared tree
 CHI = HERE.parent
 APP = CHI.parent.parent
 TEST = APP / "devtest"
@@ -212,6 +212,33 @@ def build_package(start=None, lev=None, pkg_dir=None):
                    stdout=subprocess.DEVNULL)
 
 
+def _cached_package(src, pk, start, lev):
+    """RUNNER_FAST: driver.chicago from devtest/_cache/pkg when nothing its build reads has changed (pkgcache.py)"""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import pkgcache
+    pk.mkdir(parents=True, exist_ok=True)
+    for x in list(pk.iterdir()):
+        if x.name != "driver.chicago":
+            shutil.rmtree(x, ignore_errors=True) if x.is_dir() else x.unlink()
+    for x in (pk / "driver.chicago").glob("*"):
+        if x.name != "0.1.0":
+            shutil.rmtree(x, ignore_errors=True)
+    for x in src.iterdir():
+        if x.name != "driver.chicago":
+            shutil.copytree(x, pk / x.name) if x.is_dir() else shutil.copy2(x, pk / x.name)
+    out = pk / "driver.chicago" / "0.1.0"
+    env = {k: v for k, v in os.environ.items() if k not in ("CHI_START", "CHI_PKG_DIR")}
+    if start:
+        env["CHI_START"] = "%d,%d" % tuple(start)
+    env["CHI_PKG_DIR"] = str(out)
+    cmd = [sys.executable, "build_package.py", "--chicago", str(lev or lev_path())]
+    env["DT_PKG_CMD"] = " ".join(cmd[1:])                        # (the level's path is an input as well)
+    t = time.time()
+    n, how = pkgcache.install(TEST / "_cache" / "pkg", pk, env,
+                              lambda e: subprocess.run(cmd, cwd=CHI, env=e, check=True, stdout=subprocess.DEVNULL))
+    print("package %s: %s (%.1f s)" % (n, how, time.time() - t), flush=True)
+
+
 def stable_exe():
     """build-dev's exe once it has not changed for 20 s (not mid-link)."""
     exe = APP / BUILD / "Driver_Recompiled.exe"
@@ -270,10 +297,14 @@ def prepare(name, start=None, lev=None):
     gt = "".join(l for l in gt.splitlines(True) if not l.lstrip().startswith("prelaunch"))
     (d / "game.toml").write_text(gt, encoding="utf-8")
     pk = d / "mods" / "packages"
-    shutil.rmtree(pk, ignore_errors=True)
-    shutil.copytree(src / "mods" / "packages", pk)
-    shutil.rmtree(pk / "driver.chicago", ignore_errors=True)
-    build_package(start, lev, pk / "driver.chicago" / "0.1.0")
+    if os.environ.get("RUNNER_PKGCACHE", "1") not in ("", "0"):   # #406: reuse a package built from the very same inputs
+        _cached_package(src / "mods" / "packages", pk, start, lev)
+    else:
+        (d / "pkg_id.txt").unlink(missing_ok=True)
+        shutil.rmtree(pk, ignore_errors=True)
+        shutil.copytree(src / "mods" / "packages", pk)
+        shutil.rmtree(pk / "driver.chicago", ignore_errors=True)
+        build_package(start, lev, pk / "driver.chicago" / "0.1.0")
     (d / "lev.txt").write_text(str(lev or lev_path()))
     write_state(d, FEATURES)
     return d

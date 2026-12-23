@@ -126,7 +126,7 @@ static int c665_build(void) {
     /* the world exactly as the offline search saw it: own smash list, Chicago's lifting bridges from CameraCnt 0, rain wetness */
     static int32_t smash[64], rots[16]; static int32_t nsmash;
     nsmash = 0; memset(rots, 0, sizeof rots);
-    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64;
+    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64; s_u2w.smash_ring = 0;
     s_u2w.bridges = t->level == 0; s_u2w.ev_rot = rots;
     U2SimWorld w; u2w_bind(&s_u2w, &w, 1);
     w.wetness = t->wx == 1 ? 7000 : 0;                        /* main.c: wetness 7000 while it rains */

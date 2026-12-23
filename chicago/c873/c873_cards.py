@@ -264,7 +264,7 @@ def build(out_dir, only=None):
     done, cache = [], {}
     try:
         dot = dot_sprite()
-    except Exception as e:                           # no dot = no cards (every map keeps its list)
+    except (Exception, SystemExit) as e:             # no dot = no cards (every map keeps its list)
         return ["FAILED: the player dot (%s)" % (str(e).strip()[-120:] or type(e).__name__)]
     jobs = list(D1) + list(D2) + ["newtown"] + ["arena_%d" % i for i in range(len(ARENAS))]
     if os.environ.get("CHI_C883") == "1":                # C883 (#372, default OFF): Newtown + Desert cards from the level geometry
@@ -287,7 +287,7 @@ def build(out_dir, only=None):
             n = write(os.path.join(out_dir, key + ".cmc"), c["w"], c["h"], c["px"], c["clut"], c["aff"], c["defaults"],
                       c.get("rect", (0, 0, 0, 0)), c["empty"], c.get("flags", 0), c.get("base", ""), dot)
             done.append("%s %dx%d %d B" % (key, c["w"], c["h"], n))
-        except Exception as e:                       # one missing input = no card for that map (its list stays)
+        except (Exception, SystemExit) as e:         # one missing input = no card for that map (its list stays)
             done.append("%s FAILED (%s)" % (key, str(e).strip()[-120:] or type(e).__name__))
     return done
 

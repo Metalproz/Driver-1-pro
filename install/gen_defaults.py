@@ -19,7 +19,7 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBES = os.path.join(HERE, "..", "probes.json")
 OUT = os.path.join(HERE, "defaults.env")
-DEFAULT_PROBE = "d2 cities 78"   # #369 13.12.: release 0.5.0 = probe 78 (user 13.12.); before: #365 "d2 cities 77b" = 0.4.0,
+DEFAULT_PROBE = "d2 cities 81"   # #391 22.12.: next release (draft; probe 81 approved by the user 22.12.); before: #369 "d2 cities 78" = 0.5.0, #365 "d2 cities 77b" = 0.4.0,
 #                                  #337 "d2 cities 75" (prepared, never released), 0.3.0 / 0.3.1 = "d2 cities 70" (#293),
 #                                  0.2.0 = "d2 cities 67" (#279)
 # test / review aids that never ship (they also stay out of probes' run_env; listed as a guard)
@@ -53,7 +53,9 @@ EXTRA = {# 02.12. (#293): the easier first setup ships ON in the release (user: 
          # Strategy 08.12., probe77_plan); C837 = Driver 2 demo traffic tracks are REDRIVER2 recordings (recipe external
          # c309_tracks, no install-time step makes them; without assets/c309 the attract mode plays Driver 1's own demos) ->
          # OFF in the release even though probe 77's run_env has it ON (inert without the tracks; explicit for clarity)
-         "CHI_C832": "1", "CHI_C837": "0"}
+         "CHI_C832": "1", "CHI_C837": "0",
+         # C763 (#405; user 02.12. / 03.12.): new players start with settings chosen by PC strength
+         "CHI_C763": "1", "CHI_C763_PAD": "1"}
 
 
 def render(probe: str) -> str:

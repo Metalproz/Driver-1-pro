@@ -149,6 +149,7 @@ def run(s):
     if probe:
         s.d.cmd("pc_probe_arm", pcs=probe, n=1); f_r0 = s.word(FC)
     seen = {a: set() for a in WATCH}
+    dead = s.fast(); dead.__enter__()                 # #406 RUNNER_FAST: only waiting from here to the end of the replay
     t = time.time(); last = 0; still = 0
     while time.time() - t < (DRIVE * 3 + 30) * WX:
         f = s.word(FC)
@@ -167,6 +168,7 @@ def run(s):
         else:
             still = 0; last = f
         time.sleep(0.05)
+    dead.__exit__(None, None, None)
     if probe:
         pr = _probe_dump(s.port); f_r1 = s.word(FC)
         cl = {x["pc"]: x["count"] for x in pl.get("slots", [])}; cr = {x["pc"]: x["count"] for x in pr.get("slots", [])}

@@ -45,7 +45,7 @@ def _chunks(b):
 
 
 def lamps(cars_dir, verbose=False):
-    import inputs, polish_cosmetics as pc
+    import c739_lights, inputs, polish_cosmetics as pc
     d2 = {c: pc.d2_models(inputs.read(f)) for c, f in CITIES.items()}
     out = []
     for fn in sorted(os.listdir(cars_dir)):
@@ -67,7 +67,12 @@ def lamps(cars_dir, verbose=False):
             continue
         cos = [struct.unpack_from("<3h", ch["COSR"], 8 * k) for k in range(8)]
         hd, bk = m["lights"][0], m["lights"][3]
-        f = (cos[3][2] - cos[0][2]) / float(bk[2] - hd[2])          # the pack's scale (x 1.32, the twin x 1.11 more)
+        z3 = cos[3][2]                                              # C766 (#391): packs with CHI_C739 have the brake lamp moved
+        dz = c739_lights.DZ.get((CITIES[city][3:-4], model), {}).get(3, 0)      # onto its lens; undo it: the scale needs Driver 2's own z
+        if dz:
+            fx = cos[3][0] / float(bk[0])                           # x is never moved: tells the moved row from the old one (and the twin)
+            z3 = min((z3, z3 - dz, z3 - int(round(dz * 1.11))), key=lambda z: abs((z - cos[0][2]) / float(bk[2] - hd[2]) - fx))
+        f = (z3 - cos[0][2]) / float(bk[2] - hd[2])                 # the pack's scale (x 1.32, the twin x 1.11 more)
         sh = [cos[0][i] - f * hd[i] for i in range(3)]              # its light shift (the converter's cog / ride rule)
         p = [int(round(f * pl[i] + sh[i])) for i in range(3)]
         p[0] = abs(int(round(f * pl[0])))                           # x: the + side (the bar mirrors it)

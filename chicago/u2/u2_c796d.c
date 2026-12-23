@@ -100,7 +100,7 @@ static int c796d_boxes(void* u, int32_t x, int32_t z, int32_t speed, U2Box* out,
     return m;
 }
 static void c796d_world(U2SimWorld* w) {
-    s_u2w.smash_ids = s_c796d_smash; s_u2w.smash_n = &s_c796d_nsmash; s_u2w.smash_max = 64;
+    s_u2w.smash_ids = s_c796d_smash; s_u2w.smash_n = &s_c796d_nsmash; s_u2w.smash_max = 64; s_u2w.smash_ring = 0;
     s_u2w.bridges = 0; s_u2w.ev_rot = NULL;
     u2w_bind(&s_u2w, w, 1);
     w->surface = c796d_surface;

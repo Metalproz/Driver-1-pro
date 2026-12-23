@@ -520,6 +520,10 @@ c204_u32 c204_step(C204Tanner* t, const C204Env* e, c204_u32 pad, int steer, int
         t->speed = 0;
         t->frame = 0;
         t->state = C204_ST_PRESS;
+        if (e->press_fix) {                                    /* C635 (#404), beyond Driver 2: its SetupPressButton (pedest.c 1244) keeps */
+            t->flags &= ~4;                                    /* 'play backwards' of the idle fidget (PedCarryOutAnimation) too: frames */
+            t->freeze = 0;                                     /* 0, 14, 13 .. 0, 14 .. never reach 15, frame 14 = the switch every 15 */
+        }
     } else if ((tpad & C204_PAD_ACTION) && t->state != C204_ST_GETIN && t->state != C204_ST_GETOUT && t->state != C204_ST_SIT) {   /* C590: seated = the stand-up below */
         int cop = 0, car = c204_pick_car(t, e, &cop);
         if (cop)

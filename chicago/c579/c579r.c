@@ -1,5 +1,5 @@
 /* C579 r2 (#375): Driver 1 Pursuit recordings whose car hits a wall in the middle of the chase get small pad edits, so the target
- * drives the route the recording driver drove. Runtime switch CHI_C579R=1, default OFF: nothing is registered when off.
+ * drives the route the recording driver drove. Runtime switch CHI_C579R=1, default OFF: nothing is read or written when off.
  * The disc's REPLAYS\REPLAY.BLK stays the input. Driver 1 copies a chase (FUN_8005C318) to 0x801FC32C: 1000 pad entries of 3 bytes
  * (b0 = analog steer index | digital left 0x80 / right 0x20, b1 = buttons, count = frames - 1), read one per game frame by
  * FUN_8005BF2C; header 0x801FD524 (length, start x y z, heading). On the first live frame of a chase (and after any step back of
@@ -372,6 +372,9 @@ static void c579r_step_entry(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
     if (!c579_live()) { s_c579r_last = 0xFFFFFFFFu; return; }
     uint32_t fc = psx_mod_read_word(0x800970D8u);
+    static int rd;                                        /* review 22.12. (#386): read here, not in the constructor: the defaults file
+                                                           * of a player's install is loaded in main(), after the constructors */
+    if (!rd) { const char* e = getenv("CHI_C579R"); s_c579r_on = e && *e == '1'; rd = 1; }
     int first = s_c579r_last == 0xFFFFFFFFu || fc < s_c579r_last;
     s_c579r_last = fc;
     if (!first) return;
@@ -379,12 +382,8 @@ static void c579r_step_entry(struct CPUState* cpu, uint32_t address) {
     else if (s_c579r_on) c579r_table(fc);
 }
 PSX_MOD_CONSTRUCTOR(c579r_register) {
-    const char* e = getenv("CHI_C579R");
-    s_c579r_on = e && *e == '1';
     s_c579r_edf = getenv("CHI_C579R_EDITF");
     s_c579r_edf_on = s_c579r_edf && *s_c579r_edf;
-    if (!s_c579r_on && !s_c579r_edf_on) return;
-    c579_on();
     psx_mod_register_function_entry_plugin("driver.c579r", 0x8001BAC0u, c579r_step_entry);
     if (s_c579r_edf_on) psx_mod_register_function_entry_plugin("driver.c579r", 0x8004C15Cu, c579r_post_entry);
 }

@@ -353,6 +353,9 @@ static uint64_t c656_now(void) { struct timespec ts; timespec_get(&ts, TIME_UTC)
 static void c656_entry2(struct CPUState* cpu, uint32_t address);
 static void c656_entry(struct CPUState* cpu, uint32_t address) {
     if (!c656_on() && !c740_on() && !c738_on()) return;
+    static int c895 = -1;                                /* C895 (#392; CHI_C895_QPC=1, default OFF): no clock reads unless the log wants them */
+    if (c895 < 0) { const char* e = getenv("CHI_C895_QPC"); c895 = e && *e == '1' && !c656_flag("CHI_C656_LOG") && !c656_dbg(); }
+    if (c895) { c656_entry2(cpu, address); return; }
     uint64_t t0 = c656_now();
     c656_entry2(cpu, address);
     s_c656_ns += c656_now() - t0;

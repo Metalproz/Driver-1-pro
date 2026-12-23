@@ -157,6 +157,7 @@ static void c386_bridges_at(int32_t fc) {
         }
     }
 }
+#include "u2_c446.c"          /* C446 (#403): per-chase route corrections (CHI_C446, default OFF) */
 /* the reference route: Driver 2's car through the stream from the live reference to the stream's length + C386_EXTRA */
 static void c386_build(void) {
     const U2SimCar* live = &s_u2.c386_car0;                /* (from TriggerChase's state: the same route in every run, replay, rewind) */
@@ -173,7 +174,7 @@ static void c386_build(void) {
     memset(smash, 0, sizeof smash); nsmash = 0;               /* (TriggerChase: nothing smashed yet) */
     U2SimWorld w;
     c386_bridges_at(s_u2.c386_fc0);
-    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64;
+    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64; s_u2w.smash_ring = c446_ring();   /* C446 */
     u2w_bind(&s_u2w, &w, 1);
     w.wetness = u2_hdr(&s_u2)[H_WEATHER] == 1 ? 7000 : 0;
     U2Stream st = { s_u2w_cut + s_u2.cs_rec_off, s_u2.cs_rec_n, s_u2.cs_length };
@@ -266,6 +267,7 @@ static void c386_build(void) {
         }
         #undef C456_VQ
     }
+    c446_apply();                                             /* C446 (CHI_C446, default OFF) */
     double gfit = den > 1e6 ? num / den : 0;
     s_c386_g = gfit;
     if (fabs(s_c386_g) < 0.1 * C386_G_DEFAULT || fabs(s_c386_g) > 10 * C386_G_DEFAULT) s_c386_g = (s_c386_g < 0 ? -1 : 1) * C386_G_DEFAULT;
@@ -281,9 +283,10 @@ static void c386_build(void) {
     }
 }
 static int c386_cache_ok(void) {
+    if (c446_on() && s_c446_gen >= 0 && c446_editf_gen() != s_c446_gen) return 0;   /* (C446 test aid) */
     int k = s_u2.cs_car.frames - s_c386_f0;
     if (!s_c386_p || s_c386_mis != s_u2.mission || s_c386_sub != s_u2.cs_sub || s_c386_len != s_u2.cs_length || s_c386_fcb != s_u2.c386_fc0) return 0;
-    if (k >= 0 && k < s_c386_n && !s_c386_warned && (abs(s_c386_p[k].x - u2_to_d1(s_u2.cs_car.where.t[0], 0)) >= 40 || abs(s_c386_p[k].z - u2_to_d1(s_u2.cs_car.where.t[2], 1)) >= 40)) {
+    if (k >= 0 && k < s_c386_n && !s_c386_warned && !s_c446_n && (abs(s_c386_p[k].x - u2_to_d1(s_u2.cs_car.where.t[0], 0)) >= 40 || abs(s_c386_p[k].z - u2_to_d1(s_u2.cs_car.where.t[2], 1)) >= 40)) {
         s_c386_warned = 1;                                    /* (diagnostic: the live reference left the route - should not happen) */
         if (u2_log()) fprintf(stdout, "driver.chicago: U2 C386 f%d the live reference left the route at sim frame %d\n", (int)s_u2.frame, (int)s_u2.cs_car.frames);
     }
@@ -657,6 +660,7 @@ static void c386_chase_frame(void) {
             if (v < vb) vb = v;
         }
     }
+    for (int j = 0; s_c446_n && j <= 60 && bi + j < s_c386_n; j++) { int32_t c = c446_cap(bi + j); if (c && c + dcl * j < vb) vb = c + dcl * j; }   /* C446 */
     int32_t vt = vh;
     int32_t cu = lag;                                        /* catch up (behind) / wait (ahead) */
     if (cu > 30) cu = 30;

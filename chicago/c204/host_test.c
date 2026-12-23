@@ -188,6 +188,29 @@ int main(void)
         e.door_zones = 0;
     }
 
+    /* C635 (#404): TRIANGLE at a switch while the idle fidget (TIME) plays backwards: off = Driver 2's loop, on = one press */
+    for (int fix = 0; fix < 2; fix++)
+        for (int st = 0; st < 3; st++) {
+            C204Tanner p; int f, hits = 0, back = -1;
+            memset(&p, 0, sizeof(p));
+            p.on_foot = 1; p.y = 130; e.collide = 0; e.action_needed = 0; e.press_fix = fix;
+            if (st) { p.state = C204_ST_ANIM; p.action = C204_TIME; p.flags = 0x10; }
+            for (f = 0; st && f < 200 && !(st == 1 ? (p.flags & 4) && p.frame == 8 : p.frame == 7); f++)
+                c204_step(&p, &e, 0, 0, 0);
+            e.action_needed = 1;
+            c204_step(&p, &e, C204_PAD_ACTION, 0, 0);
+            for (f = 0; f < 150; f++) {
+                hits += c204_action_happening(&p);
+                if (p.state != C204_ST_PRESS && back < 0) back = f;
+                c204_step(&p, &e, 0, 0, 0);
+            }
+            e.action_needed = 0;
+            printf("     press fix %d, start %s: action frames %d in 150, press over after %d\n", fix, st == 0 ? "standing" : st == 1 ? "fidget backwards" : "fidget forwards", hits, back);
+            if (st == 1 && !fix) CHECK(hits > 5 && back < 0, "C635 off: Driver 2's endless press reproduced");
+            else CHECK(hits == 1 && back > 0, "C635: one action, press ends");
+        }
+    e.press_fix = 0;
+
     printf("%s (%d failed)\n", fails ? "FAIL" : "ALL PASS", fails);
     return fails != 0;
 }

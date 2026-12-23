@@ -489,6 +489,32 @@ def step_wheels(root: str, dl: str):
     mark(root, "wheels", key)
 
 
+SITE_PY = (
+    "import os, sys\n"
+    "_a = sys.argv[0] if sys.argv else ''\n"
+    "if _a == '-c':\n"
+    "    sys.path.insert(0, os.getcwd())\n"
+    "elif _a and _a != '-m' and os.path.isfile(_a):\n"
+    "    sys.path.insert(0, os.path.dirname(os.path.abspath(_a)))\n")
+
+
+def ensure_site(root: str):
+    """#391: the package's menu pictures (C206) run as 'python -c' from their own folder and use a few OpenCV calls; the embedded
+    Python found neither, so every player's city list kept Los Angeles' picture. Refreshed at every Prepare, because an
+    update keeps the Python that is already unpacked (bootstrap.ps1 marker)."""
+    site = os.path.join(root, "tools", "python", "Lib", "site-packages")
+    if not os.path.isdir(site):
+        return
+    want = {"sitecustomize.py": SITE_PY.encode("ascii"),
+            "cv2.py": open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "py_compat", "cv2.py"), "rb").read()}
+    for name, data in want.items():
+        p = os.path.join(site, name)
+        if not os.path.isfile(p) or open(p, "rb").read() != data:
+            with open(p, "wb") as fh:
+                fh.write(data)
+            log("python: %s refreshed" % name)
+
+
 def tool_status(root: str) -> dict:
     return {
         "python": os.path.isfile(py_exe(root)),
@@ -587,9 +613,31 @@ C832_STATE = ('format_version = 2\n\n[[package]]\nid = "driver.personal"\n\n'
               '[[feature]]\npackage_id = "driver.personal"\nid = "dev-tools"\nenabled = false\n')
 
 
+# C763 (Infrastructure #405, user 02.12.): the Mods options a new player starts with, by PC profile. The launcher decides
+# the profile at the very first start (main.cpp c711_first_run_settings, c763_profile.h) and leaves it in
+# ROOT/driver1pro_profile.txt; no such file (older copies, CHI_C763 off) = no options, as before. CHI_C763=1, default OFF.
+C763_MODS = {"full": ("smooth-edges", "uncap-gpu", "extra-draw", "hires-tex"),   # hires-tex = 'Max Quality (PC only)'
+             "normal": ("smooth-edges", "uncap-gpu"),                            # uncap-gpu = 'Steady frame rate'
+             "light": ()}
+
+
+def c763_mods(root: str) -> tuple:
+    """C763: the driver.personal features to switch on for this new player."""
+    if not c810_switch("CHI_C763"):
+        return ()
+    try:
+        first = open(os.path.join(root, "driver1pro_profile.txt"), encoding="utf-8", errors="replace").readline()
+    except OSError:
+        return ()
+    key, _, val = first.partition("=")
+    return C763_MODS.get(val.strip(), ()) if key.strip() == "profile" else ()
+
+
 def c832_new_player_mods(root: str, first_build: bool) -> bool:
     """C832: a new player's game Mods state with 'Bug report recording' off (see above). True = written."""
-    if not first_build or not c810_switch("CHI_C832"):
+    on = c763_mods(root) if first_build else ()
+    c832 = c810_switch("CHI_C832")
+    if not first_build or not (c832 or on):
         return False
     d = os.path.join(root, GAME_DIR, "mods")
     p = os.path.join(d, "state.toml")
@@ -598,9 +646,14 @@ def c832_new_player_mods(root: str, first_build: bool) -> bool:
     os.makedirs(d, exist_ok=True)
     tmp = p + ".tmp"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(C832_STATE)
+        f.write(C832_STATE if c832 else 'format_version = 2\n\n[[package]]\nid = "driver.personal"\n')
+        for feat in on:
+            f.write('\n[[feature]]\npackage_id = "driver.personal"\nid = "%s"\nenabled = true\n' % feat)
     os.replace(tmp, p)
-    log("C832: new player: Mods 'Bug report recording' (dev-tools) starts off (%s)" % p)
+    if c832:
+        log("C832: new player: Mods 'Bug report recording' (dev-tools) starts off (%s)" % p)
+    if on:
+        log("C763: new player: Mods options on by PC profile: %s" % ", ".join(on))
     return True
 
 
@@ -1099,6 +1152,10 @@ def prepare(root: str, check: bool, recipe, caller_dir=None, game_only: bool = F
         c832_new_player_mods(root, not os.path.isfile(dst))   # C832 (#345): new players start with bug report recording off
         if os.path.isfile(src) and not os.path.isfile(dst):
             shutil.copyfile(src, dst)
+            # C763 (CHI_C763_PAD): 'nobody chose player 1's device yet' (runtime c763_pad.h) goes with those settings
+            p1 = "driver1pro_player1.txt"
+            if c810_switch("CHI_C763_PAD") and os.path.isfile(os.path.join(root, p1)):
+                shutil.copyfile(os.path.join(root, p1), os.path.join(root, GAME_DIR, p1))
         if bios:                                   # the game's remembered BIOS pick (the runtime's bios.cfg sidecar)
             open(os.path.join(root, GAME_DIR, "bios.cfg"), "w", encoding="utf-8").write(bios + "\n")
         mark(root, "game", key)
@@ -1191,6 +1248,7 @@ def main() -> int:
         if a.cmd == "prepare":
             if not a.check:
                 c762_test_diskfull("prepare")
+                ensure_site(root)
             return prepare(root, a.check, a.recipe, a.build_dir if "--build-dir" in sys.argv else None, a.game_only)
         if a.cmd == "build-shell":
             build_shell(root)

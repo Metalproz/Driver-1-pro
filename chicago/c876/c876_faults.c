@@ -258,10 +258,17 @@ static void c876_draw(struct CPUState* cpu, uint32_t address) {
 static int c876_c884f(void) { static int v = -1; return c5_sw("CHI_C884F", &v); }
 #include <time.h>
 static double c876_usnow(void) { struct timespec t; timespec_get(&t, TIME_UTC); return (double)t.tv_sec * 1e6 + (double)t.tv_nsec / 1e3; }
+/* end of the frame's primitive buffer less 0x1000 (Driver 1's two of 0x1E000 or C96's of 0x50000, as c364 / c891): review 22.12.,
+ * before: no end check, and nothing drawn at all past 0x40000 (big buffers with Extra draw run to 0x48800) */
+static uint32_t c876_plimit(uint32_t start) {
+    uint32_t phys = start & 0x1FFFFFFFu;
+    return start + ((phys == 0xD8600u || phys == 0xF6600u) ? 0x1E000u : 0x50000u) - 0x1000u;
+}
 static void c876_sky_f(void) {
     double t0 = c876_usnow();
     uint32_t db = psx_mod_read_word(0x80097530u), p = psx_mod_read_word(db), ot = psx_mod_read_word(db + 4u), start = psx_mod_read_word(db + 8u);
-    if (p < start || p - start > 0x40000u) return;
+    uint32_t limit = c876_plimit(start);
+    if (p < start || p + 16u > limit) return;
     uint32_t page = psx_mod_read_half(0x800974F8u) & 0x1Fu, q[96], slot = 0x107Fu; int n = 0;
     if (!page) page = 8u;
     uint32_t otlo = ot & 0xFFFFFFu, othi = otlo + 4u * 0x1080u, cur = 0x107Fu;
@@ -346,6 +353,7 @@ static void c876_sky_f(void) {
             if (x1 - x0 > 1020.0 || y1 - y0 > 508.0) ok = 0;
         }
         if (!ok) continue;
+        if (p + 56u > limit) break;                              /* this quad + the fill */
         psx_mod_write_word(p + 4u, psx_mod_read_word(a + 4u));          /* colour as drawn (C380 / C725 halving included) */
         for (uint32_t k = 0; k < 4u; k++) {
             psx_mod_write_word(p + 8u + 8u * k, ((uint32_t)(int32_t)lround(X[k]) & 0xFFFFu) | (uint32_t)(int32_t)lround(Y[k]) << 16);
@@ -367,15 +375,20 @@ static void c876_sky_f(void) {
     static int lg = -1; if (lg < 0) lg = c5_env("CHI_C884F_LOG", 0) != 0;
     if (lg) { fprintf(stdout, "driver.chicago: C884S f%u sky %d mirrored %d slot %u line %.3f band %.3f us %.0f\n", (unsigned)psx_mod_read_word(0x80097534u), n, drawn, (unsigned)slot, e0, eb, c876_usnow() - t0); if ((psx_mod_read_word(0x80097534u) & 15u) == 0u) fflush(stdout); }
 }
+/* C899 (user 22.12., as C559 / 21.11.: 'like the Driver 1 skybox ... just slightly under it there is nothing, and it is repeating
+ * pictures from last frame'): no mirrored sky and no fill while falling = Driver 1's own dome only. CHI_C899=1 (runtime, default OFF). */
+static int c876_c899(void) { static int v = -1; return c5_sw("CHI_C899", &v); }
 static void c876_sky(struct CPUState* cpu, uint32_t address) {
     (void)cpu; (void)address;
     if (!c876_on() || !s_c876.act || !s_c876.fell || psx_mod_read_word(0x800967C8u)) return;
     static uint32_t last = 0xFFFFFFFFu; uint32_t fr = psx_mod_read_word(0x80097534u);
     if (fr == last) return;
     last = fr;
+    if (c876_c899()) return;
     if (c876_c884f()) { c876_sky_f(); return; }
     uint32_t db = psx_mod_read_word(0x80097530u), p = psx_mod_read_word(db), ot = psx_mod_read_word(db + 4u), start = psx_mod_read_word(db + 8u);
-    if (p < start + 40u || p - start > 0x40000u) return;
+    uint32_t limit = c876_plimit(start);
+    if (p < start + 40u || p + 16u > limit) return;
     uint32_t page = psx_mod_read_half(0x800974F8u) & 0x1Fu, q[96]; int n = 0;
     if (!page) page = 8u;
     for (uint32_t a = start, k = 0; a + 4u <= p && k < 40000u; k++) {
@@ -439,7 +452,7 @@ static void c876_sky(struct CPUState* cpu, uint32_t address) {
                 if (refl && fabs(e) < 0.12) { e0 += e; eb += lo; ne++; }
                 if (!refl && fabs(lo) < 0.12) { et -= e; nt++; }   /* the row standing on the horizon */
             }
-            if (!pass || !ok) continue;
+            if (!pass || !ok || p + 56u > limit) continue;
             uint32_t c = psx_mod_read_word(a + 4u);
             psx_mod_write_word(p + 4u, (c & 0xFF000000u) | ((c >> 1) & 0x007F7F7Fu));
             for (uint32_t k = 0; k < 4u; k++) {
@@ -461,16 +474,45 @@ static void c876_sky(struct CPUState* cpu, uint32_t address) {
     static uint32_t nl;
     if (c876_log() && (nl++ % 200u) == 0u) { fprintf(stdout, "driver.chicago: C876 sky: %d quads (page %u), mirror line %.3f, band %.3f / row %.3f, OT slot %u\n", n, (unsigned)page, e0, eb, et, (unsigned)slot); fflush(stdout); }
 }
+/* review 22.12. (#386): the state also lies in guest memory (behind C876_B), so a save slot of a LATER frame, which the frame-stamped log
+ * cannot see, brings its own faults: act 0 / 1, fell, dn bits, reg[4], stamp. The guest copy wins (c876_sync, before the log is used). */
+#define C876_G (s_c876_mem + 96u)
+static void c876_store(void) {
+    if (!s_c876_mem) return;
+    uint32_t w = (uint32_t)(s_c876.act != 0) | (uint32_t)(s_c876.fell != 0) << 1;
+    for (uint32_t k = 0; k < 4u; k++) { w |= (uint32_t)(s_c876.dn[k] != 0) << (4u + k); psx_mod_write_word(C876_G + 4u + 4u * k, (uint32_t)s_c876.reg[k]); }
+    psx_mod_write_word(C876_G + 20u, s_c876.f); psx_mod_write_word(C876_G, w);
+}
+static void c876_sync(void) {
+    if (!s_c876_mem) return;
+    /* review 23.12. (#402): a state saved before the first press in this session does not hold the block: no faults in it */
+    extern uint32_t psx_mod_memory_restores(uint32_t* len);
+    static uint32_t seen; uint32_t len = 0u, n = psx_mod_memory_restores(&len);
+    if (n != seen) { seen = n; if ((s_c876_mem & 0x00FFFFFFu) >= len) psx_mod_write_word(C876_G, 0u); }
+    uint32_t w = psx_mod_read_word(C876_G); C876St g; memset(&g, 0, sizeof g);
+    for (uint32_t k = 0; k < 4u; k++) g.reg[k] = -1;
+    if (w & 1u) {
+        g.act = 1; g.fell = (uint8_t)(w >> 1 & 1u); g.f = psx_mod_read_word(C876_G + 20u);
+        for (uint32_t k = 0; k < 4u; k++) { g.dn[k] = (uint8_t)(w >> (4u + k) & 1u); g.reg[k] = (int32_t)psx_mod_read_word(C876_G + 4u + 4u * k); }
+    }
+    if (g.act == s_c876.act && (!g.act || (g.fell == s_c876.fell && g.f == s_c876.f && !memcmp(g.dn, s_c876.dn, 4) && !memcmp(g.reg, s_c876.reg, sizeof g.reg)))) return;
+    s_c876 = g; s_c876_n = 0;
+    if (g.act) s_c876_log[s_c876_n++] = g;
+    c876_apply();
+    fprintf(stdout, "driver.chicago: C876 faults taken from the loaded state (%s)\n", g.act ? "ground down" : "none"); fflush(stdout);
+}
 static void c876_push(uint32_t fc) {
     s_c876.f = fc;
     if (s_c876_n == C876_NLOG) { memmove(s_c876_log, s_c876_log + C876_NLOG / 2, sizeof s_c876_log / 2); s_c876_n = C876_NLOG / 2; }
     s_c876_log[s_c876_n++] = s_c876;
+    c876_store();
 }
 static void c876_clear(const char* why) {
     int had = s_c876.act;
     c876_unborrow();
     memset(&s_c876, 0, sizeof s_c876); for (int k = 0; k < 4; k++) s_c876.reg[k] = -1;
     s_c876_n = 0;
+    c876_store();
     c876_apply();
     if (had) { fprintf(stdout, "driver.chicago: C876 RETURN TO FAULTS: ground back (%s)\n", why); fflush(stdout); }
 }
@@ -481,10 +523,13 @@ static void c876_rewind(uint32_t fc) {
     if (n0 == s_c876_n) return;
     if (!s_c876_n) { c876_clear("before the first press"); return; }
     s_c876 = s_c876_log[s_c876_n - 1];
+    c876_store();
     c876_apply();
 }
 static void c876_vblank(void) {
-    if (!c876_on() || !s_c876_n) return;
+    if (!c876_on()) return;
+    c876_sync();
+    if (!s_c876_n) return;
     if (psx_mod_read_word(0x800967C8u)) c876_clear("quit to the menu");
     else if (s_c876_base != s_d2sf) c876_clear("another city");
     else if (psx_mod_read_word(0x800970D8u) < s_c876_log[s_c876_n - 1].f) c876_rewind(psx_mod_read_word(0x800970D8u) + 1u);
@@ -530,7 +575,7 @@ static void c876_timestep(void) {
     if (!psx_mod_game_started()) return;
     int l1 = c876_now() && (psx_mod_read_word(C876_PAD) & 0x04u);
     if (!l1 && !s_c876.act) return;
-    if (!s_c876_mem) { s_c876_mem = psx_mod_alloc_guest_memory(96u, 16u); if (!s_c876_mem) return; psx_mod_write_word(C876_B, 0u); }
+    if (!s_c876_mem) { s_c876_mem = psx_mod_alloc_guest_memory(128u, 16u); if (!s_c876_mem) return; psx_mod_write_word(C876_B, 0u); c876_store(); }
     if (s_c876_base != s_d2sf) c876_apply();
     C876St o = s_c876; int32_t cur = -1;
     int k = c876_slots(s_c876.reg, &cur);

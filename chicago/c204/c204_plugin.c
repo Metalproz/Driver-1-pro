@@ -24,6 +24,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "../c895/c895_env.h"   /* C895 (#392) */
 
 #include "mod_plugins.h"
 #include "cpu_state.h"
@@ -193,7 +194,10 @@ static int logging(void) {
 
 int c204_enabled(void) {
     static int env = -1;
-    if (env < 0) { const char* e = getenv("CHI_C204"); env = e ? (*e == '1' ? 1 : 0) : -2; }
+    /* C895 (#392; CHI_C895_ENV=1, default OFF; found by #348): -2 (= not set) also is < 0, so every call searched the whole environment
+     * again (per car and per draw call, ~4 % of the emulation thread in a Rio chase). Asked once with the switch on. */
+    extern int g_c895_env;                               /* c895_env.c */
+    if (env == -1 || (env < 0 && g_c895_env <= 0)) { const char* e = getenv("CHI_C204"); env = e ? (*e == '1' ? 1 : 0) : -2; }
     if (env == 1) return !s_bad;
     if (env == 0) return 0;
     return s_opt && !s_bad;
@@ -1475,6 +1479,7 @@ static void ped_write(int slot, const C204Tanner* t) {
  * taken cars already keep their bytes in their AI row (leave_taken). M8: guest code words + a 25-word table and 260 B in
  * a PS1 RAM cave; the plugin binding (park / own_dent / table entry) = a few guest stores in the exit routine. */
 static int own_dent(int write);
+extern int chi_c409_now(void);                         /* C409 (#404): chicago/c409/c409_dent.c */
 static int c803_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C803"); v = e && *e == '1'; } return v; }
 static uint32_t s_c803;                /* guest: +0 25 pointer words by car, +100 the own car's damage bytes (260 B) */
 static int s_c803_bad;
@@ -1563,18 +1568,19 @@ static int own_dent(int write) {
     int32_t imp[6];
     for (uint32_t z = 0; z < 6u; z++) imp[z] = rds(car + 0x114u + 4u * z);
     int16_t w[128]; memset(w, 0, sizeof w);
+    const int d2 = chi_c409_now();                         /* C409 (#404): DentCar's Driver 2 arithmetic here too */
     for (uint32_t z = 0; z < 6u; z++)
         for (uint32_t i = 0; i < 50u; i++) {
             uint32_t v = rdb(zv + choice * 300u + z * 50u + i);
             if (v == 0xFFu) break;
-            if (v < 128u) w[v] = w[v] == 0 ? (int16_t)imp[z] : (int16_t)(((int32_t)w[v] + imp[z]) >> 1);
+            if (v < 128u) w[v] = w[v] == 0 ? (int16_t)imp[z] : d2 ? (int16_t)(w[v] + (imp[z] >> 1)) : (int16_t)(((int32_t)w[v] + imp[z]) >> 1);
         }
     uint32_t dent = DENT_VERTS + 0x400u * PARK_CAR, changed = 0;
     for (uint32_t i = 0; i < nv; i++) {
         int16_t out[4];
         for (uint32_t j = 0; j < 3u; j++) {
             int32_t c = rdh(vc + 8u * i + 2u * j), d = rdh(vd + 8u * i + 2u * j);
-            out[j] = (int16_t)(c + (((d - c) * (int32_t)w[i]) >> 12));
+            out[j] = d2 ? (int16_t)(c + (((d - c) * (int32_t)w[i] + 4096) >> 13)) : (int16_t)(c + (((d - c) * (int32_t)w[i]) >> 12));
         }
         out[3] = w[i];
         for (uint32_t j = 0; j < 4u; j++)
@@ -4153,8 +4159,8 @@ static void c886_kick(void) {
     }
 }
 void c204_timestep(void) {
-    c683_timestep();
-    c886_kick();                                          /* C886 (#369) test aid (CHI_C886_KICK only) */                                      /* C683 (#237): Driver 2's wrecked-car pad lock (CHI_C683=1) */
+    c683_timestep();                                      /* C683 (#237): Driver 2's wrecked-car pad lock (CHI_C683=1) */
+    c886_kick();                                          /* C886 (#369) test aid (CHI_C886_KICK only) */
     if ((traffic_on() || (c226c_on() && leftcar_on())) && c204_enabled() && s_blk && s_rcs_ok && !s_bad) {   /* (g)/(i), C226c */
         Block b;
         blk_load(&b);
@@ -4823,6 +4829,14 @@ void c204_post_physics(void) {
     }
     int cut_pose = s_cut_pose_fc && rd(FRAME_CTR) - s_cut_pose_fc <= 1u;
     if (cut_pose) pad = 0;                              /* C378: a cutscene stream drives Tanner (D2 gStopPadReads) */
+    {   /* #407 (CHI_C561T=1, default OFF): while the pads are locked (gStopPadReads = 0x80096878) Driver 1's FUN_800230B0 puts its
+         * car lock pad into PAD_REC: 0x10 handbrake / 0x80 brake - on foot that is TRIANGLE = 'get in'. With another car picked on
+         * the mission's car list (C561R: it stands parked where Tanner starts) he got in by himself at frame 2 of the intro (M7).
+         * Driver 2 main.c:1107: the ped's pad is 0 while gStopPadReads is set (0x10 / 0x80 = main.c:1002, cars only). */
+        static int s407 = -1;
+        if (s407 < 0) { const char* ev7 = getenv("CHI_C561T"); s407 = ev7 && *ev7 == '1'; }
+        if (s407 && rd(0x80096878u) != 0u) pad = 0;
+    }
     if (chi_c528_stop_pads()) pad = 0;                  /* C528 (#183): a secret-area camera event (event.c SetSpecialCamera: gStopPadReads) */
     int steer = (int8_t)rdb(STEER_REC), analog = rdb(ANALOG_REC) != 0;
     uint32_t fc = rd(FRAME_CTR);
@@ -5008,6 +5022,9 @@ void c204_post_physics(void) {
     static int c405 = -1;
     if (c405 < 0) { const char* ev5 = getenv("CHI_C405"); c405 = !(ev5 && *ev5 == '0'); }   /* default ON since #134 tested 13.11. (=0 off) */
     e.action_needed = chi_c530_action_needed();         /* C530 (#183): a Tanner-action point (switch / booth): TRIANGLE presses */
+    {   static int c635 = -1;                           /* C635 (#404): the press clears the idle fidget's 'backwards' (CHI_C635, default off) */
+        if (c635 < 0) { const char* e6 = getenv("CHI_C635"); c635 = e6 && *e6 == '1'; }
+        e.press_fix = c635; }
     e.seat = chi_c590_sit_on() ? chi_c590_seat : NULL;  /* C590 (#195): FindTannerASeat (CHI_C590_SIT, default off) */
     uint32_t ev = (c405 && cut_pose) ? 0u : c204_step(&b.t, &e, pad, steer, analog);
     if (ev & C204_EV_EXIT_DONE) {

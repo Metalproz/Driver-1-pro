@@ -421,6 +421,10 @@ static void u2e2_boat_relink(void) {
     int32_t bx = u2_to_d1(s_u2.boat_x, 0), bz = u2_to_d1(s_u2.boat_z, 1);
     uint32_t objs = psx_mod_read_word(0x80097108u), lst = psx_mod_read_word(0x800970D4u), heads = psx_mod_read_word(0x800970E0u);
     uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * id);
+    {   /* C616 (2): after a rewind the entry sits in the cell of the restored boat position, not in .c: linked a second time = the cell's
+         * list ran in a circle and lost the rest of its objects. Found again at home / at the boat below */
+        static uint32_t g616; if (c616_new(&g616, 2)) s_u2e2_rel.ok = 0;
+    }
     if (s_u2e2_rel.ok) {
         int alive = psx_mod_read_half(lst + 4u * s_u2e2_rel.e) == s_u2e2_rel.o &&
                     (psx_mod_read_word(objs + 16u * s_u2e2_rel.o + 12u) >> 16) == id && s_u2e2_rel.hx == hx && s_u2e2_rel.hz == hz;

@@ -1,0 +1,185 @@
+--- a/psxrecomp/runtime/src/boot_state.c
++++ b/psxrecomp/runtime/src/boot_state.c
+@@ -532,16 +532,39 @@
+ 
+ int boot_state_save(const CPUState* cpu, uint32_t bios_checksum,
+                     uint32_t entry_pc, const char* path) {
++    /* driver_personal (review #402, 23.12.): every slot save comes through here. Write beside the file, then swap: before, the
++     * old state was emptied first, so a crash or a full disk while saving lost it, and a failed close still said 'saved'. */
+     BsOut o;
+-    FILE* f = fopen(path, "wb");
+-    int ok;
++    char tmp[1024];
++    FILE* f;
++    int ok, n = snprintf(tmp, sizeof tmp, "%s", path);
++    if (n < 0 || (size_t)n >= sizeof tmp) return 0;
++    if (n > 4 && !strcmp(tmp + n - 4, ".pst")) memcpy(tmp + n - 4, ".tmp", 4);   /* same length as the slot: paths up to 259 keep working */
++    else if ((size_t)n + 5u <= sizeof tmp) memcpy(tmp + n, ".tmp", 5);
++    else return 0;
++    f = fopen(tmp, "wb");
+     if (!f) return 0;
+     memset(&o, 0, sizeof o);
+     o.f = f;
+     ok = boot_state_save_to(&o, cpu, bios_checksum, entry_pc);
+-    fclose(f);
++    if (fflush(f) != 0) ok = 0;
++    if (fclose(f) != 0) ok = 0;
++#ifdef _WIN32
++    /* a sync or virus tool can hold the old file for a moment: a few short tries */
++    for (int k = 0; ok && !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING); k++) {
++        if (k >= 10) {
++            fprintf(stderr, "savestate: replace('%s') failed: error %lu (the old state is kept)\n",
++                    path, (unsigned long)GetLastError());
++            ok = 0;
++            break;
++        }
++        Sleep(20);
++    }
++#else
++    if (ok && rename(tmp, path) != 0) ok = 0;
++#endif
+     if (!ok)
+-        remove(path);
++        remove(tmp);
+     return ok;
+ }
+ 
+--- a/psxrecomp/runtime/src/memory.c
++++ b/psxrecomp/runtime/src/memory.c
+@@ -72,8 +72,14 @@
+     return 1;
+ }
+ 
++/* driver_personal (review #402, 23.12.): how much of mod memory the last restored state held and how many restores there were. A block
++ * made after that state was saved keeps its present contents, so its owner must know that the state says nothing about it. */
++static uint32_t s_mod_restore_n, s_mod_restore_len;
++uint32_t psx_mod_memory_restores(uint32_t* len) { if (len) *len = s_mod_restore_len; return s_mod_restore_n; }
++
+ int psx_mod_memory_restore(const uint8_t* data, uint32_t len) {
+     if (!data || len > MOD_MEMORY_SIZE) return 0;
++    s_mod_restore_n++; s_mod_restore_len = len;
+     memcpy(mod_memory, data, len);
+     if (mod_memory_used < len) mod_memory_used = len;
+     return 1;
+--- a/psxrecomp/runtime/src/mod_runtime.cpp
++++ b/psxrecomp/runtime/src/mod_runtime.cpp
+@@ -11,6 +11,8 @@
+ #include "recomp_launcher.h"
+ #endif
+ 
++#include <chrono>
++#include <thread>
+ #include <algorithm>
+ #include <array>
+ #include <cctype>
+@@ -159,13 +161,26 @@
+     }
+ }
+ 
++bool s_c880_keep_file = false;   /* #381: state.toml could neither be read nor copied: this session runs on the defaults and never writes it */
++
+ /* load_state failed (damaged mods/state.toml): keep a copy, start from the defaults */
+ bool c880_recover_state(const std::filesystem::path& root, std::string* error) {
+     if (!c880_on()) return false;
+-    std::fprintf(stderr, "driver_personal C880: %s -> defaults (copy: state.toml.broken)\n", error->c_str());
++    /* review 22.12. (#386): a sync or virus tool may only hold the file: try again before anything is reset */
++    for (int k = 0; k < 10; k++) {
++        std::this_thread::sleep_for(std::chrono::milliseconds(100));
++        std::string again;
++        if (state().manager.load_state(&again)) { error->clear(); return true; }
++    }
+     std::error_code ec;
+     std::filesystem::copy_file(root / "state.toml", root / "state.toml.broken",
+                                std::filesystem::copy_options::overwrite_existing, ec);
++    if (ec) {   /* no copy = no reset: the next save would replace the player's choices for good */
++        std::fprintf(stderr, "driver_personal C880: %s; state.toml cannot be copied (%s): left as it is, defaults for this session\n",
++                     error->c_str(), ec.message().c_str());
++        s_c880_keep_file = true;   /* (returning false here = no mods at all = the plain game, Driver 1 Pro off) */
++    } else
++        std::fprintf(stderr, "driver_personal C880: %s -> defaults (copy: state.toml.broken)\n", error->c_str());
+     state().manager.set_root(root);   /* drops the half-read selections */
+     error->clear();
+     return state().manager.scan(error);
+@@ -1294,7 +1309,7 @@
+         if (error) *error = s.error;
+         return false;
+     }
+-    if (!s.manager.save_state(&s.error)) {
++    if (!s_c880_keep_file && !s.manager.save_state(&s.error)) {
+         if (error) *error = s.error;
+         return false;
+     }
+--- a/psxrecomp/runtime/src/savestate.c
++++ b/psxrecomp/runtime/src/savestate.c
+@@ -709,9 +709,10 @@
+ }
+ 
+ int savestate_write_slot(int slot, const void* data, size_t size) {
+-    char path[600];
++    char path[600], tmp[620];
+     FILE* f;
+     size_t wrote;
++    int bad;
+     if (!data || size == 0) return 0;
+     if (!savestate_slot_path(slot, path, sizeof(path))) {
+         fprintf(stderr,
+@@ -721,10 +722,13 @@
+         return 0;
+     }
+     ensure_dir(s_dir);
+-    f = fopen(path, "wb");
++    /* driver_personal (review 22.12.): write beside the slot, then swap. Before, the old state was emptied first, so a full
++     * disk or a crash while saving lost it, and a failed flush left the broken file (never closed, so not removable). */
++    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++    f = fopen(tmp, "wb");
+     if (!f) {
+         fprintf(stderr, "savestate: write_slot fopen('%s') failed: %s\n",
+-                path, strerror(errno));
++                tmp, strerror(errno));
+         return 0;
+     }
+     wrote = fwrite(data, 1, size, f);
+@@ -733,15 +737,36 @@
+                 "savestate: write_slot fwrite('%s') %zu/%zu failed: %s\n",
+                 path, wrote, size, strerror(errno));
+         fclose(f);
+-        remove(path);
+-        return 0;
+-    }
+-    if (fflush(f) != 0 || fclose(f) != 0) {
++        remove(tmp);
++        return 0;
++    }
++    bad = fflush(f) != 0;
++    if (fclose(f) != 0) bad = 1;
++    if (bad) {
+         fprintf(stderr, "savestate: write_slot flush/close('%s') failed: %s\n",
++                tmp, strerror(errno));
++        remove(tmp);
++        return 0;
++    }
++#ifdef _WIN32
++    /* a sync or virus tool can hold the old file for a moment: a few short tries, then the save reports failure */
++    for (int k = 0; !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING); k++) {
++        if (k >= 10) {
++            fprintf(stderr, "savestate: write_slot replace('%s') failed: error %lu\n",
++                    path, (unsigned long)GetLastError());
++            remove(tmp);
++            return 0;
++        }
++        Sleep(20);
++    }
++#else
++    if (rename(tmp, path) != 0) {
++        fprintf(stderr, "savestate: write_slot rename('%s') failed: %s\n",
+                 path, strerror(errno));
+-        remove(path);
+-        return 0;
+-    }
++        remove(tmp);
++        return 0;
++    }
++#endif
+     return 1;
+ }
+ 

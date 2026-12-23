@@ -155,6 +155,7 @@ static void c789_deck_frame(void) {                            /* after u2e2_boa
     if (s_c789_city != city) { c789_level_reset(); s_c789_city = city; }
     int32_t bz = u2_to_d1(s_u2.boat_z, 1), dz = bz - hz;
     uint32_t objs = psx_mod_read_word(0x80097108u), lst = psx_mod_read_word(0x800970D4u), heads = psx_mod_read_word(0x800970E0u);
+    {   static uint32_t g616; if (c616_new(&g616, 2)) for (int i = 0; i < s_c789_n; i++) s_c789o[i].ok = 0; }   /* C616 (2): found again after a rewind */
     int lost = 0;
     for (int i = 0; i < s_c789_n; i++) {
         C789Obj* d = &s_c789o[i];

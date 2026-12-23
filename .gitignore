@@ -46,3 +46,6 @@ findings/*.jpg
 chicago/devtools/*.npy
 design/stamp/*.png
 chicago/u2/out/
+
+# C895 (#392): C code generated from the game exe stays local, never git
+c895_var.c

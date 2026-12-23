@@ -16,21 +16,37 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 from runner.session import Session, StepFailed, RUNS  # noqa: E402
-from runner import report  # noqa: E402
+from runner import report, session as _ses  # noqa: E402
 
-TESTS = HERE / "tests"
+TESTS = _ses.dt.HERE / "runner" / "tests"
 
 
 def load(name):
     path = TESTS / (name if name.endswith(".py") else name + ".py")
     spec = importlib.util.spec_from_file_location("runner_test_" + path.stem, path)
+    lv = 0
+    if os.environ.get("RUNNER_FAST", "0") not in ("", "0"):           # #406: the test's `time` = game time while turbo is on
+        from runner import fast
+        src = path.read_text(encoding="utf-8", errors="replace")
+        lv = fast.level(src)
+        if lv > 1:
+            fast.light(src)
+        if lv:
+            fast.install([_ses.dt.APP / "driver_personal", _ses.dt.APP / "devtest"])
     mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)
+    if os.environ.get("RUNNER_FAST", "0") not in ("", "0"):
+        mod.FAST_LEVEL = lv
+        if lv:
+            fast.convert_helpers()
     return mod
 
 
 def run_one(name, overrides):
     mod = load(name)
     kw = dict(getattr(mod, "SESSION", {})); kw.update(overrides)
+    if hasattr(mod, "FAST_LEVEL"):
+        kw["fast"] = mod.FAST_LEVEL
+        print("RUNNER_FAST=%s: %s runs at level %d" % (os.environ["RUNNER_FAST"], Path(name).stem, mod.FAST_LEVEL), flush=True)
     s = Session(Path(name).stem, **kw)
     verdict, err = "pass", ""
     try:

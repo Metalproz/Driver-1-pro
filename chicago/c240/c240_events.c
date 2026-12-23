@@ -681,6 +681,11 @@ static int c580_find(int k, int32_t hx, int32_t hz) {      /* stand-in k (model 
     r->ok = found;
     return found;
 }
+static int32_t c616_cell_with(uint32_t e) {               /* C616: the loaded cell whose list holds entry e, -1 = none */
+    int32_t N = (int32_t)psx_mod_read_word(0x8009733Cu);
+    for (int32_t c = 0; c < 4 * N * N; c++) if (u2e2_list_has(c, e)) return c;
+    return -1;
+}
 static void c580_frame(void) {
     if (!c580_on() || !s_d2sf || s_d2sf_scale <= 0) return;
     int32_t fc = (int32_t)psx_mod_read_word(0x800970D8u);
@@ -692,6 +697,9 @@ static void c580_frame(void) {
     uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * 527u);
     static int lg = -1; if (lg < 0) { const char* e = getenv("CHI_C580_LOG"); lg = e && *e == '1'; }
     static int32_t tzt = 1; if (tzt == 1) { const char* e = getenv("CHI_C580_TESTZ"); tzt = e && *e ? atoi(e) : 0; }   /* test aid: hold at D2 z */
+    static uint32_t g616; int re616 = c616_new(&g616, 2);
+    if (re616)                                                /* C616 (2): after a rewind the carriages are listed where the restored frame had them */
+        for (int k = 0; k < 2; k++) if (s580_rel[k].ok) s580_rel[k].c = c616_cell_with(s580_rel[k].e);
     for (int k = 0; k < 2; k++) {
         C580Rel* r = &s580_rel[k];
         int32_t hx = (int32_t)(((int64_t)-67518 * s_d2sf_scale) >> 16) + s_d2sf_offx;
@@ -707,7 +715,7 @@ static void c580_frame(void) {
                     if (hc >= 0 && ld2 && u2e2_list_has(hc, r->e)) r->ok = 0;
                 }
         }
-        if (!r->ok && !c580_find(k, hx, hz)) continue;
+        if (!r->ok && !c580_find(k, hx, hz) && !(re616 && c580_find(k, hx, tz))) continue;
         /* the area model must be MONORAIL's own data now (pointer valid and its signature: 48 vertices, 52 polygons; the table
          * entry is the 'not loaded' marker 0x9F082000 while its area is out) */
         int model_ok = (m & 0x1FFFFFFFu) >= 0x10000u && (m & 0x1FFFFFFFu) < 0x200000u && psx_mod_read_half(m + 0xCu) == 48u &&

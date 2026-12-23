@@ -77,10 +77,21 @@ _EXTRA_WORDS = {"MIRROR": (0x8009D8F0, 1),
                 "CHAOS": (0x800933CC, 0x10)}   # #215 C642 (SHARED GATE TEST EDIT, additive): rows not in c252_cheats.WORDS
 
 
+def _sabotage():
+    """#407 negative control: U2_SABOTAGE=1 = the mission is made to fail before the first pose (u2_mission.sabotage; without
+    INVINCIBILITY): the functional test must say FAIL. Never set in a real run."""
+    return U._E.get("U2_SABOTAGE", "") == "1"
+
+
+def _without_inv(names):
+    return [n for n in names if n != "INVINCIBILITY"] if _sabotage() else names
+
+
 def select_cheats(s, names):
     """title / main menu -> Cheats -> page -> row On -> leave, per cheat; then back on the main menu. Checked in RAM."""
     C = _c252()
     first = True
+    names = _without_inv(names)
     for name in names:
         page = 1 if name in PAGE1 else 2 if name in C.PAGE2 else 3
         C.enter(s, first=first); first = False
@@ -123,7 +134,7 @@ def select_cheats(s, names):
 
 def check_cheats(s, names):
     C = _c252()
-    for name in names:
+    for name in _without_inv(names):
         w, v = C.WORDS[name] if name in C.WORDS else _EXTRA_WORDS[name]
         s.check("cheat %s on in the mission" % name, (s.word(w) & v) == v, "word %08x = %x" % (w, s.word(w)))
 
@@ -147,8 +158,12 @@ def start(s, n, early=None, timeout=300.0):
     if U._E.get("CHI_C561") == "1" and (s.in_frontend() or not s.in_level()) and \
             s.wait_for(lambda: s.word(0x801CDE5C) == 6, 10, "C561 car list", poll=0.1, fail=False):
         time.sleep(1.5)
-        s.fe_press("cross", gap=1.0); s.fe_press("cross")
-        s.record("C561 car", detail="car 0 (the mission's own)")
+        car = int(U._E.get("C561_CAR", "0"))             # #407: N = another car (index row N - 1), as u2_mission.menu_mission
+        if car:
+            s._car_pick_raw(car, None, s.car_groups(None))
+        else:
+            s.fe_press("cross", gap=1.0); s.fe_press("cross")
+        s.record("C561 car", detail="car %d" % car if car else "car 0 (cross, cross)")
     t0 = time.time()
     while time.time() - t0 < timeout:
         st = _running(s, n)
@@ -195,6 +210,8 @@ def release(s):
 
 
 def pose_d2(s, x, z, rot=0, why=""):
+    if _sabotage():
+        U.sabotage(s)
     x1, z1 = conv(s)(x, z)
     aid(s, "pose", why or "player posed at D2 %d %d" % (x, z))
     s.pose(x1, z1, 2 * math.pi * (rot & 4095) / 4096.0)
@@ -326,6 +343,13 @@ def getin(s, k, tries=3, timeout=4.0):
     gaps, for missions whose chase runs from frame 1; headless copies run ~3 x real time). C204 then copies car k ->
     car 0, so the pose / follow tools move the player's car."""
     from runner.session import BTN
+    if k > 22:                                       # #407: the own / picked car (24): the +0xE0 aid takes traffic slots only
+        aid(s, "door pose", "Tanner posed at the own car's door (car %d)" % k)
+        for fwd in (80, 320, 660)[:tries]:           # (a long vehicle's door window sits further forward)
+            U.to_door(s, k, fwd)
+            if s.wait_for(lambda: (U.status(s) or {}).get("ptype") == 1, 8, "into car %d" % k, fail=False):
+                return True
+        return False
     aid(s, "door pose", "Tanner set at car %d's door (CHI_U2_TEST)" % k)
     for _ in range(tries):
         b = U.status(s)["base"]

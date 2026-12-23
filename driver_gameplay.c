@@ -19,6 +19,7 @@
 #include <string.h>
 #include <stdarg.h>
 #include <time.h>
+#include "chicago/c895/c895_env.h"   /* C895 (#392): getenv through a table (CHI_C895_ENV=1, default off) */
 
 #include "mod_plugins.h"
 #include "cpu_state.h"

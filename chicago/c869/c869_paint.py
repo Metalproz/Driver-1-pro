@@ -170,7 +170,7 @@ def build_blob(cars_dir, verbose=False):
             continue
         try:
             keep, V, rows, notes, dflt, hid = paints(stem, open(f, "rb").read())
-        except Exception as e:                               # never stops a package build: the car has one paint
+        except (Exception, SystemExit) as e:                 # never stops a package build: the car has one paint
             print("C869 %s: %s" % (stem, e))
             continue
         for v in [dflt] + [v for v in range(V + 1) if hid >> v & 1]:

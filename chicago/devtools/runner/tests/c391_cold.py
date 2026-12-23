@@ -9,6 +9,7 @@ Silent + invisible (runner defaults: headless, dummy audio)."""
 import json, os, re, shutil, sys, time
 from pathlib import Path
 from runner import session as _session
+os.environ["RUNNER_PKGCACHE"] = "0"                     # #406: this test is about cold package files: always build them
 
 HERE = Path(__file__).resolve()
 sys.path.insert(0, str(HERE.parents[2]))

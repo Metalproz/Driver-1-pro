@@ -210,6 +210,21 @@ def repo_files(repo: str, worktree: bool):
         return [(n, z.read(n)) for n in sorted(z.namelist()) if not n.endswith("/")]
 
 
+def kit_gate(blob: dict, upstream: str, tree: str, build_dir: str, vulkan_sdk: str) -> list:
+    """#391 (review #402): the shipped kit must be the live tree's (make_kit.py --check), not just match its own overlay.json"""
+    sys.path.insert(0, HERE)
+    import make_kit   # noqa: E402
+    kit = {r[len("install/kit/"):]: b for r, b in blob.items() if r.startswith("install/kit/")}
+    return make_kit.stale_against(kit, upstream, tree, build_dir, vulkan_sdk)
+
+
+def game_code_hits(files) -> list:
+    """#391: compiled game code (e.g. devtest/infra392/land/c895_var.c) under any name"""
+    sys.path.insert(0, HERE)
+    from make_kit import is_game_code   # noqa: E402
+    return [r for r, b in files if is_game_code(r, b)]
+
+
 def release_gates(blob: dict) -> list:
     """#337 (C815): the release content must be ONE approved probe, consistent, with no test aid. Returns problems."""
     bad = []
@@ -320,6 +335,11 @@ def main() -> int:
                          "'Driver 1 Pro files/'; plus the Quiver asset; the Installer zip only with --installer")
     ap.add_argument("--cc", help="--layout c762: the clang.exe of the pinned build tools (compiles the top program)")
     ap.add_argument("--installer", action="store_true", help="--layout c762: also write the Installer zip")
+    ap.add_argument("--kit-upstream", required=True, help="unzipped Driver-Recomp-0.3.6-windows-x64.zip: the kit is compared "
+                    "with the live tree (make_kit.py --check) and a stale kit is refused")
+    ap.add_argument("--kit-tree", default=os.path.abspath(os.path.join(HERE, "..", "..")), help="the dev tree (default: this one)")
+    ap.add_argument("--kit-build-dir", default="build-wip", help="dev build dir holding the compiled shaders, as for make_kit.py")
+    ap.add_argument("--vulkan-sdk", default=os.environ.get("VULKAN_SDK", ""))
     a = ap.parse_args()
     if a.layout == "c762" and (not a.cc or not re.fullmatch(r"v?\d+\.\d+\.\d+([.-][0-9A-Za-z.]+)?", a.version or "")):
         raise SystemExit("--layout c762 needs --cc CLANG and --version like 0.3.0")
@@ -337,14 +357,17 @@ def main() -> int:
     priv = [r for r, b in files if private and (private.search(b) or private.search(r.encode()))]
     if bad or priv:
         raise SystemExit("refused: game-data-like files %s / personal strings in %s" % (bad[:8], priv[:8]))
+    code = game_code_hits(files)
+    if code:
+        raise SystemExit("refused: compiled game code in %s" % code[:8])
     names = {r for r, _ in files}
     for need in ("install/backend.py", "install/bootstrap.ps1", "install/pins.json", "install/kit/overlay.json",
                  "install/setup/install.ps1", "install/setup/uninstall.ps1", "LICENSE", "install/defaults.env",
-                 "install/recipe.txt", "install/exe_env.txt") + (
+                 "install/recipe.txt", "install/exe_env.txt", "install/py_compat/cv2.py") + (
                  ("install/stub/d1p_start.c",) if a.layout == "c762" else ()):
         if need not in names:
             raise SystemExit("the repository snapshot lacks %s" % need)
-    gates = release_gates(dict(files))
+    gates = release_gates(dict(files)) + kit_gate(dict(files), a.kit_upstream, a.kit_tree, a.kit_build_dir, a.vulkan_sdk)
     if gates:
         raise SystemExit("refused (#337 release gates):\n  " + "\n  ".join(gates))
     version = a.version or subprocess.run(["git", "-C", a.repo, "rev-parse", "--short", "HEAD"], capture_output=True,

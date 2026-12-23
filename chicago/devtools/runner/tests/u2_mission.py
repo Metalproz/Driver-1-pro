@@ -44,6 +44,7 @@ FC, EXIT, OVERW = 0x800970D8, 0x8009709C, 0x80096878
 PAGE_TITLE = 0x9F0821D8
 STATUS_JSON = Path(__file__).resolve().parents[2] / "u2" / "status.json"
 H_SIZE = 1
+INTRO = 90                                           # #407: core frame 5 comes after the PLAYED intro (CHI_U2_CUTPLAY; M5 434 frames = 14.5 s)
 
 
 def status(s):
@@ -124,8 +125,22 @@ def bring_car(s, k, side=1):
     return False
 
 
-def to_door(s, k):
+def to_door(s, k, fwd=80):
     """test aid CHI_U2_TEST: Tanner is set at car k's left door (status +0xE0), then TRIANGLE gets him in (C204's rules)"""
+    if k > 22:                                       # #407: the own / picked car (24, C561R): the +0xE0 aid takes traffic slots only
+        x, y, z = (s32(s.word(CAR0 + k * CARSZ + o)) for o in (0x18, 0x1C, 0x20))
+        h = s.word(CAR0 + k * CARSZ + 0xF8) & 4095
+        sd = (h + 3072) & 4095
+        a, c = 2 * math.pi * sd / 4096.0, 2 * math.pi * h / 4096.0
+        b = status(s)["base"]
+        for o, v in ((0xB0, int(x + 260 * math.sin(a) + fwd * math.sin(c))), (0xB4, int(z + 260 * math.cos(a) + fwd * math.cos(c))),
+                     (0xBC, (sd + 2048) & 4095)):
+            poke(s, b + o, v)
+        poke(s, b + 0xB8, 2)
+        s.wait_for(lambda: s.word(b + 0xB8) == 0, 5, "Tanner at the own car's door (car %d)" % k)
+        time.sleep(0.3)
+        s.press("triangle", gap=3.0)
+        return
     poke(s, status(s)["base"] + 0xE4, 260)
     poke(s, status(s)["base"] + 0xE0, k)
     s.wait_for(lambda: s.word(status(s)["base"] + 0xE0) == 0, 5, "Tanner at car %d's door" % k)
@@ -331,7 +346,7 @@ def start(s):
 
 def logic_m1(s):
     # #79: the core's first frames (the on-foot start lands at core frame 2; a fast read saw frame 0 / 1 = in the car)
-    wait_state(s, lambda st: st["frame"] >= 5, 15, "core frame 5")
+    wait_state(s, lambda st: st["frame"] >= 5, INTRO, "core frame 5")
     st = status(s)
     s.check("on-foot start", st["ptype"] == 2, "player type %d" % st["ptype"])
     s.check("first message", messages(s)[:1] == ["Get into a car."], repr(messages(s)[:3]))
@@ -422,17 +437,46 @@ def nocops(s):
         time.sleep(0.3)
 
 
+def sabotage(s):
+    """#407 negative control, U2_SABOTAGE=1 (never in a real run): the mission is made to fail by its own death rule once, then the
+    test goes on as usual and must say FAIL. The car is wrecked and Tanner counts as stuck in it (C613D2's test aid, status +0xC8 =
+    0x5A: a wrecked car alone fails no mission = Driver 2's rule, REDRIVER2 mission.c HandleGameOver / TannerStuckInCar)."""
+    if _E.get("U2_SABOTAGE") != "1" or getattr(s, "_u2_sabotaged", False):
+        return
+    s._u2_sabotaged = True
+    wait_state(s, lambda st: st["frame"] >= 5, INTRO, "core frame 5 (after the played intro)")
+    mx = s.word(0x80096E7C) & 0xFFFF
+    poke(s, status(s)["base"] + 0xC8, 0x5A)
+    for _ in range(3):
+        poke(s, CAR0 + 0x17C, (s.word(CAR0 + 0x17C) & 0xFFFF0000) | mx)
+        time.sleep(0.3)
+    s.wait_for(lambda: (status(s) or {}).get("state", 1) != 1, 30, "SABOTAGE: the mission failed", fail=False)
+    s.record("SABOTAGE", detail="this run must FAIL: %s %s" % ({k: (status(s) or {}).get(k) for k in ("state", "reason", "done")}, messages(s)[-2:]))
+
+
 def pose_target(s, i):
+    sabotage(s)
     t = target(s, status(s), i)
     x, z = d2_to_d1(s, t[3], t[4])
     s.pose(x, z, 0)
 
 
+def in_target_already(s, i, wait=3.0):
+    """#407: another car picked on the mission's car list (C561R) = the own car stands where the on-foot start puts Tanner and
+    he gets in by himself during the intro: car target i then follows the player (slot 24 -> 0)"""
+    ok = s.wait_for(lambda: (status(s) or {}).get("ptype") == 1 and target(s, status(s), i)[6] == 0, wait,
+                    "already in car target %d (the picked car)" % i, fail=False)
+    return bool(ok)
+
+
 def getin_target(s, i):
+    wait_state(s, lambda st: target(s, st, i)[6] > 0 or (st["ptype"] == 1 and target(s, st, i)[6] == 0), 30, "car target %d there" % i)
+    if target(s, status(s), i)[6] in (0, 24) and in_target_already(s, i):
+        return 0
     wait_state(s, lambda st: target(s, st, i)[6] > 0, 30, "car target %d created" % i)
     k = target(s, status(s), i)[6]
-    for _ in range(3):
-        to_door(s, k)
+    for q in range(3):
+        to_door(s, k, (80, 320, 660)[q])             # (#407: the own car can be a long one: its door window sits further forward)
         if s.wait_for(lambda: (status(s) or {}).get("ptype") == 1, 8, "into car target %d (car %d)" % (i, k), fail=False):
             return k
     wait_state(s, lambda st: st["ptype"] == 1, 5, "into car target %d" % i)
@@ -440,7 +484,7 @@ def getin_target(s, i):
 
 
 def logic_generic(s, retry_run=False):
-    wait_state(s, lambda st: st["frame"] >= 5, 15, "core frame 5")   # #79: the on-foot start lands at core frame 2
+    wait_state(s, lambda st: st["frame"] >= 5, INTRO, "core frame 5")   # #79: the on-foot start lands at core frame 2
     st = status(s); h = hdr(s, st)
     foot = bool(h[8] & 2)
     k0 = 0
@@ -477,7 +521,7 @@ MSG0 = [0]
 
 
 def fail_path(s):
-    wait_state(s, lambda st: st["frame"] >= 5, 15, "core frame 5")   # #79: an on-foot start lands at core frame 2
+    wait_state(s, lambda st: st["frame"] >= 5, INTRO, "core frame 5")   # #79: an on-foot start lands at core frame 2
     if FAIL == "timer":
         wait_state(s, lambda st: st["state"] in (2, 4), 45 if MISSION == 1 else 150, "out of time")
         st = status(s)
@@ -540,7 +584,7 @@ def retry(s):
     s.screenshot("retry_row")
     s.press("cross", gap=2.0)
     wait_state(s, lambda st: st["state"] == 1 and st["frame"] < f0 and st["frame"] < 900, 90, "mission restarted")
-    wait_state(s, lambda st: st["frame"] >= 5, 15, "core frame 5 after the restart")   # #79 (as logic_m1)
+    wait_state(s, lambda st: st["frame"] >= 5, INTRO, "core frame 5 after the restart")   # #79 (as logic_m1)
     st = status(s)
     foot = bool(hdr(s, st)[8] & 2)
     s.check("retry clean", st["done"] == 0 and st["ptype"] == (2 if foot else 1) and (st["timer"] >= 0) == (U2_HDR_TIMER(hdr(s, st)) != 0), str(st))

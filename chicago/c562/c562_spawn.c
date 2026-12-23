@@ -78,7 +78,13 @@ static int c561_group(void) {
 static int c561_row(int grp) {
     int c = c561_car();
     if (grp != c561_group()) return 0;
-    for (int r = 0; r < s_cm_list_n && r < CM_ROWS; r++) if (s_cm_list[r] == c) return r;
+    /* #407 (CHI_C561S=1, default OFF): in C857's carousel CM_ROWS is 1 (one car a page), so only the first car was looked at and
+     * the list always opened on it: cross, cross gave the Oldsmobile 442 in M7 (its own car: the Mercury Monarch), Rio's first car in
+     * M38 ... = 'another car' (C561R) instead of the mission's own. On: the whole list is searched, the row = its page. */
+    static int s407 = -1;
+    if (s407 < 0) s407 = c56x_flag("CHI_C561S");
+    int cap = s407 && c857_carousel() ? s_cm_list_n : CM_ROWS;
+    for (int r = 0; r < s_cm_list_n && r < cap; r++) if (s_cm_list[r] == c) return r;
     return 0;
 }
 

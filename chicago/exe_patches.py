@@ -4293,6 +4293,65 @@ def all_patches(exe_path):
                                                         exe_path), exe_path), exe_path))
 
 
+# --- C902 guards for two unchecked limits (Infrastructure #401, 23.12.; CHI_C902_EXE=1, default OFF; audit devtest/infra401) ------
+# (1) XLIST, the drawn-object list: the cell loop FUN_8002C8FC counts every object into 0x4C(sp) and copies the pointers 32 at a time to
+#     XLIST (0x000A76AC, room for 318 up to the spool queue 0x800A7BA4) without a limit. Now an object whose entry would be the
+#     queue's first word is left out (REDRIVER2 draw.c:1461 'if (other_models_found < MAX_DRAWN_BUILDINGS)' does the same at 192 /
+#     384); the last partial copy 0x8002D358 takes only (count & 31) words, so 318 is exact. A list elsewhere (C785, Extra
+#     draw distance: 4096 entries) never meets that address. Below the limit: the same list, word for word.
+# (2) Light glows / reflections FUN_8004449C and FUN_80045718 link at OT slot (depth >> 3) + *0x80097480, checked at 0 only: with
+#     Extra draw distance a lamp beyond depth ~33,800 went past the 0x1080 slots (into the other frame's near slots or behind the second
+#     table). Now slot 0x107F, the farthest. Driver 2 has no such check either (debris.c ShowFlare / ShowLight1: only z < 0 / < 1), its draw
+#     distance never gets there. In place: both functions build two addresses with addiu that swc2 / lwc2 take as offsets.
+# Cave: 0x800516AC..0x800516E4, 14 words, the sibling of C901's texture-page search (refscan: no jump, lui / addiu pair or pointer;
+# unchanged in every dump). PS1-native (guest code).
+C902_ON = os.environ.get("CHI_C902_EXE", "0") == "1"
+C902_CAVE, C902_CAVE_END, C902_OTMAX = 0x800516AC, 0x800516E4, 0x107F
+
+
+def c902_code():
+    CO = lambda op, rt, off, base: ".word 0x%08x" % ((op << 26) | (REG[base] << 21) | (rt << 16) | off)
+    S, L = (lambda *a: CO(0x3A, *a)), (lambda *a: CO(0x32, *a))
+    return {
+        0x8002D1FC: ["j 0x%x" % C902_CAVE],                      # its delay slot 'lw t8, 0x54(sp)' stays
+        C902_CAVE: ["lw t7, 0x4c(sp)", "lw at, -0x3364(gp)", "sll v0, t7, 2", "addu at, at, v0", "lui v0, 0xa", "ori v0, v0, 0x7ba4",
+                    "beq at, v0, FULL", "nop", "j 0x8002d204", "nop", "FULL:", "j 0x8002d250", "nop"],
+        0x8004469C: ["bgez v0, POS", "sh a0, 0xe(s1)", "addu v0, zero, zero",
+                     "POS:", "slti at, v0, 0x%x" % (C902_OTMAX + 1), "bne at, zero, IN", S(14, 0x20, "s1"), "addiu v0, zero, 0x%x" % C902_OTMAX,
+                     "IN:", "sw v0, 0x30(sp)", "addiu v1, zero, 0x2710", "subu v0, v1, v0", "sra s4, v0, 13", "nop", "nop", "nop", "nop"],
+        0x80045930: ["slti at, v0, 0x%x" % (C902_OTMAX + 1), "bne at, zero, IN", S(12, 8, "t0"), "addiu v0, zero, 0x%x" % C902_OTMAX,
+                     "sw v0, 0x58(sp)", "IN:", S(13, 0x10, "t0"), S(14, 0x18, "t0"), L(0, 0x28, "sp"), L(1, 0x2C, "sp")]}
+
+
+C902_OLD = {
+    0x8002D1FC: [0x8FAF004C, 0x8FB80054, 0x31E2001F],
+    0x8004469C: [0xAFA20030, 0x04410002, 0xA624000E, 0xAFA00030, 0x26220020, 0xE84E0000, 0x8FA30030, 0, 0x28622710, 0x10400004,
+                 0x24022710, 0x00431023, 0x080111B6, 0x0002A343, 0x0000A021],
+    0x80045930: [0x25040008, 0x25030010, 0x25020018, 0xE88C0000, 0xE86D0000, 0xE84E0000, 0x27A20028, 0xC8400000, 0xC8410004]}
+
+
+def c902_seeds():
+    return [C902_CAVE]
+
+
+def c902_patches(exe_path):
+    if not C902_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    for a, ws in C902_OLD.items():
+        for k, w in enumerate(ws):
+            if word(a + 4 * k) != w:
+                raise RuntimeError("C902: %08X = %08X, not Driver 1's %08X" % (a + 4 * k, word(a + 4 * k), w))
+    if word(C902_CAVE) != 0x94820000 or word(C902_CAVE - 8) != 0x03E00008 or word(C902_CAVE_END - 8) != 0x03E00008:
+        raise RuntimeError("C902: cave 0x800516AC is not the unreferenced function")
+    out = []
+    for a, code in c902_code().items():
+        ws = asm(a, code, C902_CAVE_END if a == C902_CAVE else a + 4 * len([x for x in code if not x.endswith(":")]))
+        out += [(a + 4 * k, word(a + 4 * k), w, "C902 %08X +%d" % (a, k)) for k, w in enumerate(ws) if w != word(a + 4 * k)]
+    return out
+
+
 # --- C465 (Infrastructure #167, 17.11.; #164 audit) guards: no patch output changes -------------------------------------------
 # intr.c's setup clears 0x80093310.. (memclr 0x80077898, at boot and after every FMV via 0x8006D56C): 0x41A words, or 0x1BC
 # (-> 0x80093A00) with C181S4. An initial value seeded into that range is gone before the game runs, so its 'exe without the
@@ -4346,10 +4405,10 @@ def _all_patches(exe_path):
             + c249_patches(exe_path) + c255n_patches(exe_path) + c267_patches(exe_path) + c255bil_patches(exe_path)
             + c289_c286_patches(exe_path) + c283_patches(exe_path) + c277_patches(exe_path) + c295p_patches(exe_path)
             + c268x_patches(exe_path) + c263_patches(exe_path) + c239f_patches(exe_path) + c299_patches(exe_path)
-            + c300_patches(exe_path) + c303_patches(exe_path) + c344_patches(exe_path) + c386_patches(exe_path)
+            + c902_patches(exe_path) + c300_patches(exe_path) + c303_patches(exe_path) + c344_patches(exe_path) + c386_patches(exe_path)
             + c483t_patches(exe_path) + c511_patches(exe_path) + c494_patches(exe_path) + c484_patches(exe_path)
             + c544_patches(exe_path) + c545e_patches(exe_path) + c546ot_patches(exe_path)
-            + c655_patches(exe_path))
+            + c655_patches(exe_path) + c901_patches(exe_path))
 
 
 # --- C237 Driver 2's cop pathing in the Driver 2 cities (Infrastructure #60 07.11.; NOTES 'C237') ----------------------------
@@ -6684,6 +6743,59 @@ def c754_apply(out, exe_path):
         if w != o:
             res.append((pc, o, w, note))
     return res
+
+
+# --- C901 primitive buffer: Driver 1's effects pass after the cars (Infrastructure #392, 23.12.; CHI_C901_EXE=1, default OFF) ----
+# FUN_80048660 (hubcaps, debris 60, leaves 50, smoke / sparks 80 slots) runs after the car pass and has no size check; the car
+# pass FUN_80014A8C keeps only 3000 B free. Survival, NIGHTMARE switched on in play, 22 cops: up to 3300 B past the 0x1E000 buffer
+# (#401's C902 guard) -> C117 parser reset / GP0 halt. Driver 1's own overflow stop in 0x800513D4 is gone since SPOOL_RESET.
+#  (1) car pass: Driver 2's rule (REDRIVER2 draw.c:557-561: stop below 3000 + 5800 free, low detail below that + 2000 per car still to
+#      draw) with 11640 = the largest car 7200 (measured 7136, with the plugins' packets) + hubcaps 1400 (measured 462) + 3040 for the
+#      replay panel (532 with one camera) or the pause menu (1932): what is drawn without a check always fits. The effects are not in it:
+#      40 B per live slot on top made near cars low detail in many frames. The player's car is drawn before this pass.
+#  (2) effects pass: a debris / leaf / smoke / spark packet is only built while more than C901_KEEP bytes are left (the plugins'
+#      own limit too); the slot's movement and life go on, only the picture is left out for that frame. Buffer size = -XPBN
+#      (0x1E000, or 0x50000 with Extra draw distance / Nightmare set before the level).
+# Cave: the unreferenced texture-page search 0x80051898..0x8005192C, 26 of 37 words (refscan: no jump, no lui / addiu pair and no pointer in
+# KSEG0 or KUSEG form; the library functions 0x80077C30 / 0x80084EDC look dead too but sit in libapi's / libpad's pointer tables).
+C901_ON = os.environ.get("CHI_C901_EXE", "0") == "1"
+C901_CAVE, C901_CAVE_END = 0x80051898, 0x8005192C
+C901_KEEP = 0x1000
+C901_CARS = 7200 + 1400 + 3040
+C901_XPBN = -0x3348
+C901_DEBRIS, C901_SMOKE = (0x80048714, 0x80048750, 0x8004886C, 0x80048A34), (0x80048AC0, 0x80048AD0, 0x80048C54)
+
+
+def c901_code():
+    return ["lw v1, 0xdc0(gp)", "lw v0, %d(gp)" % C901_XPBN, "lw at, 0(v1)", "lw v1, 8(v1)", "addu v0, v0, at", "subu v0, v0, v1",
+            "slti v0, v0, %d" % -C901_KEEP, "beq v0, zero, FULL", "andi v1, ra, 0xfff",       # called instead of the four drawers,
+            "slti v0, v1, 0xac0", "beq v0, zero, SMOKES", "slti v0, v1, 0xad8",               # told apart by the return address
+            "j 0x800481c8", "nop",
+            "SMOKES:", "bne v0, zero, WATER", "slti v0, v1, 0xb00", "beq v0, zero, SPARK", "nop", "j 0x80048e88", "nop",
+            "WATER:", "j 0x80045a04", "nop", "SPARK:", "j 0x80045cec", "nop", "FULL:", "jr ra", "nop"]
+
+
+def c901_seeds():
+    return [C901_CAVE]
+
+
+def c901_patches(exe_path):
+    if not C901_ON:
+        return []
+    img, base = load_exe(exe_path)
+    word = lambda a: struct.unpack_from("<I", img, a - base)[0]
+    jal = lambda t: asm(0x80048660, ["jal 0x%x" % t])[0]
+    want = {0x80014C98: 0x2463F448, 0x80014CB8: 0x28620FA0, 0x80048AC0: jal(0x80045A04), 0x80048AD0: jal(0x80048E88),
+            0x80048C54: jal(0x80045CEC), C901_CAVE: 0x9482000E, C901_CAVE_END - 8: 0x03E00008, C901_CAVE - 8: 0x03E00008}
+    want.update({a: jal(0x800481C8) for a in C901_DEBRIS})
+    for a, w in want.items():
+        if word(a) != w:
+            raise RuntimeError("C901: %08X = %08X, not Driver 1's %08X" % (a, word(a), w))
+    new = {0x80014C98: "addiu v1, v1, %d" % -C901_CARS, 0x80014CB8: "slti v0, v1, 0"}
+    new.update({a: "jal 0x%x" % C901_CAVE for a in C901_DEBRIS + C901_SMOKE})
+    out = [(a, word(a), asm(a, [ln])[0], "C901: " + ln) for a, ln in new.items()]
+    code = asm(C901_CAVE, c901_code(), C901_CAVE_END)
+    return out + [(C901_CAVE + 4 * k, word(C901_CAVE + 4 * k), w, "C901 cave %d" % k) for k, w in enumerate(code) if w != word(C901_CAVE + 4 * k)]
 
 
 if __name__ == "__main__":

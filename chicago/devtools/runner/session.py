@@ -6,7 +6,8 @@ short line per step (capped), screenshots / WAVs / dumps stay on disk.
 """
 from __future__ import annotations
 
-import glob, json, math, os, shutil, struct, sys, time, wave
+import contextlib, glob, json, math, os, shutil, struct, sys, time, wave
+import time as _real_time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -41,7 +42,7 @@ def probe_env(name: str | None = None, default_newest: bool = True) -> dict:
     default_newest) 'env' (package) + 'run_env' (runtime switches). RUN_ENV="K=V,K=V" replaces the entry's run_env
     (RUN_ENV="" = none: a stale probe's test switch, e.g. probe 42's CHI_C212=0, is not re-applied). Every CHI_* set in
     the shell wins over both."""
-    pr = json.load(open(HERE.parents[2] / "probes.json", encoding="utf-8"))
+    pr = json.load(open(dt.HERE.parents[1] / "probes.json", encoding="utf-8"))
     name = name or os.environ.get("PROBE")
     if name and name not in pr and (HERE / "retired_probes.json").exists():   # #94: a published-over probe (45 -> 46) tests still name
         pr = dict(json.load(open(HERE / "retired_probes.json", encoding="utf-8")), **pr)
@@ -101,7 +102,16 @@ class Session:
 
     def __init__(self, test: str, day: str = "var_polish_opt2d_day.lev", night: str | None = "var_polish_opt2d_night.lev",
                  copy: str = "runner", port: int = 4468, build: str = "build-test", s4: bool = True, dev_mode: bool = True,
-                 env: dict | None = None, out: str | None = None, quiet: bool = False, reuse: bool = False, start=None):
+                 env: dict | None = None, out: str | None = None, quiet: bool = False, reuse: bool = False, start=None,
+                 fast: int | None = None):
+        global time
+        v = os.environ.get("RUNNER_FAST", "0")          # #406: 0 = off (nothing changes), see runner/fast.py
+        self.fast_level = (int(v) if v.isdigit() else 0) if fast is None else fast
+        self.F = self.states = None
+        if self.fast_level:
+            from runner import fast as F
+            self.F = F
+            time = dt.time = F.proxy                       # holds, gaps and time-outs in game time while turbo is on
         self.test, self.copy, self.port, self.build = test, copy, port, build
         self.day = str(WORK / day) if not os.path.isabs(day) else day
         self.night = (str(WORK / night) if night and not os.path.isabs(night) else night)
@@ -117,7 +127,7 @@ class Session:
                     k += 1; self.dir = base.with_name("%s-%d" % (base.name, k))
         self.dir.mkdir(parents=True, exist_ok=True)
         self.pose_file = self.dir / "pose.txt"
-        self.steps, self.checks, self.p, self.d, self.t0 = [], [], None, None, time.time()
+        self.steps, self.checks, self.p, self.d, self.t0 = [], [], None, None, _real_time.time()
         self._log = open(self.dir / "steps.jsonl", "w", encoding="utf-8")
         self._printed = 0
 
@@ -209,10 +219,90 @@ class Session:
         self.copy_dir = d0
         self._check_plugins(d0)
         self.dumps_before = set(glob.glob(str(d0 / "dev" / "dumps" / "*")))
+        if self.F:
+            if self.fast_level > 1: self.F.pin_cpu(d0)
+            self.t_launch = _real_time.time()
         self.p, self.d = dt.launch(self.copy, self.port)
         self.record("launch", detail="copy %s port %d pid %d build %s s4 %s" % (self.copy, self.port, self.p.pid, self.build, self.s4))
-        self.wait_for(lambda: (self.d.frame() or 0) >= 2300, float(os.environ.get("RUNNER_BOOT_S", "120")), "boot")   # #91: RUNNER_BOOT_S on a loaded machine
+        if self.F:
+            self._fast_boot(d0)
+        else:
+            self.wait_for(lambda: (self.d.frame() or 0) >= 2300, float(os.environ.get("RUNNER_BOOT_S", "120")), "boot")   # #91: RUNNER_BOOT_S on a loaded machine
         self._check_hooks(d0)
+
+    # --- fast mode (#406, RUNNER_FAST; every method below is a no-op / plain call without it) ---------------------------
+    @contextlib.contextmanager
+    def fast(self):
+        """a stretch the test only waits through: turbo inside (RUNNER_FAST >= 1), as before after it"""
+        if not self.F or getattr(self, "_held_normal", False):
+            yield; return
+        c = self.F.CLOCK; was = c.on and not self._menu_turbo; self._menu_turbo = False
+        c.turbo(True)
+        try:
+            yield
+        finally:
+            if not was or getattr(self, "_held_normal", False):
+                c.turbo(False)
+
+    def _fast_boot(self, d0):
+        d, F, raw = self.d, self.F, self.d.cmd
+        def cmd(name, **kw):
+            if name in F.NEEDS_NORMAL and not getattr(self, "_held_normal", False) and os.environ.get("RUNNER_FAST_FORCE") != "1":
+                self._held_normal = True
+                F.CLOCK.turbo(False)
+                self.record("normal speed", detail="from here on (%s needs presented frames / host time / sound)" % name)
+                _real_time.sleep(0.1)
+            elif self._menu_turbo and _real_time.time() - self._menu_look > 0.1:      # level 1: turbo until the first level is there
+                self._menu_look = _real_time.time()
+                b = bytes.fromhex(raw("read_ram", addr="0x%08X" % (CARS + 0x18), len=12).get("hex", ""))
+                if any(b):
+                    self._menu_turbo = False; F.CLOCK.turbo(False)
+            return raw(name, **kw)
+        self._menu_turbo = False; self._menu_look = 0.0
+        d.raw, d.cmd = raw, cmd
+        F.CLOCK.attach(d)
+        boot_s = float(os.environ.get("RUNNER_BOOT_S", "120"))
+        with self.fast():
+            done = False
+            if os.environ.get("RUNNER_STATES") == "1":
+                pid = d0 / "pkg_id.txt"
+                self.state_key = F.state_key(d0, pid.read_text().strip() if pid.exists() else "")
+                self.states = F.States(dt.TEST / "_cache" / "states", d0, d)
+                name = self.state_key + "_boot"
+                # C466: a state is refused until this process has made its memory blocks (within the first seconds): ask again
+                while self.states.path(name).exists() and not done and (d.frame() or 0) < 2100:
+                    if (d.frame() or 0) >= 300:
+                        done = self.states.load(name, ahead=False)
+                    time.sleep(0.0 if done else 1.0)
+                if done:
+                    self.record("wait", detail="boot (state %s, %.1fs after the launch)" % (name, _real_time.time() - self.t_launch))
+            if not done:
+                self.wait_for(lambda: (d.frame() or 0) >= 2300, boot_s, "boot")
+                if self.states and self.wait_for(lambda: self.word(CH_SCREEN) == 1, 20, "main menu", fail=False):
+                    self.states.save(self.state_key + "_boot")
+        F.CLOCK.turbo(True)
+        self._menu_turbo = self.fast_level == 1
+
+    def menu(self, path: str):
+        """Named navigation from the title screen (see _menu); RUNNER_FAST: in turbo, with shorter pauses between the presses
+        (every press is still held and the menu's wipe awaited by game frames, cursors are read back)"""
+        if not self.F:
+            return self._menu(path)
+        with self.fast():
+            self.F.CLOCK.squeeze = float(os.environ.get("RUNNER_MENU_X", "0.35"))
+            try:
+                return self._menu(path)
+            except StepFailed as e:
+                if self.in_level():
+                    raise
+                self.record("menu again", detail="at normal speed after: %s" % e)
+            finally:
+                self.F.CLOCK.squeeze = 1.0
+        for _ in range(6):                               # a press lost in turbo: back to the main menu, the old way
+            if self.word(CH_SCREEN) == 1:
+                break
+            self.fe_press("triangle", gap=1.0)
+        return self._menu(path)
 
     def _check_plugins(self, d0):
         """C224 fix (#55, probe 44 lost on foot): the copy's manifests must declare every plugin the build expects exactly
@@ -260,6 +350,8 @@ class Session:
             raise StepFailed("duplicate entry hook registered: " + hits[0])
 
     def stop(self):
+        if self.F:
+            self.F.CLOCK.detach()
         if self.p is not None and self.p.poll() is None:
             self.p.kill()                    # by PID (our own Popen), never by image name
             time.sleep(1)
@@ -294,7 +386,7 @@ class Session:
 
     # --- recording -------------------------------------------------------------------------------------------------
     def record(self, step, ok=True, detail="", **data):
-        e = {"t": round(time.time() - self.t0, 2), "step": step, "ok": ok, "detail": detail, **data}
+        e = {"t": round(_real_time.time() - self.t0, 2), "step": step, "ok": ok, "detail": detail, **data}
         self.steps.append(e)
         self._log.write(json.dumps(e) + "\n"); self._log.flush()
         if not self.quiet and self._printed < 60:
@@ -557,7 +649,7 @@ class Session:
         self.record("city list", ok=False, detail="screen word %d after %.0f s (navigating anyway)" % (self.word(CH_SCREEN), timeout))
         return False
 
-    def menu(self, path: str):
+    def _menu(self, path: str):
         """Named navigation from the title screen (pages menu, quick-city-select off):
         take_a_ride/<miami|frisco|la|ny|newtown|interview|desert|chicago|havana|vegas|rio>[/night], undercover/new_game."""
         parts = path.split("/")
@@ -710,6 +802,17 @@ class Session:
         self.fe_press("cross")
         self._spawn_pick(city)
 
+    def _carousel_page(self):
+        """#407: the car the C857 carousel stands on (0 = the first), from the plugin's last cache line 'car K / N'; 0 = unknown"""
+        import glob as _g, re as _re
+        logs = sorted(_g.glob(str(self.copy_dir / "dev" / "logs" / "*.log")), key=os.path.getmtime)
+        src = logs[-1] if logs and os.path.getmtime(logs[-1]) > self.t0 else str(self.copy_dir / "run.log")
+        try:
+            hit = _re.findall(r"C857 cache resident [0-9]+ B [(]car ([0-9]+) / [0-9]+[)]", open(src, encoding="latin1").read())
+        except OSError:
+            hit = []
+        return int(hit[-1]) - 1 if hit else 0
+
     def _car_pick_raw(self, car, city, groups):
         """C560: entry `car` (index row + 1) from the groups (cursor on the top group, Driver 1's order)"""
         hit = next(((k, lst.index(car)) for k, (game, cty, lst) in enumerate(groups) if car in lst), None)
@@ -727,6 +830,7 @@ class Session:
         time.sleep(0.5)
         if os.environ.get("CHI_C857") == "1":              # C857 (#367): a carousel (one car a page): LEFT / RIGHT only
             n2 = len(groups[gk][2])
+            pos = (pos - self._carousel_page()) % n2       # #407: a mission's list opens on the mission's own car (CHI_C561S)
             for _ in range(pos if pos <= n2 // 2 else 0):
                 self.fe_press("right", gap=0.6)
             for _ in range(0 if pos <= n2 // 2 else n2 - pos):
@@ -772,7 +876,12 @@ class Session:
             except PermissionError:
                 time.sleep(0.02)
 
-    def wait_world(self, timeout=45.0, stable_s=1.5, what="world loaded"):
+    def wait_world(self, *a, **kw):
+        """see _wait_world (RUNNER_FAST: the wait itself in turbo)"""
+        with self.fast():
+            return self._wait_world(*a, **kw)
+
+    def _wait_world(self, timeout=45.0, stable_s=1.5, what="world loaded"):
         """The world around the car is loaded and drawn: no area load running (0x800969E8), the region (0x8009732C)
         unchanged and NO CD sector read for stable_s (the region / texture / model spooling has finished). A plain
         'loading flag = 0' check returns at once after a teleport, before the spool even starts (the old bug: white /

@@ -6,42 +6,44 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
+- **C900 online multiplayer, blocked routers (asked 22.12.)**: some routers block direct connections. Use Cloudflare's relay only for those players, stopped before the free amount is used up (recommended), or can they simply not join?
+
+
 - **C740 Extra draw far road (asked 29.11.)**: at your Havana sea-front snapshot (150102) our far promenade and sea-wall steps match Driver 2's own (REDRIVER2 at the same spot). Next time something in the distance looks wrong with Extra draw, take a snapshot and say which thing (e.g. "the road at the top left flickers"). Until then nothing changes.
 
 - **C532 / C533 'Stop the truck' (Havana, the bomb truck)**: we played it in story mode with videos on: the truck's damage bar disappears once you take the truck, and after the garage door closes 'Mission Complete' appears. Next time the damage bar stays or the mission doesn't end, please take a snapshot right then.
 
+- **C231 screen shake, Rio's 1964 Thunderbird**: OK to change one camera number for this one car (you once said not to change the camera logic)? The car's driving stays the same. Recommended: yes.
+
 ## Checks waiting for you
-- **Probe 'd2 cities 81' (published 17.12. 07:20, Desktop/Driver Probe Tests)**: fixes from your probe-80 reports: RETURN TO FAULTS fall sky clean + full speed (C884F), far streets join the near ones with Extra draw (C887), Havana harbour tunnel without drowning / water effects (C889), 'To the docks' ferry deck sails with the car (C888), MP minimap dot on the road (C890), LEAVE CAR cheat page 6 + no Felony bar on foot (C886), Pursuit crash fixes (C579R), more start points + Newtown / Desert cards (C883), CPU setting rework (C871B=2). Added 17.12. 08:55 (same exe, bat switch): oncoming headlight pool stays a soft pool up close (C891). CHECK: 1) RETURN TO FAULTS in a Driver 1 city, watch the sky while falling; 2) Havana: drive through the harbour tunnel; 3) Extra draw on: look down a long street. Laptop: run 'Driver S0k (probe 81)' once (one bat, lid open).
+- **Probe 83 (published 23.12., contains 82)**: 1) save in Chicago, load it in Rio, then rewind on a ferry; 2) Select Mission with another car from the car list; 3) RETURN TO FAULTS, falling. Known issue (C907): a Las Vegas slot can be refused after restarting the game.
+- **Controller plugged in while driving (C763), with probe 83**: plug a real controller in during a drive and steer. It works in our test with a simulated one.
 - **M11 check (08.12., optional)**: Miami story mission 'Bait for a Trap': does the last part ('Don't lose him' after the double-cross) finish when you play it? The test scripts can't drive that escort part (rammed lead car barely moves), so game vs script is undecided.
 - **Buses clipping / flipping downhill (C638), when you see it again** (24.11.): press the snapshot key right there. We have a fix that measurably keeps bus ends out of the road, but could not find your spot to prove it on screen.
 
-### Caine's compound see-through walls + truck corner textures (C592 / C593), when you play it again
-Our tests at your snapshots 2-4 and 4 truck views showed nothing. Please record a short video (Win+Alt+R) or take 3-4 snapshots
-(F9) from different angles while it's visible, and say where you are (inside which warehouse / which truck).
-
-### Rewind "unloads stuff" (C616), when you see it again
-Press F9 right after the rewind that went wrong, and note what disappeared (buildings, textures, cars, sound). Our tests (4 Driver 2 cities x 3 rounds) couldn't make it happen.
+### Caine's compound (C592 / C593 / C427), when you play Mission 7 again
+See-through warehouse walls, white pieces through walls, beams and truck textures all look right in our tests of probe 81. If something still
+looks wrong, press F9 right there. Known leftover: a thin white strip at the foot of the far warehouse wall.
 
 ### M2 end: camera slowly sinking (C422), when you see it again
 Take a snapshot while the camera is sinking (which shot: first after the chase, or later?). In our test runs the first shot of the M2 end stays still, same as Driver 2.
 
-### Car lights flickering, Vulkan (C416), when you see it again
-A snapshot or a short clip (Win+Alt+R) while it flickers: which city, which car, Extra draw on or off, rain or not.
-
-### Black spots on cars (C424), when you see them again
-A snapshot (or Win+Alt+R clip) where the black spots are clearly visible, and which car (yours or another one). Our tests at your M7 spot found nothing on the cars.
-
-### White pieces through walls in Caine's compound (C427), when you see it again
-A snapshot while the white triangles or the bridge girders show through a wall (Mission 7, after the bridges go up). Our camera at your old spot shows it correctly; yours was closer, so the snapshot needs your exact camera position.
-
-### Screen shake (C231), when you see it again
-Which cars and city, and what you were doing (speed, straight road / corner / bumps / braking). A short clip helps most: Win+Alt+R starts and stops a recording (Xbox Game Bar), or take 3-4 snapshots in a row while it shakes, like last time.
+### Car lights flickering at night (C416): fixed in probe 81, please watch
+A white wedge from far headlights with Extra draw on was the cause. If lights still flicker in probe 81, press F9 right then.
 
 ### Later from you (no reminders)
 - Custom pictures for the Driver 2 maps on the city menu.
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 23.12. **C231 screen shake**: cause found by our own tests (only Rio's yellow 1964 Thunderbird sits too low for the camera), no video needed any more; fix in work.
+- 23.12. **C616 rewind "unloads stuff"**: found by our own tests (three causes, fixed), no snapshot needed any more; comes with a next probe.
+- 23.12. **C763 settings table for new players APPROVED** (Full / Normal / Light by PC strength, full screen for all, existing players untouched) -> next release.
+- 22.12. **C899 RETURN TO FAULTS, falling**: same as Driver 1 itself (last frame repeats, flicker included), nothing changed or special; probe 81 still drew a lower half, that goes.
+- 22.12. **C900 internet addresses: DIRECT connections** (lowest delay, free), official lobby too; players are told plainly (GitHub, README, in the game) that others can see their address; extra safety only where it costs no delay or money.
+- 22.12. **C900 multiplayer concept APPROVED**: rain only makes the player's own car slippery (NPC cars dry); names typed (10 characters, letters / digits, hate-word filter, " (1)" for doubles); leaving rules approved. Snapshot 170230-v501 was a misclick, nothing to do.
+- 22.12. **C896 real PS1: ON HOLD until multiplayer is finished**; the user will start it. Emulator tests then in a virtual machine, not on the laptop. Not an open question; mention it only when the user asks for ideas.
+- 22.12. **Probe 81 APPROVED** ("really good, let's continue with that") -> goes to build-dev + playable. Two follow-ups for the next probe: C898 car picture must stay until the wipe is black; C899 RETURN TO FAULTS: nothing under the red line while falling.
 - 22.12.: checkup: yes to local commit, docs split into archives, deletion of unreferenced test screenshots -> done.
 - **C796 Rio 'Boat jump' (ANSWERED 04.12.: (a) Driver 2 car physics on the ship)**: the ship and its ramp now move like in Driver 2, but at your timing our car still flies about a quarter short of the quay. Driver 2 itself would make it at that timing; the difference is how Driver 1's car physics handles the ramp. (a) use Driver 2's own car physics while you are on the ship and in the jump (recommended, closest to Driver 2, a bigger engine step), (b) a small jump helper Driver 2 doesn't have, or (c) leave it: the jump then only works if you start it earlier.
 - **C741 Chicago canal water (ANSWERED 04.12.: make them sink)**: the empty band in the canal at your snapshot is now filled with water (next test build). That new water is only a picture: a car that gets down there drives on hidden ground instead of sinking. (a) make those spots sink cars like the rest of the river, D2-style (recommended), or (b) leave them as picture only.

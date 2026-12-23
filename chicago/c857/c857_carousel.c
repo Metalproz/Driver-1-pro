@@ -225,12 +225,17 @@ static uint32_t c857_bg_node(uint32_t ot, uint32_t* tpage) {
     }
     return last;
 }
+/* C898 (user 22.12.: 'the blink animation removes the car, it should stay visible till it is all black'): the finished frame the
+ * shutter closes over (change pending, BLNKW 2 / 1) keeps the picture; from the open phase on (BLNKW 0) as before. The close
+ * frames themselves have no background quad = nothing linked, they only add bars. CHI_C898=1 (runtime, default OFF until tested). */
+static int c898_on(void) { static int v = -1; return c5_sw("CHI_C898", &v); }
 /* FRONTEND's present (called from c308_vsync_entry with the VSync return address) */
 static void c857_present(uint32_t ra) {
     if ((ra & 0x1FFFFFFFu) != 0x001C1200u || !c857_on() || !s_menu || !s_slot_enabled || s_classic) return;
     if (!fe_mark() || psx_mod_read_word(IN_FRONTEND) == 0u || psx_mod_read_word(0x80096844u) != 0u) return;
     if (psx_mod_read_word(CH_SCREEN) != 6u || !s_cm_open || !c857_carousel()) return;
-    if (s_c213_pend || psx_mod_read_word(C213_BLNKW) != 0u) return;   /* a wipe / pending change: Driver 1's frames only */
+    int closing = c898_on() && s_c213_pend && psx_mod_read_word(C213_BLNKW) != 0u;   /* C898: the shutter is closing over our frame */
+    if (!closing && (s_c213_pend || psx_mod_read_word(C213_BLNKW) != 0u)) return;   /* a wipe / pending change: Driver 1's frames only */
     const C857Pic* p = c857_current();
     if (!p) return;
     uint32_t ctx = c287_k0(psx_mod_read_word(0x80097530u));

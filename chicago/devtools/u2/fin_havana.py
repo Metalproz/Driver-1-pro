@@ -326,19 +326,67 @@ def m14(s, F):
 
 def m15(s, F):
     """'Escape to the ferry' (Havana day, rain, cops felony 2000): T5 (r 7500 near the quay) or T7 (the jump point) ->
-    TriggerEvent 0 = ferry 1 leaves (-452 -> 20000 at 40 / frame, #89) -> 'Make the jump' -> T9 (r 10000 at the far dock)
-    -> complete. Aids: INVINCIBILITY + IMMUNITY (Cheats screen), teleport to T5, then the car set on the moving ferry's
-    deck (it carries the car across: event.c carsOnBoat)."""
+    TriggerEvent 0 = ferry 1 leaves (-452 -> 20000 at 40 / frame, #89) -> 'Hurry the ferry is leaving soon.' -> T9 (r 10000 at
+    the far dock) -> complete. #407: the real way (as #307's i307_ferry): the car posed on the quay road 12000 D2 before the
+    jump point, then PAD-driven at ~70 D1 / frame (M15_V; full throttle flies over the ferry) through T7 (the mission's own trigger) onto the leaving ferry, braked on the
+    deck, carried across. (Before: T5 by a teleport and a pose onto the moving deck; since the eased ferry (C789) that pose
+    put the car into the water = 'Your vehicle's wrecked', 3 of 3 on 08.12.) M15_JUMP=0 = not driven: must FAIL.
+    Aids: INVINCIBILITY + IMMUNITY (Cheats screen), one teleport."""
     F.select_cheats(s, ["INVINCIBILITY", "IMMUNITY"])
     F.start(s, 15)
-    to_target(s, F, 5, why="teleport-drive to the quay (T5)")
-    s.wait_for(lambda: any("TriggerEvent 0" in l for l in elog(s)), 20, "the ferry leaves (TriggerEvent 0)")
-    if F.U.status(s)["state"] != 1:                  # D2's script: the cop thread keeps T9 active, so T5's
-        return F.finish_check(s, "reached the quay (T5)")   # CompleteAllActiveTargets completes T9 too -> complete at once
-    bz = F.U.s32(s.word(base(F, s) + 0xFC))
-    x1, z1 = F.conv(s)(425555, bz + 600)
-    pose_car(s, F, x1, z1, 0, settle=False, why="player's car set on the leaving ferry's deck")
-    s.wait_for(lambda: F.U.status(s)["state"] != 1, 120, "carried to the far dock (T9)", fail=False)
+    to_target(s, F, 7, back=12000, why="teleport-drive to the quay road, 12000 before the jump point")
+    c = F.conv(s)
+    lip, deck = c(425445, -3444)[1], c(425555, -452)[1]
+    boat = lambda: F.U.s32(s.word(base(F, s) + 0xFC))
+    from runner.session import BTN
+    import os
+    tr, last, t0, v = [], None, time.time(), 0.0
+    vmax = float(os.environ.get("M15_V", "70"))
+    while time.time() - t0 < 60 and F.U.status(s)["state"] == 1:
+        x, y, z, h = F.car_xyz(s, 0)
+        fc = s.word(F.U.FC)
+        if last and fc > last[1]:
+            v = (z - last[0]) / (fc - last[1])       # D1 per game frame
+        if last is None or fc > last[1]:
+            last = (z, fc)
+        tr.append((fc, x, y, z, round(v), boat()))
+        m = 0xFFFF
+        if z < lip + 300:
+            if os.environ.get("M15_JUMP") == "0" and z > lip - 9000:
+                break                                # negative control: stop short of T7
+            if v < vmax:
+                m &= ~(1 << BTN["cross"])
+            e = ((h + 2048) & 4095) - 2048           # heading error to 0 (north)
+            if abs(e) > 40:
+                m &= ~(1 << BTN["left" if e > 0 else "right"])
+        elif v > 25:                                 # (SQUARE at rest = reverse: the car backs off the deck)
+            m &= ~(1 << BTN["square"])
+        else:
+            break
+        s.d.cmd("set_input", buttons="0x%04X" % m)
+        time.sleep(0.04)
+    s.release()
+    s.record("jump", detail="lip %d deck %d, (frame, x, y, z, v, ferry) %s" % (lip, deck, tr[:60:15] + tr[60::4] + tr[-1:]))
+    s.screenshot("m15_after_jump")
+    s.check("M15: the ferry left by the mission's own trigger (TriggerEvent 0)", any("TriggerEvent 0" in l for l in elog(s)), "")
+    ride, t0, last = [], time.time(), None
+    while time.time() - t0 < 60 and F.U.status(s)["state"] == 1:      # the crossing: short taps keep the car near the deck's middle
+        x, y, z, h = F.car_xyz(s, 0)
+        off = z - c(425555, boat())[1]
+        dv = 0 if last is None else off - last       # drift against the deck per poll
+        last = off
+        ride.append((x, y, z, boat(), off))
+        m = 0xFFFF
+        if off + 6 * dv < -350:
+            m &= ~(1 << BTN["cross"])
+        elif off + 6 * dv > 350:
+            m &= ~(1 << BTN["square"])
+        s.d.cmd("set_input", buttons="0x%04X" % m)
+        time.sleep(0.1)
+    s.release()
+    s.record("ride", detail="(x, y, z, ferry D2 z, z against the deck's middle) %s" % (ride[::12] + ride[-1:]))
+    s.check("M15: the car rode the ferry (on the deck at the end)", bool(ride) and abs(ride[-1][4]) < 1500 and ride[-1][1] > 120,
+            str(ride[-1:]))
     return F.finish_check(s, "rode ferry 1 across")
 
 

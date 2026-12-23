@@ -239,7 +239,7 @@ def d1demo_outputs():
         return _D1DEMO
     try:
         img = inputs.disc_path("d1demo", required=False)
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C173: Euro Demo 43 not usable (%s)" % e)
         return _D1DEMO
     if not img:
@@ -697,6 +697,8 @@ def city_assets(day, night, adir, xd_src=None):
     assets/havana/ for Havana). Returns (cars, d2ply): the car-set CITY word (day | night << 8 | 0x10000) and whether the
     levels carry Driver 2 player cars. Body moved unchanged from main() (Chicago's package stays byte-identical)."""
     xd_src = xd_src or {}
+    import heapcheck                       # C902 (#401): level heap budget (CHI_C902=1, default OFF)
+    heapcheck.check([day, night] + list(xd_src.values()))
     args = argparse.Namespace(chicago=day, night=night)
     # C42 step 1: a level with Driver 2 traffic cars carries <lev>.dmg.bin (polish_cars damage blob:
     # civ verts 900 B at 0, civ polys 1260 B at 2100); its civ part goes into the package and the
@@ -1069,7 +1071,7 @@ def u2_assets(adir: str) -> int:
             with open(os.path.join(adir, "u2_fmv.exe"), "wb") as f:
                 f.write(fexe)
             print("C355 U2: u2_fmv.exe %d bytes" % len(fexe))
-        except Exception as e:                          # never stops a package build
+        except (Exception, SystemExit) as e:                          # never stops a package build
             print("C355 U2: no FMV.EXE (%s)" % e)
     # the mission select's 'ready' marks: devtools/u2/status.json (written by the runner u2_mission) -> 'n state' lines
     sj = os.path.join(os.path.dirname(os.path.abspath(__file__)), "devtools", "u2", "status.json")
@@ -1086,7 +1088,7 @@ def u2_assets(adir: str) -> int:
         sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "u2"))
         import pallet_asset
         print("C372 U2: %d palette files" % pallet_asset.build(adir))
-    except Exception as e:                              # never stops a package build
+    except (Exception, SystemExit) as e:                              # never stops a package build
         print("C372 U2: no palettes (%s)" % e)
     u2_sim_assets(adir)
     return len(data)
@@ -1326,7 +1328,11 @@ def car_pack_sndb(data, city, model):
     bank = prof.car_banks.get(model) if prof else None
     if not bank:
         return data
-    v2 = inputs.read("d2_VOICES2.BLK")
+    try:
+        v2 = inputs.read("d2_VOICES2.BLK")
+    except (Exception, SystemExit) as e:                 # never stops a package build (as a model without a bank)
+        print("car sounds: no VOICES2 (%s)" % e)
+        return data
     offs = struct.unpack_from("<73I", v2, 0)
     blk = v2[offs[bank]: offs[bank + 1]]
     cnt = struct.unpack_from("<I", blk, 0)[0]
@@ -1410,7 +1416,7 @@ def thunder_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C175: no VOICES2 (%s): no thunder" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1435,7 +1441,7 @@ def el_rumble_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C383: no VOICES2 (%s): no El rumble" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1465,7 +1471,7 @@ def c505_env_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C505: no VOICES2 (%s): no church sound" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1491,7 +1497,7 @@ def c528_env_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C528: no VOICES2 (%s): no crowd sound" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1518,7 +1524,7 @@ def c587_snd_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C587: no VOICES2 (%s): no door sounds" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1575,7 +1581,7 @@ def u2_speech_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C396: no VOICES2 (%s): no mission speech" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1607,7 +1613,7 @@ def cop_speech_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C139: no VOICES2 (%s): no cop speech" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1638,7 +1644,7 @@ def ambience_asset(pkg):
         return
     try:
         v2 = inputs.read("d2_VOICES2.BLK")
-    except Exception as e:
+    except (Exception, SystemExit) as e:
         print("C590 D5: no VOICES2 (%s): no ambience" % e)
         return
     offs = struct.unpack_from("<73I", v2, 0)
@@ -1760,7 +1766,7 @@ def car_packs_assets(pkg):
                 with psxiso.Disc(img) as d2disc:
                     for k in range(400, 404):
                         open(os.path.join(c309_dir, "attract%d.rpl" % k), "wb").write(d2disc.get("DRIVER2/REPLAYS/ATTRACT.%d" % k))
-        except Exception as e:
+        except (Exception, SystemExit) as e:
             print("C665 attract replays not copied: %s" % e)
     # C360 (Infrastructure #116 11.11.): Driver 1's 20 Film Director icons (Los Angeles' first pair page, the player's Driver 1
     # disc) for the Driver 2 cities' director (runtime CHI_C360_ICONS; disc-derived, made here, never git); inert without the switch
@@ -1768,7 +1774,7 @@ def car_packs_assets(pkg):
         sys.path.insert(0, os.path.join(HERE, "c360"))
         import c360_icons
         open(os.path.join(pkg, "assets", "c360_icons.bin"), "wb").write(c360_icons.build(open(inputs.path("d1_LA.lev"), "rb").read()))
-    except Exception as e:                       # never fails the package: the director keeps Driver 1's fallback icon
+    except (Exception, SystemExit) as e:                       # never fails the package: the director keeps Driver 1's fallback icon
         print("C360 icons not built: %s" % e)
     c227 = os.environ.get("CHI_C227_LOWS", "0") == "1"
     c227_flag = os.path.join(pkg, "assets", "c227_lows.bin")
@@ -1820,21 +1826,21 @@ def car_packs_assets(pkg):
         try:
             import c857_carpics
             c857_carpics.main([dst, c857_dir])
-        except Exception as e:                           # never stops a package build (no pictures = names only)
+        except (Exception, SystemExit) as e:                           # never stops a package build (no pictures = names only)
             print("C857: no pictures (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     if os.environ.get("CHI_C833_PAL") == "1":            # C833 / C834 (#350, default OFF): the packs' paint table (disc-derived)
         try:
             sys.path.insert(0, os.path.join(HERE, "c833"))
             import c833_paint
             print("C833: paints for %d packs" % c833_paint.build(dst))
-        except Exception as e:                           # never stops a package build
+        except (Exception, SystemExit) as e:                           # never stops a package build
             print("C833: no paint table (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     if os.environ.get("CHI_C851_PKG") == "1":            # C851 (#361, default OFF): emergency packs' siren + lamp points (disc-derived)
         try:
             sys.path.insert(0, os.path.join(HERE, "c851"))
             import c851_data
             print("C851: lamp points for %d packs + special sirens" % c851_data.build(dst))
-        except Exception as e:                           # never stops a package build
+        except (Exception, SystemExit) as e:                           # never stops a package build
             print("C851: no siren / lamp table (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     c873_dir = os.path.join(pkg, "assets", "c873")      # C873 (#372, default OFF): start-point map cards (disc-derived, made here
     if os.path.isdir(c873_dir):                          # on the player's PC from the player's discs, never git)
@@ -1846,7 +1852,7 @@ def car_packs_assets(pkg):
             res = c873_cards.build(c873_dir)
             bad = [r for r in res if "FAILED" in r]
             print("C873: %d map cards%s" % (len(res) - len(bad), (" (" + "; ".join(bad) + ")") if bad else ""))
-        except Exception as e:                           # never stops a package build (no card = the start-point list)
+        except (Exception, SystemExit) as e:             # (inputs.InputError is a SystemExit) never stops a package build (no card = the start-point list)
             print("C873: no map cards (%s)" % (str(e).strip()[-200:] or type(e).__name__))
     c715_flag = os.path.join(pkg, "assets", "c715_rows.bin")   # C715 (#265, CHI_C715=1): the exe / cosmetics-bin rows
     if c715_revlights.on():

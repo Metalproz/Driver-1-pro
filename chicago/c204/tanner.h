@@ -114,6 +114,7 @@ typedef struct C204Env {
     /* C590 (#195): Driver 2's FindTannerASeat - 1 = a seat for Tanner at (x, z) (world units): *sx / *sz / *rot = the seat
      * (Tanner is put there, facing rot); NULL = Tanner never sits (host switch CHI_C590_SIT off) */
     int (*seat)(void* user, c204_s32 x, c204_s32 z, c204_s32* sx, c204_s32* sz, c204_s16* rot);
+    int press_fix;            /* C635 (#404): 1 = the button press always plays forwards (host switch CHI_C635); 0 = Driver 2 */
 } C204Env;
 
 typedef struct C204Tanner {

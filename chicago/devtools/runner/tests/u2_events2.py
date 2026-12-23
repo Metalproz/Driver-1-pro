@@ -419,11 +419,16 @@ def boat_m15(s):
     """M15 (deterministic): the car on ferry 1's idle deck, TriggerEvent 0 (= what T5 / T7 fire: the ferry leaves -452 ->
     20000 at 40 a frame, eased) by the test aid; the car must ride the whole crossing on the deck (EventSurface + carsOnBoat,
     no drowning); then the script's own chain by poses: T5 (r 7500) -> T9 (r 10000 at the far end) -> complete"""
+    U.sabotage(s)                                         # (#407: only with U2_SABOTAGE=1 = the negative control)
     dx, dz = d1(1, 425555, -452)
     s.pose(dx, dz, 0.0)
     x0, y0, z0 = player(s)
     U.poke(s, U.status(s)["base"] + STATUS_F8, 0 + 1)
     tr = boat_trace(s, float(_E.get("RIDE", "16")), "m15")
+    base = U.status(s)["base"]; t1 = time.time()          # #407: the eased ferry (C789) needs ~23 s: wait for the docking (as M16)
+    while U.s32(s.word(base + 0xFC)) != 20000 and U.status(s)["state"] == 1 and time.time() - t1 < 40:
+        tr += boat_trace(s, 1.0, "m15_dock", shot=99)
+    tr += boat_trace(s, 0.5, "m15_dock", shot=99)
     x1, y1, z1 = player(s)
     st = U.status(s)
     s.check("M15: the car rode ferry 1 across (+%d D1, ferry D2 z %d)" % (z1 - z0, tr[-1][4]), z1 - z0 > 20000 and tr[-1][4] == 20000, str(tr[:2] + tr[-2:]))
@@ -524,6 +529,10 @@ def run(s):
         run_mode(s)
         return
     if EVENT == "chain":
+        if MISSION == 15:                                  # #407: M15 has no switch chain (its T1 is a car, never 'done'): the ferry
+            boat_m15(s); return
+        if MISSION != 20:
+            raise RuntimeError("u2_events2: no EVENT=chain script for mission %d (20, 30, 32)" % MISSION)
         chain_m20(s)
         return
     doors = DOORS[MISSION]

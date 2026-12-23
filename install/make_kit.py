@@ -24,6 +24,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 
@@ -43,6 +44,23 @@ ROOT_FILES = ["CMakeLists.txt", "game.toml", "seeds/ghidra_funcs.txt",
 ROSTER_KEYS = ("discs", "disc_serials")
 VK_HEADERS = ["vulkan/vk_platform.h", "vulkan/vulkan.h", "vulkan/vulkan_core.h", "vulkan/vulkan_win32.h",
               "vulkan/vulkan_beta.h"]
+
+
+# recompiled game / BIOS code (C895 variants, SLUS_*_full, OpenBIOS_full): block labels / functions named after guest addresses or
+# the emitter's per-block guard. Hand-written sources have at most 4 (tests, docs); a generated file has hundreds (#391).
+GAME_CODE_RE = re.compile(rb"\bblock_[89AB][0-9A-Fa-f]{7}\b|\bfunc_[89AB][0-9A-Fa-f]{7}\s*\(\s*CPUState|psx_cyc_bb_defer_begin\s*\(")
+GAME_CODE_NAMES = {"c895_var.c"}
+
+
+def is_game_code(rel: str, data: bytes) -> bool:
+    if rel.replace("\\", "/").rsplit("/", 1)[-1].lower() in GAME_CODE_NAMES:
+        return True
+    n = 0
+    for _ in GAME_CODE_RE.finditer(data):
+        n += 1
+        if n >= 20:
+            return True
+    return False
 
 
 def sha(path: str) -> str:
@@ -108,6 +126,11 @@ def extras(tree: str, build_dir: str, vulkan_sdk: str):
     for f in sorted(os.listdir(vk_video)):
         out.append(("vulkan/include/vk_video/" + f, os.path.join(vk_video, f)))
     b = os.path.join(tree, build_dir)
+    src = os.path.join(tree, "psxrecomp", "runtime", "shaders")      # #391: build-wip kept old shaders for weeks
+    spv = os.path.join(b, "psx-runtime_vkgen", "vk_shaders_spv.h")
+    new = [f for f in sorted(os.listdir(src)) if os.path.getmtime(os.path.join(src, f)) > os.path.getmtime(spv)]
+    if new:
+        raise SystemExit("refused: the compiled shaders in %s are older than %s; give a current build dir" % (b, ", ".join(new[:4])))
     out.append(("shaders/vk_shaders_spv.h", os.path.join(b, "psx-runtime_vkgen", "vk_shaders_spv.h")))
     bt = os.path.join(b, "psx-runtime_beetle_shaders")
     out.append(("shaders/beetle/MANIFEST.txt", os.path.join(bt, "MANIFEST.txt")))
@@ -117,6 +140,38 @@ def extras(tree: str, build_dir: str, vulkan_sdk: str):
     return out
 
 
+def expected(upstream: str, tree: str, build_dir: str, vulkan_sdk: str):
+    """what the kit must hold for this tree: ({kit_rel: bytes}, overlay.json text, plan items)"""
+    items = plan(upstream, tree, build_dir)
+    files, over = {}, {}
+    for rel, src, base in items:
+        data = src if isinstance(src, bytes) else open(src, "rb").read()
+        if is_game_code(rel, data):
+            raise SystemExit("refused: %s in the tree is compiled game code, it must never get into the kit" % rel)
+        files["overlay/" + rel] = data
+        over[rel] = {"upstream_sha256": base, "sha256": hashlib.sha256(data).hexdigest()}
+    for rel, src in extras(tree, build_dir, vulkan_sdk):
+        files[rel] = open(src, "rb").read()
+    manifest = {"upstream": "driver-recomp v0.3.6 windows-x64", "files": over}
+    return files, json.dumps(manifest, indent=1, sort_keys=True) + "\n", items
+
+
+def stale_against(blob: dict, upstream: str, tree: str, build_dir: str, vulkan_sdk: str) -> list:
+    """make_release's gate: blob = {kit_rel: bytes} of the snapshot to ship; returns what differs from the live tree"""
+    for what, p in (("--kit-upstream", upstream), ("--kit-tree", tree), ("the Vulkan SDK", vulkan_sdk)):
+        if not p or not os.path.isdir(p):
+            return ["kit not checked against the tree: %s is no folder (%r)" % (what, p)]
+    for t in TREES:                                  # an empty / wrong folder would make every file look new
+        if not os.path.isdir(os.path.join(upstream, t)) or not os.path.isdir(os.path.join(tree, t)):
+            return ["kit not checked against the tree: no %s/ in the upstream or tree folder" % t]
+    files, mjson, _items = expected(upstream, tree, build_dir, vulkan_sdk)
+    bad = ["kit is behind the tree: %s" % r for r in sorted(files) if blob.get(r) != files[r]]
+    bad += ["kit file is not in the tree any more: %s" % r for r in sorted(set(blob) - set(files) - {"overlay.json"})]
+    if blob.get("overlay.json") != mjson.encode("utf-8"):
+        bad.append("kit overlay.json is behind the tree")
+    return bad
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--upstream", required=True, help="unzipped Driver-Recomp-0.3.6-windows-x64.zip")
@@ -124,31 +179,24 @@ def main() -> int:
     ap.add_argument("--build-dir", default="build-wip", help="dev build dir holding the compiled shaders")
     ap.add_argument("--vulkan-sdk", default=os.environ.get("VULKAN_SDK", ""))
     ap.add_argument("--check", action="store_true")
+    ap.add_argument("--out", default=KIT, help="#391: kit directory to compare / write (a staging copy; default install/kit)")
     a = ap.parse_args()
-    items = plan(a.upstream, a.tree, a.build_dir)
-    files = {}
-    for rel, src, base in items:
-        data = src if isinstance(src, bytes) else open(src, "rb").read()
-        files["overlay/" + rel] = (data, base)
-    for rel, src in extras(a.tree, a.build_dir, a.vulkan_sdk):
-        files[rel] = (open(src, "rb").read(), None)
-    manifest = {"upstream": "driver-recomp v0.3.6 windows-x64", "files": {}}
-    for rel, (data, base) in sorted(files.items()):
-        if rel.startswith("overlay/"):
-            manifest["files"][rel[8:]] = {"upstream_sha256": base, "sha256": hashlib.sha256(data).hexdigest()}
-    mjson = json.dumps(manifest, indent=1, sort_keys=True) + "\n"
+    kit = os.path.abspath(a.out)
+    if not a.check and os.path.isdir(kit) and os.listdir(kit) and not os.path.isfile(os.path.join(kit, "overlay.json")):
+        raise SystemExit("refused: %s is not empty and not a kit (no overlay.json); writing removes every other file" % kit)
+    files, mjson, items = expected(a.upstream, a.tree, a.build_dir, a.vulkan_sdk)
     stale = []
-    for rel, (data, _b) in files.items():
-        p = os.path.join(KIT, rel)
+    for rel, data in files.items():
+        p = os.path.join(kit, rel)
         if not os.path.isfile(p) or open(p, "rb").read() != data:
             stale.append(rel)
     have = set()
-    if os.path.isdir(KIT):
-        for rel in walk(KIT):
+    if os.path.isdir(kit):
+        for rel in walk(kit):
             if rel != "overlay.json":
                 have.add(rel)
     extra = sorted(have - set(files) - {"overlay.json"})
-    mpath = os.path.join(KIT, "overlay.json")
+    mpath = os.path.join(kit, "overlay.json")
     mstale = not os.path.isfile(mpath) or open(mpath, encoding="utf-8").read() != mjson
     print("kit: %d files (%d overlay, %d new upstream-less), %d stale, %d to remove, manifest %s" % (
         len(files), len(items), sum(1 for i in items if i[2] is None), len(stale), len(extra),
@@ -160,13 +208,13 @@ def main() -> int:
     if a.check:
         return 1 if (stale or extra or mstale) else 0
     for rel in stale:
-        p = os.path.join(KIT, rel)
+        p = os.path.join(kit, rel)
         os.makedirs(os.path.dirname(p), exist_ok=True)
-        open(p, "wb").write(files[rel][0])
+        open(p, "wb").write(files[rel])
     for rel in extra:
-        os.remove(os.path.join(KIT, rel))
+        os.remove(os.path.join(kit, rel))
     open(mpath, "w", encoding="utf-8", newline="\n").write(mjson)
-    print("kit written:", KIT)
+    print("kit written:", kit)
     return 0
 
 

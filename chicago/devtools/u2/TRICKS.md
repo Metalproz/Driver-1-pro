@@ -228,3 +228,9 @@ Requests to another agent: `@U2-B ...`. Brief: devtest/_strategy/u2_finish_brief
   street, e.g. -2500). **M28 harness flakes (not the game):** the far FakeMotion lead's record can be handed to another car
   (C417 remakes it, fine), and the door pose into the remade car may enter the player's own left car instead (no completion);
   gRandomChase changes the route per run, so M28 needs 3+ runs per verdict.
+- 2026-12-23 #385 (C422): **TRAP: F.follow makes the camera sink at a mid / end cutscene.** follow() holds the player's car at the
+  target's height + 60 (`hold(s, px, py + 60, ..)`) and lets go when the cutscene is triggered. Driver 1's follow camera stays live for
+  the ~27 frames before the first shot (bars closing), so the car's fall and spring show as a slow camera sink: M2 end y -471 -> -374 ->
+  -405. That is the aid, not the game. To judge a hand-over, stop the follow early (stop= / keep=True), hold the car once at its own
+  rest height, release, kick it to the target's speed and drive in: y then stays within 1 unit (devtest/infra385/tests/c422_end.py,
+  NATURAL=1, ZREL = where the follow ends).

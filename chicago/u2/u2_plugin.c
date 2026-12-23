@@ -1263,8 +1263,9 @@ static void u2_chase_bridges(void) {
         }
     }
 }
+static int c446_ring(void);                                /* C446 (#403, u2_c446.c): the stream car's smash list as a ring */
 static void u2_chase_world(U2SimWorld* w) {
-    s_u2w.smash_ids = s_u2.cs_smash; s_u2w.smash_n = &s_u2.cs_nsmash; s_u2w.smash_max = 64;
+    s_u2w.smash_ids = s_u2.cs_smash; s_u2w.smash_n = &s_u2.cs_nsmash; s_u2w.smash_max = 64; s_u2w.smash_ring = c446_ring();   /* C446 */
     u2_chase_bridges();
     u2w_bind(&s_u2w, w, 1);
     w->wetness = u2_hdr(&s_u2)[H_WEATHER] == 1 ? 7000 : 0;   /* main.c: wetness 7000 while it rains (gWeather) */
@@ -1273,7 +1274,7 @@ static void u2_chase_world(U2SimWorld* w) {
 static void u2_side_world(U2SimWorld* w, int rain, int city, int32_t fc) {
     static int32_t smash[64], rots[16]; static int32_t nsmash;
     nsmash = 0;
-    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64;
+    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64; s_u2w.smash_ring = 0;
     s_u2w.bridges = city == 0; s_u2w.ev_rot = rots;            /* Chicago's leaves in free roam at game frame fc (D2 runs */
     memset(rots, 0, sizeof rots);                             /* the intro from the level start: fc 0) - deterministic */
     if (s_u2w.bridges) u2w_bridge_rots(&s_u2w, fc, rots);

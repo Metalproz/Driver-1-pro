@@ -161,7 +161,7 @@ static void c353_build(void) {
     memcpy(smash, s_u2.cs_smash, sizeof smash); nsmash = s_u2.cs_nsmash;
     U2SimWorld w;
     u2_chase_bridges();
-    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64;
+    s_u2w.smash_ids = smash; s_u2w.smash_n = &nsmash; s_u2w.smash_max = 64; s_u2w.smash_ring = c446_ring();   /* C446 */
     u2w_bind(&s_u2w, &w, 1);
     w.wetness = u2_hdr(&s_u2)[H_WEATHER] == 1 ? 7000 : 0;
     U2Stream st = { s_u2w_cut + s_u2.cs_rec_off, s_u2.cs_rec_n, s_u2.cs_length };

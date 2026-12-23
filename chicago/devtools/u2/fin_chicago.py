@@ -109,9 +109,13 @@ def m7(s, F):
     F.select_cheats(s, LOSE)
     F.start(s, 7)
     F.check_cheats(s, LOSE)
-    F.U.wait_state(s, lambda st: F.U.target(s, st, 8)[6] > 0, 30, "car target 8 created")
+    F.wait_released(s)                               # #407: after the played intro (slots read before it are the intro's own cars)
+    F.U.wait_state(s, lambda st: F.U.target(s, st, 8)[6] >= 0, 30, "car target 8 created")
     k = F.U.target(s, F.U.status(s), 8)[6]
-    s.check("into car target 8 (car %d)" % k, F.getin(s, k), str(F.U.status(s)))
+    if k in (0, 24) and F.U.in_target_already(s, 8): # #407: another car picked on the car list: he is in it (C561R)
+        s.check("into car target 8 (the picked car)", True, str(F.U.status(s)))
+    else:
+        s.check("into car target 8 (car %d)" % k, F.getin(s, k), str(F.U.status(s)))
     _pose_t(F, s, 15, "car posed on T15")
     _bit(F, s, 15, "T15 done")
     _pose_t(F, s, 14, "car posed on T14")

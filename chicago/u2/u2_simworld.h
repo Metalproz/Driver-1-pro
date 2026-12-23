@@ -28,7 +28,7 @@ typedef struct {
     /* libgte tables */
     const int16_t* rcossin; const int16_t* ratan;
     /* smashed objects (caller-owned list) */
-    int32_t* smash_ids; int32_t* smash_n; int32_t smash_max;
+    int32_t* smash_ids; int32_t* smash_n; int32_t smash_max; int32_t smash_ring;   /* C446: 1 = the newest smash_max objects are kept (ring) */
     /* event surfaces (dr2roads.c sdGetCell -> event.c EventSurface): Chicago's lifting bridges, surface 16 + leaf;
      * ev_rot = the 16 leaves' rotation this frame (caller: the plugin's C235 state / the harness), NULL = all down */
     int32_t bridges; const int32_t* ev_rot;
@@ -226,13 +226,18 @@ static int u2w_drop_lorry(U2WCtx* c, int city) {
 }
 static int u2w_smashed(const U2WCtx* c, int32_t obj) {
     if (!c->smash_ids || !c->smash_n) return 0;
-    for (int32_t i = 0; i < *c->smash_n; i++) if (c->smash_ids[i] == obj) return 1;
+    int32_t m = *c->smash_n < c->smash_max ? *c->smash_n : c->smash_max;   /* (C446: the count runs on in the ring) */
+    for (int32_t i = 0; i < m; i++) if (c->smash_ids[i] == obj) return 1;
     return 0;
 }
 /* damage_object (U2SimWorld.smash) */
 static void u2w_smash_cb(void* u, int32_t obj) {
     U2WCtx* c = (U2WCtx*)u;
-    if (!c->smash_ids || !c->smash_n || u2w_smashed(c, obj) || *c->smash_n >= c->smash_max) return;
+    if (!c->smash_ids || !c->smash_n || u2w_smashed(c, obj)) return;
+    /* C446 (#403): Driver 2 has no limit here (debris.c damage_object takes every smashed object out of its cell: pcop->value =
+     * 0xffff). Our list was full after 64: every later fence / bench stayed solid for the reference car although it had smashed it =
+     * the reference bounced off Driver 2's route for good (only M38 smashes more: 133-249 per chase). Ring: the oldest goes */
+    if (*c->smash_n >= c->smash_max) { if (c->smash_ring) { c->smash_ids[*c->smash_n % c->smash_max] = obj; (*c->smash_n)++; } return; }
     c->smash_ids[(*c->smash_n)++] = obj;
 }
 /* CheckScenaryCollisions' candidates (U2SimWorld.boxes): every object within its bounding sphere + 580 + speed, in

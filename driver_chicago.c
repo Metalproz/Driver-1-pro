@@ -30,6 +30,8 @@
 #include <stdint.h>
 #include <string.h>
 #include <math.h>
+#include "chicago/c895/c895_env.c"
+#include "chicago/c895/c895_env.h"   /* C895 (#392): getenv through a table (CHI_C895_ENV=1, default off) */
 
 #include "mod_plugins.h"
 #include "cpu_state.h"
@@ -130,6 +132,23 @@ static int row_city_override(void) {
  * while a level runs: s_lvl_beat = the vblank of the last in-level hook call (MapHeight / FindSurface / DrawCarWheels /
  * far-car LOD / area texture queue / mission parse), within LVL_BEAT_MAX vblanks. */
 static uint32_t s_vbl_n, s_lvl_beat, s_lvl_seen;
+/* C616 (Infrastructure #384, user probe 56 F30: 'Rewind sometimes messes up and unloads stuff in memory'; CHI_C616=1, runtime, default OFF): host caches that
+ * mirror guest state are re-derived after a rewind / state load. c616_new(&gen) = 1 once per load for each caller (the runtime counts loads).
+ * CHI_C616_MASK (test aid, default all): 1 the area-load model carry, 2 the moving boats' / monorail's cell-list entries, 4 the lent surface pointer
+ * and the rewritten surfaces, 8 the car pack and its sound rows. Host-only (M8: no rewind on the PS1). */
+extern uint32_t psx_state_load_gen(void);
+static int c616_part(int bit) {
+    static int v = -1;
+    if (v < 0) { const char *e = getenv("CHI_C616"), *m = getenv("CHI_C616_MASK"); v = e && *e == '1' ? (m && *m ? atoi(m) : 255) : 0; }
+    return v & bit;
+}
+static int c616_new(uint32_t* gen, int bit) {
+    if (!c616_part(bit)) return 0;
+    uint32_t g = psx_state_load_gen();
+    if (g == *gen) return 0;
+    *gen = g;
+    return 1;
+}
 #define LVL_BEAT() do { s_lvl_beat = s_vbl_n; s_lvl_seen = 1u; } while (0)
 #define LVL_BEAT_MAX 30u
 #define CITY_NOW            0x80096834u   /* 3 = Chicago */
@@ -1331,6 +1350,8 @@ static const uint8_t* c235_event_plane(const uint8_t* pl, int32_t x2, int32_t z2
 }
 #include "chicago/c237/c237_pathfind.c"   /* C237: Driver 2's cop pathing (uses the d2sf / C235 / C236 statics) */
 #include "chicago/c492/c492_barrier.c"    /* C492 (#171): Driver 2's carBarrierCollision in FUN_8003F658 (CHI_C492, default off) */
+#include "chicago/c409/c409_dent.c"       /* C409 (#404): Driver 2's dent depth in DentCar (CHI_C409, default off) */
+#include "chicago/c326/c326_wall.c"       /* C326 (#404): the player's car stays on its side of a thin wall (CHI_C326, default off) */
 static void c239_rb_frame(void);   /* C239 (#91): chicago/c239/c239_roadblock.c (included after u2_plugin.c) */
 /* ---- C493 (Infrastructure #179 19.11., user probe 54: the lift bridge at FULL speed throws the car / stops it dead) ----------
  * CHI_C493_FIX=1 (runtime, default OFF). Driver 1's StepOneCar (0x8001D6E4, one step a frame) and Driver 2's (REDRIVER2
@@ -2432,10 +2453,15 @@ static void c387_log(struct CPUState* cpu, uint32_t address) {
 }
 #include "chicago/c638/c638_body.c"   /* C638 (#208): long cars (buses / trucks) test the ground at their own corners (CHI_C638, default off) */
 #include "chicago/c666/c666_body.c"   /* C666 (#224): bus / truck ground + wall collision = Driver 2 (test aid CHI_C666_PEN) */
+int chi_c204_u2_foot(void); int chi_c204_player_model(void);
+#include "chicago/c231/c231_log.c"    /* C231 (#385): test aids CHI_C231_LOG / _AB (inert without them) */
+#include "chicago/c231/c231_cam.c"    /* C231 (#385): Rio's Thunderbird: the chase camera's ground limit (CHI_C231, default off) */
 static void d2sf_entry(struct CPUState* cpu, uint32_t address) {
     c638_body(cpu, address);                                 /* C638 (#208): inert without CHI_C638 */
+    c231_trace(cpu, address);                                /* C231 (#385): test aid, inert without CHI_C231_LOG */
     c311_pool(cpu, address);                                 /* C311 (Pro Miami decks; inert elsewhere) */
     if (address == MAPHEIGHT_FN) { c365_mapheight(cpu); c366_lamp(cpu); }   /* C365 / C366 (#118, default off) */
+    if (address == MAPHEIGHT_FN) c231_cam(cpu);              /* C231 (#385, default off) */
     if (address == MAPHEIGHT_FN) c891_mapheight(cpu);       /* C891 r2 (#370): head-beam pool drawn clipped (inert unless CHI_C891=1) */
     static int tr = -2, t0, t1;
     if (tr == -2) { const char* e = getenv("CHI_D2SF_TRACE"); tr = e && sscanf(e, "%d:%d", &t0, &t1) == 2 ? 1 : 0; }
@@ -2615,6 +2641,21 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
      * pointer goes back to 0 before any other query; only MapHeight / FindSurfaceD2 read the pointers), so a
      * Driver 2 slope never ends at such a cell's flat Driver 1 height (cars rolled at the border) */
     static uint32_t borrowed = 0xFFFFFFFFu;
+    {   static uint32_t g616;                            /* C616: which pointer is lent / which surfaces hold Driver 2's plane comes from the loaded state */
+        if (c616_new(&g616, 4)) {
+            borrowed = 0xFFFFFFFFu;
+            uint32_t nl = 0, nd = 0;
+            for (uint32_t t = 0; t < 900u; t++) {
+                uint32_t q = psx_mod_read_word(SURF_PTRS + 4u * t);
+                if (q == D2SF_SCRATCH) { if (nl++) psx_mod_write_word(SURF_PTRS + 4u * t, 0u); else borrowed = t; continue; }
+                if (!s_d2sf_isaved[t] || (q & 0x1FFFFFFFu) < 0x10000u || (q & 0x1FFFFFFFu) >= 0x200000u) continue;
+                int d = 0;
+                for (uint32_t k = 0; k < 52u && !d; k += 4u) d = psx_mod_read_word(q + 8u + k) != (uint32_t)le32(s_d2sf_saved[t] + k);
+                nd += s_d2sf_dirty[t] != d; s_d2sf_dirty[t] = (uint8_t)d;
+            }
+            fprintf(stdout, "driver.chicago: C616 lent surface pointer %d (%u in the state), %u surface marks corrected\n", (int)borrowed, (unsigned)nl, (unsigned)nd);
+        }
+    }
     if (borrowed != 0xFFFFFFFFu && borrowed != type) {
         psx_mod_write_word(SURF_PTRS + 4u * borrowed, 0u);
         borrowed = 0xFFFFFFFFu;
@@ -11778,14 +11819,76 @@ static void c320_vblank(void) {
  * 0x80095250 going back; then the caches that mirror guest state are re-derived from the restored RAM: the area
  * switch tracker (no spool redirect / carry release for a load the state already contains), the special's tpage / CLUT
  * build (rebuilt next vblank), Nightmare's frame gate (the next running frame counts as fresh). */
+static void c616_carry_restore(void);
+/* C616 part 8: the host keeps ONE car pack (the last pick); a state of another car brings its models but got the last pick's damage / wheel / light rows (a
+ * crash deforms the wrong points; after a Restart the wheels stood where the other car has them). The pack is found by the state's own player model (every byte but the relocated offsets and the pair page bytes). */
+static int c616_pack_is(uint32_t m) {
+    uint32_t n; const uint8_t* c = pack_chunk("MCLN", &n);
+    if (!c || n < 0x28u) return 0;
+    uint32_t sz = (uint32_t)le32(c); c += 4;
+    if (sz + 4u > n) return 0;
+    for (uint32_t i = 0; i < sz; i++) {
+        if (i >= 0x10u && i < 0x20u) continue;
+        if (c[i] != 0xFAu && c[i] != 0xFBu && c[i] != psx_mod_read_byte(m + i)) return 0;
+    }
+    return 1;
+}
+static void c616_pack_restore(void) {
+    if (!psx_mod_game_started() || psx_mod_read_word(0x8009683Cu) != 0u) return;
+    int d1 = d1_running();
+    if (!chicago_active() && d1 < 0) return;
+    if (c701_pack_live()) return;                        /* an Undercover beta car: its own path */
+    uint32_t m = psx_mod_read_word(0x800A1AB0u);
+    int have = s_pack_mem && m == s_pack_mem, was = s_car_sel;
+    if (have && s_pack && c616_pack_is(m)) return;       /* the usual rewind: same car */
+    if (!have && !s_pack) return;
+    s_pick_d1 = d1;
+    int to = -1;
+    if (have) {
+        char path[256];
+        for (int i = 0; i < s_cars_n && to < 0; i++) {
+            if (!c210_twin_path(i, path, sizeof path)) snprintf(path, sizeof path, "%scars/%s", ASSET_ROOT, s_cars[i].file);
+            FILE* f = fopen(path, "rb");
+            if (!f) continue;
+            free(s_pack); s_pack_n = 0;
+            fseek(f, 0, SEEK_END); long sz = ftell(f); fseek(f, 0, SEEK_SET);
+            if (sz > 12 && sz < (1 << 20) && (s_pack = (uint8_t*)malloc((size_t)sz)) != NULL) s_pack_n = (uint32_t)fread(s_pack, 1, (size_t)sz, f);
+            else s_pack = NULL;
+            fclose(f);
+            if (s_pack && s_pack_n >= 12u && !memcmp(s_pack, "CPK1", 4) && c616_pack_is(m)) to = i;
+        }
+        if (to < 0) { fprintf(stdout, "driver.chicago: C616 no pack for the loaded state's car\n"); to = was; }
+    }
+    pack_select(to);
+    fprintf(stdout, "driver.chicago: C616 car %d -> %d (the loaded state's)\n", was, to); fflush(stdout);
+}
+/* the host's sound bookkeeping (placed?, the blocks behind the song / mission bank, those banks' lengths) belongs to the last LOADED level (new rows also drop it,
+ * sx_reset, and only a fresh Driver 1 bank 0 starts it again): a loaded state has its samples placed already, so its own table rows say where */
+static void c616_sound_restore(void) {
+    if (!chicago_active() || !psx_mod_game_started()) return;
+    uint32_t b0 = psx_mod_read_word(SFX_BANK_BASE), a1 = psx_mod_read_word(SFX_TAB + 16u), s1 = psx_mod_read_word(SFX_TAB + 20u);
+    if (!b0 || (s1 == 57744u && a1 == b0 + 0x3710u) || a1 == psx_mod_read_word(SFX_TAB + 16u * 20u)) return;   /* not placed yet: the normal way */
+    uint32_t b2 = psx_mod_read_word(SFX_BANK_BASE + 8u), b3 = psx_mod_read_word(SFX_BANK_BASE + 12u), b4 = psx_mod_read_word(SFX_BANK_BASE + 16u);
+    uint32_t sp = psx_mod_read_word(SFX_TAB + 16u * 22u);
+    if (!b2 || a1 < b2 || a1 >= b3 || b3 > 0x80000u) return;   /* not behind the song (C583 / Q83 other places): left as it was */
+    s_bank_len[2] = a1 - b2; s_bank_cnt[2] = 1u; s_sx_reg[0][0] = a1; s_sx_reg[0][1] = b3; s_sx_pmis = 0;
+    if (b4 && sp >= b4 && sp < b4 + 0x21800u && b4 + 0x21800u <= 0x80000u) {
+        s_bank_len[4] = sp - b4; s_bank_cnt[4] = 1u; s_sx_reg[1][0] = sp; s_sx_reg[1][1] = b4 + 0x21800u - (thunder_loaded() ? C175_RES : 0u);
+    }
+    if (!s_sx_done) { s_sx_done = b0 + 0x3710u; s_sx_spc = s_spc_cur; }
+    s_sx_player = psx_mod_read_word(0x8009683Cu) & 3u;
+    fprintf(stdout, "driver.chicago: C616 car sound places taken from the loaded state (engine 0x%05X, special 0x%05X)\n", (unsigned)a1, (unsigned)sp);
+}
 static void restore_vblank(void) {
     static uint32_t last_vb;
     uint32_t vb = psx_mod_read_word(0x80095250u);
-    if (last_vb && vb + 2u < last_vb) {
+    static uint32_t g616, g616p; int re616 = c616_new(&g616, 255);    /* C616: also a slot of a LATER moment (the counter goes forward) */
+    if (last_vb && (vb + 2u < last_vb || re616)) {
         s_last_flag = psx_mod_read_word(AREA_LOADING_FLAG);
         s_last_area = psx_mod_read_word(CURRENT_AREA);
         s_spc_built_area = 0xFFFFFFFFu;
         s_nm_last_fc = 0xFFFFFFFFu;
+        if (c616_part(1)) c616_carry_restore();              /* C616: the area-load model carry (s_carry_n) */
         {   /* M3 fix (2): the restored state's level variant (asset set, level entry) */
             uint32_t w = psx_mod_read_word(VARIANT_WORD);
             if (variant_switch("CHI_VARIANT_STATE") && (w >> 24) == 0x56u && psx_mod_read_word(CITY_WORD) == 3u)
@@ -11794,6 +11897,7 @@ static void restore_vblank(void) {
         fprintf(stdout, "driver.chicago: state restore seen (vblank %u -> %u): plugin caches re-derived\n",
                 (unsigned)last_vb, (unsigned)vb);
     }
+    if (c616_new(&g616p, 8)) { c616_pack_restore(); c616_sound_restore(); }
     last_vb = vb;
 }
 
@@ -12903,6 +13007,7 @@ static void area_switch_guard_vblank(void) {
     if (lent && s_c311_pending) { psx_mod_write_word(0x80096834u, 1u); psx_mod_write_word(0x8009B0A4u + 0x8Cu, s_c311_corner | 1u); }
 }
 static void area_switch_guard_vblank_inner(void) {
+    c895_env_live();                                     /* C895 (#392) */
     c391_vblank();                                       /* C391 (#148): prefetch gate (CHI_C391_PREFETCH, default off) */
     c705_vblank();                                       /* C705 (#254): beta menu music (package CHI_C705 + Mods beta music) */
     c706c_vblank();                                      /* C706 (#256): beta skies in classic levels (CHI_C706_CLASSIC) */
@@ -13096,6 +13201,33 @@ static void carry_release(void) {
     }
     fprintf(stdout, "driver.chicago: C30 load complete: %u of %u carried models released\n", (unsigned)n, (unsigned)s_carry_n);
     s_carry_n = 0;
+}
+
+/* C616 (1): s_carry_n / s_carry / s_carry_cap say that carried copies of the outgoing area's models are in the model table; a rewind brought the table and the
+ * copies back but not these words. (a) back INTO an area load (host: released): the load's end released nothing, the table kept entries into
+ * the carry, which the next switch overwrites; (b) back out of an area load (host: still carrying): the next switch made no carry (every
+ * streamed building gone until its load ended). Now both are re-derived from the restored model table; entries left without a load are
+ * released at once. Host-only like the carry (M8). */
+static void c616_carry_restore(void) {
+    uint32_t base = s_carry, cap = s_carry_cap, old = s_carry_n, n = 0;
+    if (!s_empty_model || !carry_enabled()) return;
+    if (c297_carry_on()) {                                    /* the same place carry_spool_models takes for this level */
+        uint32_t e = c297_cell_end(), top = C297_CELL_END - s_c297_top;
+        base = e ? (e + 0x800u + 0x7FFu) & ~0x7FFu : CELL_OBJECTS_ADDR;
+        cap = base < top ? top - base : 0u;
+        if (cap > CARRY_BYTES) cap = CARRY_BYTES;
+        if (cap < 0x1000u) base = 0u;
+    }
+    if (base && chicago_active())
+        for (uint32_t i = 0; i < MODEL_TABLE_ENTRIES; i++) {
+            uint32_t p = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * i);
+            if (p >= base && p < base + cap) n++;
+        }
+    if (n) { s_carry = base; s_carry_cap = cap; }
+    s_carry_n = n;
+    fprintf(stdout, "driver.chicago: C616 state restore: carried models %u -> %u (loading %u)\n", (unsigned)old, (unsigned)n,
+            (unsigned)psx_mod_read_word(AREA_LOADING_FLAG));
+    if (n && !psx_mod_read_word(AREA_LOADING_FLAG)) carry_release();
 }
 
 static void area_switch_entry(struct CPUState* cpu, uint32_t address) {
@@ -15734,6 +15866,8 @@ static void c129_timestep_entry(struct CPUState* cpu, uint32_t address) {
     c876_timestep();                                     /* C876 (#371) RETURN TO FAULTS: L1 drops the ground (CHI_C876) */
     c267_frame();                                      /* C267: Driver 2's gravity (x1.32) in the D2 cities */
     c235_frame();                                        /* C235: Chicago's lifting bridges (timers, leaf models) */
+    c326_frame();                                        /* C326 (#404) test aid only (CHI_C326_TEST) */
+    c409_frame();                                        /* C409 (#404): Driver 2's dent depth (CHI_C409, D2 cities) */
     c492_frame();                                        /* C492 (#171): Driver 2's wall-barrier push rule (CHI_C492, D2 cities) */
     m859_frame();                                       /* C859 (#360): an MP arena row's minimap shows only its arena (CHI_C859) */
     c240_frame();                                       /* C240: Driver 2's free-roam events (trains, wheel, boats) */
@@ -16020,6 +16154,7 @@ static void c270_selftest_entry(struct CPUState* cpu, uint32_t address) { (void)
 #include "chicago/u2/u2_c590amb.c"     /* C590 D5 (#198 r3): Driver 2's city ambience zones, rule B (CHI_C590_AMB; default off) */
 #include "chicago/c603/c603_smash.c"    /* C603 (#201): smashed objects fly in the Driver 2 tunnels / low areas (default off) */
 #include "chicago/c676/c676_siren.c"    /* C676 (#239): a Driver 2 police pack's own siren in Driver 1 maps (CHI_C676, default off) */
+#include "chicago/c902/c902_guards.c"   /* C902 (#401): log-only guards: primitive buffer fill, level heap end (CHI_C902, default off) */
 #include "chicago/c682/c682_parkcop.c"  /* C682 (#239): Driver 2's parked police cars (PingInCivCar slot 12; CHI_C682, default off) */
 #include "chicago/c686/c686_noparked.c"  /* C686 (#239): no parked traffic under NIGHTMARE / HELL (CHI_C686, default off) */
 #include "chicago/c656/c656_tiles.c"     /* C656 / C740 / C738 (#278 helper): Driver 2 tile back-face cull / per-polygon far slots / C655 spike guard (default off) */
@@ -16144,7 +16279,86 @@ static void c419_parse_reset(void) {
     memset(s_c364_gtkey, 0, sizeof s_c364_gtkey);
 }
 
+/* C904 (Infrastructure #408, CHI_C904=1, runtime, default OFF): a slot of another Driver 2 city stopped the host for good. A state resumes
+ * in the middle of a frame; until the next vblank (restore_vblank: 'level variant (state restore)') the plugins still had the city that
+ * ran before. When that rest of the frame held a game step (GlobalTimeStep's C129 hook) and the state's game counter was AHEAD of the
+ * last one seen, c3_restart_check saw no restart either: the cars kept the old city's routes (car_data[i].ai.c.targetRoute), stood
+ * at the new city's places, and CivFindStation's loop (civ_ai.c, no bound) looked for the route piece under the car for ever.
+ * Now the runtime calls this once per load, before the guest runs again, wherever in the frame the slot was saved:
+ *   (1) C311's lent city word: the lend of the session that ends is dropped, one inside the state (DECK set + city 1: only Pro Miami
+ *       has decks) is taken over, so the next hook puts Miami back;
+ *   (2) the state's own city (asset set, day / night, MP set) from the variant word, as restore_vblank does later;
+ *   (3) C240's event list (Chicago's trains, the mission / foam records): Driver 1's list pointer of city 3 (0x80089E90) is the state's
+ *       own, 'installed' was the session's. A Chicago slot loaded from Rio was installed a second time over its own list, so that list
+ *       became 'Driver 1's list' and the next Rio slot got Chicago's trains: FUN_8002E6B8 drew a record of a model Rio does not
+ *       have, ran over the scratchpad into DMA 4 and 250 KB of sound RAM over the code. Now: when the two differ, Driver 1's
+ *       own list goes back and the plugin installs afresh at the next game step;
+ *   (4) C129: a counter that jumped forward restarts Driver 2's traffic state like one that went back (cars re-sync on their spots),
+ *       also within one city. A rewind goes back: nothing changes there.
+ *   (5) C42's special: which of the city's specials sits in model 5 was known to the host only. Rio's bus (8) stayed 'loaded' after a
+ *       Havana slot with special 11: the next rebuild pointed the far model past 11's data and FUN_8002E230 drew garbage over
+ *       the hardware registers. Now it is looked up in the state: model 5's own bytes against the city's asset.
+ * Host-only (M8: no slots on the PS1). */
+static uint32_t c904_special(void) {                      /* the number of the special in model 5; 0 = none of this city's */
+    int t = (s_chi_night ? 1 : 0) + (s_lvl_xd && s_spc[2 + (s_chi_night ? 1 : 0)] ? 2 : 0);
+    const uint8_t* a = s_spc[t]; uint32_t an = s_spc_n[t], m5 = psx_mod_read_word(0x800A1AC4u), cnt, blk;
+    if (!a || an < 28u || (m5 >> 24) != 0x9Fu) return 0;
+    memcpy(&cnt, a + 4, 4);
+    uint32_t p = spc_first(a, an, &blk);
+    for (uint32_t i = 0; i < cnt && p + 32 + 820 <= an; i++) {
+        int32_t h[8]; memcpy(h, a + p, 32);
+        const uint8_t* q = a + p + 32 + 820;
+        uint32_t c = (uint32_t)h[2], j = 0;
+        for (; j + 4u <= c; j += 4u) {
+            uint32_t w; memcpy(&w, q + j, 4);
+            if (j >= 0x10u && j <= 0x1Cu) w += m5;        /* spc_put_model's section pointers */
+            if (psx_mod_read_word(m5 + j) != w) break;
+        }
+        if (j + 4u > c) return (uint32_t)h[0];
+        p += 32 + 820 + ((c + 3u) & ~3u) + (((uint32_t)h[3] + 3u) & ~3u) + (((uint32_t)h[4] + 3u) & ~3u) + blk;
+    }
+    return 0;
+}
+extern void (*psx_state_loaded_cb)(void);
+static void c904_state_loaded(void) {
+    static int on = -1;
+    if (on < 0) { const char* e = getenv("CHI_C904"); on = e && *e == '1'; }
+    if (!on) return;
+    s_c311_pending = 0;
+    if (psx_mod_read_word(CITY_WORD) == 1u && psx_mod_read_word(0x800939ECu) != 0u) {
+        s_c311_city = 0u; s_c311_corner = psx_mod_read_word(0x8009B0A4u + 0x8Cu) & ~1u; s_c311_pending = 1;
+    }
+    uint32_t w = psx_mod_read_word(VARIANT_WORD), fc = psx_mod_read_word(0x800970D8u), v0 = cur_variant();
+    int set0 = s_assets_city;
+    if (variant_switch("CHI_VARIANT_STATE") && (w >> 24) == 0x56u && psx_mod_read_word(CITY_WORD) == 3u)
+        apply_variant(w & 0xFFFFFFu, "state loaded");
+    if (cur_variant() != v0 || s_assets_city != set0) {
+        fprintf(stdout, "driver.chicago: C904 the loaded state's city: variant %u -> %u, set %d -> %d, f%u (seen f%u)\n", (unsigned)v0,
+                (unsigned)cur_variant(), set0, s_assets_city, (unsigned)fc, (unsigned)s_c3_seen);
+        fflush(stdout);
+    }
+    uint32_t ev = psx_mod_read_word(0x80089E90u);           /* DAT_80089E84[3]: city 3's event list, in the exe 0x00089E68 */
+    if ((ev >> 24) == 0x9Fu ? !s240_installed || ev != s240_list_addr : s240_installed) {
+        if ((ev >> 24) == 0x9Fu) psx_mod_write_word(0x80089E90u, 0x00089E68u);
+        s240_installed = 0; s240_visible = 0; s240_cam = -1;
+        fprintf(stdout, "driver.chicago: C904 event list %08x of the loaded state: installed afresh\n", (unsigned)ev); fflush(stdout);
+    }
+    if (!s_c628_d1 && psx_mod_read_word(CITY_WORD) == 3u) {
+        uint32_t sp = c904_special();
+        if (sp != s_spc_cur) {
+            const uint8_t *pt[3], *co, *zn; uint32_t mk, sz[3]; int32_t wh = 0;
+            fprintf(stdout, "driver.chicago: C904 special of the loaded state: %u (was %u)\n", (unsigned)sp, (unsigned)s_spc_cur); fflush(stdout);
+            s_spc_cur = sp; s_spc_valid = 0; s_spc_built_area = 0xFFFFFFFFu; s_spc_free = 0;
+            if (sp && spc_entry(s_spc[(s_chi_night ? 1 : 0) + (s_lvl_xd && s_spc[2 + (s_chi_night ? 1 : 0)] ? 2 : 0)],
+                                s_spc_n[(s_chi_night ? 1 : 0) + (s_lvl_xd && s_spc[2 + (s_chi_night ? 1 : 0)] ? 2 : 0)], sp, &mk, pt, sz, &wh, &co, &zn)) {
+                s_spc_wheel = (uint32_t)wh; s_spc_mem[sp & 15u] = psx_mod_read_word(0x800A1AC4u); s_spc_valid = 1;
+            }
+        }
+    }
+    if (s_c3_seen != 0xFFFFFFFFu && fc > s_c3_seen) s_c3_seen = 0xFFFFFFFEu;   /* c3_restart_check: 'went back' */
+}
 PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
+    psx_state_loaded_cb = c904_state_loaded;             /* C904: returns at once while CHI_C904 is off */
     u2_register();                                       /* C268 U1 (hooks return at once while CHI_U2 is off) */
     psx_mod_register_activation_plugin("driver.model-table", model_table_activate);
     psx_mod_register_vblank_plugin("driver.model-table", area_switch_guard_vblank);   /* also runs surface_select_vblank */
@@ -16159,6 +16373,7 @@ PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8004C15Cu, c129_post_physics_entry);   /* C129 */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x80016B24u, c129_spawn_pick_entry);   /* C129 phase 3 spawns */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8001BAC0u, c129_timestep_entry);     /* C129 phase 3 control */
+    psx_mod_register_function_entry_plugin("driver.model-table", 0x8003FF0Cu, c326_entry);   /* C326 thin walls */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8003A698u, drawcar_entry);   /* C148 light sizes */
     {   /* C305 (#95): MINIS effects, host-side entry hooks (in game.toml mod_function_entry_funcs since the C305 window) */
         const char* e = getenv("CHI_C305");
@@ -16173,6 +16388,7 @@ PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
         }
         else psx_mod_register_function_entry_plugin("driver.model-table", 0x8002A084u, c696_skid_entry);   /* #246 C696 without C305 */
     }
+    psx_mod_register_function_entry_plugin("driver.model-table", C902_SWAP, c902_swap_entry);   /* C902 log-only guards (game.toml hook list) */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x80040BACu, beam_entry);      /* C148 light pool car */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x8004E214u, soundbank_entry);  /* C155 bank sizes */
     psx_mod_register_function_entry_plugin("driver.model-table", 0x80067838u, boxsat_entry);   /* C159 box diagnostic */

@@ -10,6 +10,7 @@
 static const int s_d2_virt[D2C_NSET] = { V_CHICAGO, V_HAVANA, V_VEGAS, V_RIO, V_CHIMP, V_HAVMP, V_VEGMP, V_RIOMP, V_RIOTRK };
 static int d2_id_of(int v) { for (int c = 0; c < D2C_NSET; c++) if (s_d2_virt[c] == v) return c; return -1; }   /* the set id */
 static int d2_virtual(int v) { return d2_id_of(v) >= 0; }
+static int c920_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C920"); v = e && *e == '1'; } return v; }
 static int chicago_active(void) {   /* M3: d2_city(): a Driver 2 city (its asset set loaded) is running in the D2 slot */
     return psx_mod_read_word(0x80096834u) == D2_SLOT_CITY && (!s_slot_enabled || d2_virtual(s_virtual));
 }
@@ -206,7 +207,10 @@ static void c255_vblank(void) {
      * RAM word only (M8: the frame code writes MM from H). */
     static int c805 = -1;
     if (c805 < 0) { const char* e = getenv("CHI_C805"); c805 = e && *e == '1'; }
-    if (c805 && c655w && psx_mod_read_word(0x800970E4u) != 256u) c655w = 0u;
+    /* C920 (#423, 23.12., user probe 84 snap 184602: grass across the ramp in survival): the band was C738's spike guard (c656_tiles.c),
+     * which projected a tile's outline with H 256 and dropped every 2 x 2 piece of a zoomed view. With CHI_C920=1 (runtime, default
+     * OFF) it uses the real H, so the zoomed views keep C655 like Driver 2 (tile.c DrawTILES never looks at the zoom). */
+    if (c805 && !c920_on() && c655w && psx_mod_read_word(0x800970E4u) != 256u) c655w = 0u;
     if (psx_mod_read_word(0x80093EF8u) != c655w) psx_mod_write_word(0x80093EF8u, c655w);
 }
 static void c215_vblank(void) {

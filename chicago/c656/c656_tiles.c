@@ -78,7 +78,7 @@ static void c656_begin(struct CPUState* cpu) {
     if (!(mp & 0x1FFFFFFFu)) return;
     uint32_t nvp = psx_mod_read_word(mp + 0x0Cu), npoly = nvp >> 16, vptr = psx_mod_read_word(mp + 0x10u), pptr = psx_mod_read_word(mp + 0x14u);
     int16_t inst = (int16_t)psx_mod_read_half(mp + 4u);
-    if (inst >= 0 && (uint32_t)inst != model) {                 /* instanced: the source model's vertices */
+    if (inst >= 0 && (uint32_t)inst != model && !(c916c_on() && c916_own(vptr))) {   /* instanced: the source model's vertices (C916C: the header has them) */
         uint32_t sp = psx_mod_read_word(0x80115600u + 4u * (uint32_t)inst);
         if (sp & 0x1FFFFFFFu) { vptr = psx_mod_read_word(sp + 0x10u); nvp = psx_mod_read_word(sp + 0x0Cu) | (npoly << 16); }
     }
@@ -86,6 +86,8 @@ static void c656_begin(struct CPUState* cpu) {
     if (!npoly || npoly > C656_MAXP || !nv || nv > 256u) return;
     double C[9], cp[3], Y[9];
     c656_cam(C, cp);
+    double H = 256.0;
+    if (c920_on()) { H = (int32_t)psx_mod_read_word(0x800970E4u); if (!(H >= 64.0 && H <= 4096.0)) H = 256.0; }   /* C920 (#423): zoomed views */
     for (uint32_t k = 0; k < 9u; k++) Y[k] = (int16_t)psx_mod_read_half(0x800A6E8Cu + 32u * yang + 2u * k) / 4096.0;
     double pos[3];
     for (uint32_t k = 0; k < 3u; k++) pos[k] = (int32_t)psx_mod_read_word(obj + 4u * k);
@@ -134,7 +136,7 @@ static void c656_begin(struct CPUState* cpu) {
                 for (int k = 0; k < nn; k++) {
                     zs += cs[k][2];
                     if (cs[k][2] < 16.0) proj = 0;
-                    else { P->sx[k] = 256.0 + 256.0 * cs[k][0] / cs[k][2]; P->sy[k] = 120.0 + 256.0 * cs[k][1] / cs[k][2]; }
+                    else { P->sx[k] = 256.0 + H * cs[k][0] / cs[k][2]; P->sy[k] = 120.0 + H * cs[k][1] / cs[k][2]; }
                 }
                 /* the quad's projected outline in cyclic order: D1 records list v0 v1 v2 v3 cyclic (GP0 order v0 v1 v3 v2) */
                 P->nv = nn; P->proj = proj; P->depth = (int32_t)(zs / nn);

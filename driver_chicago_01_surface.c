@@ -864,6 +864,7 @@ static void c235_apply(struct CPUState* cpu, uint32_t obj, uint32_t w3, uint32_t
  * same; capped so the farthest slot stays inside the 0x4200-byte OT. 0x1AC is read only by world_renderer's handlers (0x80030E60 /
  * 0x800315D4) and rewritten every frame, so it is left as the last object set it. Driver 1 cities: nothing written. CHI_C481_K = scale x100 (default 132).
  * M8 (PS1 path): 6-8 words in world_renderer's entry (lbu zBias, subtract, sll, add to the 0x1AC base) - host-only until then. */
+#include "chicago/c916/c916_ground.c"   /* C916 / C916B (#423): kerb cracks, nothing under the ground shows through it */
 static uint32_t s_c481_base, s_c481_set;                /* 0x1AC as FUN_8002D0F4 left it / the value we wrote (0 = none) */
 static int c481_on(void) {
     static int on = -1, k = 132;
@@ -892,8 +893,11 @@ static void c481_draw_entry(struct CPUState* cpu) {
     }
     if ((mp & 0x1FFFFFu) == 0u) { c481_restore(); return; }
     int zb = (int)(psx_mod_read_word(mp + 4u) >> 24) - 64;
-    if (zb <= 0) { if (cur != s_c481_base) psx_mod_write_word(0x1F8001ACu, s_c481_base); s_c481_set = s_c481_base; return; }
-    int bias = (zb * 4 * k + 50) / 100;                                  /* slots */
+    int push = 0;                                                        /* C916B (#423): the object lies under a ground tile */
+    if (c916b_on()) { uint64_t t0 = c916_now(); push = c916_push(obj); c916_lap(t0); }
+    if (zb <= 0 && push <= 0) { if (cur != s_c481_base) psx_mod_write_word(0x1F8001ACu, s_c481_base); s_c481_set = s_c481_base; return; }
+    int bias = zb > 0 ? (zb * 4 * k + 50) / 100 : 0;                     /* slots */
+    if (push > bias) bias = push;                                        /* C916B: Driver 2's own zBias counts towards it */
     /* cap: base + (farthest polygon offset) + bias must stay inside the OT (0x4200 bytes from draw_buffer[1]) */
     uint32_t db = psx_mod_read_word(0x80097530u), ot0 = psx_mod_read_word(db + 4u);
     int32_t dx = (int32_t)psx_mod_read_word(obj) - (int32_t)psx_mod_read_word(0x8008A8F0u);
@@ -927,6 +931,10 @@ static void c481_draw_entry(struct CPUState* cpu) {
 static int c658_cull(struct CPUState* cpu);   /* C658 (#222, chicago/u2/u2_trucks.c) */
 static void c235_draw_entry(struct CPUState* cpu, uint32_t address) {
     if (address == 0x800307FCu) c481_draw_entry(cpu);   /* C481 (#180): Driver 2's per-model zBias (CHI_C481, default OFF) */
+    else if (address != 0x8002C5F0u && c916b_on()) {     /* C916B (#423): a ground tile (called inside FUN_8002726C) */
+        uint32_t ra = cpu->gpr[31] | 0x80000000u;
+        if (ra >= 0x8002726Cu && ra < 0x80027620u && chicago_active()) { uint64_t t0 = c916_now(); c916_tile(cpu->gpr[4]); c916_lap(t0); }
+    }
     c234_tile_matrix(cpu, address);                      /* C234: before C235 saves / replaces a leaf tile's matrix */
     c235_restore();
     u2e2_colour_restore();                               /* C268 #89 r4: the burnt boat's facing colours (no-op otherwise) */

@@ -98,7 +98,7 @@ static void c754_frame(void) {
     }
 }
 static void c851_frame(void);                     /* C851 (#361, chicago/c851): a siren special's own siren on channel 4 */
-static void c335_frame(void) { c335_frame_mode(); c504_frame(); c751_frame(); c754_frame(); c851_frame(); }
+static void c335_frame(void) { c335_frame_mode(); c504_frame(); c751_frame(); c916_frame(); c754_frame(); c851_frame(); }
 static void c335_frame_mode(void) {
     if (s_c335_bad) return;
     int city = d2_city(), want = 0;

@@ -973,6 +973,7 @@ static void c270_selftest_entry(struct CPUState* cpu, uint32_t address) { (void)
 #include "chicago/c873/c873_mapcard.c" /* C873 (#372): start-point map card (CHI_C873, default off) */
 #include "chicago/c869/c869_colour.c"   /* C869 (#367): carousel colours, Up / Down (CHI_C869, default off) */
 #include "chicago/c336/c336_lights.c"   /* C336 (#103): Driver 2's traffic-light cycle in D2 cities (CHI_C336, default off) */
+#include "chicago/c916/c916_grid.c"      /* C916 (#423): the near grid ends on its corners (CHI_C916, default off) */
 #include "chicago/c335/c335_coplight.c"   /* C335 (#103): Driver 2's cop light bar per city (CHI_C335, default off) */
 #include "chicago/c851/c851_siren.c"      /* C851 (#361): emergency packs' own Driver 2 siren + lamp points (CHI_C851, default off) */
 #include "chicago/c309/c309_demo.c"  /* C309 (#103): Driver 2 attract demos in the idle pool (CHI_C309) */

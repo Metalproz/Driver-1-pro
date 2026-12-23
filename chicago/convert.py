@@ -28,6 +28,7 @@ import pvs
 import worldscale as ws
 from cityprofile import P as CITY   # M3: per-city profile (CHI_CITY, default Chicago)
 import c741_water   # C741 (#278): D2 water sweep hooks, no-op unless CHI_C741=1
+import c910_strips  # C910 (#414): lane-line strips cut along their long side, no-op unless CHI_C910=1
 import c741_chan    # C741 channel fill (#300): no-op unless CHI_C741_CHAN=1
 from d2cells import CellObject
 
@@ -5646,6 +5647,9 @@ def convert(out_path: str):
           ", ".join("%d:%d" % (l.type, len(l.data)) for l in inmem.lumps)))
     lev = Lev(d1=True, loadtime=load, tpages=tpages, inmem=inmem, spooled=spooled)
     out = lev.build(keep_layout=False)
+    if c910_strips.ON:
+        out, _n910, _m910 = c910_strips.patch_level(out)
+        print("C910: %d strips turned in %d models" % (_n910, _m910))
     tmp = out_path + ".tmp"                 # atomic: test copies must never see a half-written level
     open(tmp, "wb").write(out)
     os.replace(tmp, out_path)

@@ -623,6 +623,21 @@ def c274_chairs(adir):
     print("c274: %s seats %d -> %s" % (cp_.P.name, len(recs), asset))
 
 
+def c911_sea(adir, lev):
+    """C911 (Infrastructure #415 23.12., user probe 83: with Extra draw the water must reach the horizon, the sky stays): the
+    open water of this city's level as rectangles (asset c911_sea.bin, c911_sea.py, read by the plugin's CHI_C911=1). Package
+    CHI_C911=1 only (default off: no file); made from the converted level itself, its Extra draw twin when there is one."""
+    asset = os.path.join(adir, "c911_sea.bin")
+    if os.path.exists(asset):
+        os.remove(asset)
+    if os.environ.get("CHI_C911") != "1" or not lev or not os.path.exists(lev):
+        return
+    import re
+    import c911_sea as c911_
+    xd = re.sub(r"_(day|night)\.lev$", r"_xd_\1.lev", lev)
+    c911_.build(xd if os.path.exists(xd) else lev, asset)
+
+
 def c786_nofloor(adir):
     """C786 (Infrastructure #304 03.12., user probe 70: peds walking on the sea beside Havana's Malecon wall): Driver 2's
     pavement surface runs past the drawn floor where a promenade meets the water; c786_floor.py lists the 64-unit pavement
@@ -805,6 +820,7 @@ def city_assets(day, night, adir, xd_src=None):
         c129_roads(adir)                            # C129: D2 road lumps for the plugin's traffic core
         c274_chairs(adir)                           # C274: D2 seats for the seated peds (CHI_C274=0: none)
         c786_nofloor(adir)                          # C786: no-floor pavement by the water (package CHI_C786=1 only)
+        c911_sea(adir, args.chicago)                # C911: open water for the far sheet (package CHI_C911=1 only)
         c362_shadow(adir)                           # C362: Driver 2's shadow quad per car model (plugin CHI_C362)
     for tag_, lev_ in (("day", args.chicago), ("night", args.night)):   # C42 r3 (c): regional specials per level
         spc_asset = os.path.join(adir, "specials_%s.bin" % tag_)   # (their area-page placement differs)

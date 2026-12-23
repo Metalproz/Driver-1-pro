@@ -772,6 +772,7 @@ static void c305_arrow_entry(struct CPUState* cpu, uint32_t address) {      /* F
     psx_mod_write_word(p + 4u, (uint32_t)(ty + c305_dy() + (py - ty) / 4));
     psx_mod_write_word(p + 8u, (uint32_t)(tz + (pz - tz) / 4));
 }
+#include "chicago/c911/c911_sea.c"     /* C911 (#415): Extra draw: open water out to the horizon, behind everything (CHI_C911, default off) */
 static void c305_skid_entry(struct CPUState* cpu, uint32_t address) {       /* FUN_8002A084 draws the tyre tracks */
     (void)cpu; (void)address;
     static uint32_t fixed[4][64][2];
@@ -780,6 +781,7 @@ static void c305_skid_entry(struct CPUState* cpu, uint32_t address) {       /* F
     c365_tint_flush();                                   /* C365 (#118): the last car's pool (after all cars) */
     c380_sky_halve();                                    /* C380 (#123): DrawSkyDome ran just before: D2's half-bright reflection */
     c884_sky(cpu);                                       /* C884 (#371): sky log (CHI_C884_LOG, default off) */
+    c911_sea(cpu);                                       /* C911 (#415): the far water sheet, spliced in right after the dome */
     c696_skid();                                         /* #246 C696: new strips centred, the car's tyre width */
     c627_skid();                                         /* #204 C627 GIANT: tyre-track strips x 1.5 */
     if (!c305_on()) return;

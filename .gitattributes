@@ -1,3 +1,6 @@
 # #365 (release 0.4.0): the installer kit is copied byte for byte onto the upstream tree and checked against
 # install/kit/overlay.json (make_release release gate); no end-of-line conversion for it (CRLF upstream files stay CRLF)
 install/kit/** -text
+# C897 (#394): driver_chicago.c and its parts keep their bytes in every checkout (the one-file version was 'binary' for git because
+# of two NUL bytes, so it never got CRLF); split_chicago.py join / verify compares bytes
+driver_chicago*.c -text diff

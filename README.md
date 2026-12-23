@@ -314,7 +314,9 @@ title screen and some see-through ground at certain camera angles in Driver 2 ci
 - **Engine patches** (`chicago/exe_patches.py`): MIPS patches to Driver 1's executable (bigger model table,
   cell buffer, area streaming, Driver 2 physics words and more). The patched exe is what gets recompiled.
 - **Plugins** (`driver_chicago.c`, `driver_personal.c`, `driver_gameplay.c`, `chicago/c*/`): host-side code
-  hooked into the game (Driver 2 traffic AI, on foot, story missions, cheats, menus).
+  hooked into the game (Driver 2 traffic AI, on foot, story missions, cheats, menus). `driver_chicago.c` is a
+  short master file: its code is in the parts `driver_chicago_01_surface.c` .. `_15_peds_frame_register.c`,
+  #included in that order as one translation unit (table of contents in the master).
 - **Runtime patches** (`runtime_patches/`): changes to the psxrecomp runtime (renderers, launcher, disc
   roster, pacing). `runtime_patches/orig/` holds unmodified upstream copies.
 - **Switches:** every new feature sits behind a `CHI_*` / `PSX_*` switch, off by default until tested.
@@ -329,7 +331,7 @@ From the game folder (the parent of `driver_personal`), after driver-recomp v0.3
 1. `CMakeLists.txt`: before `include(".../runtime.cmake")` add
    `set(PSX_DEBUG_TOOLS ON CACHE BOOL "TCP debug server + heartbeat" FORCE)`; add `driver_personal.c`,
    `driver_gameplay.c`, `driver_chicago.c`, `chicago/c129/c129_plugin.cpp` and `chicago/c204/c204_plugin.c`
-   to `CODEGEN_SETUP_SOURCES`; add the POST_BUILD steps that copy `mods/preloaded/packages` and apply
+   to `CODEGEN_SETUP_SOURCES` (not the `driver_chicago_NN_*.c` parts: `driver_chicago.c` includes them); add the POST_BUILD steps that copy `mods/preloaded/packages` and apply
    `manifest_overlay.cmake`. The original file is kept as `CMakeLists.upstream.txt`.
 2. `game.toml`: `disc = "disc/disc1.cue"`; under `[game]`:
    `prelaunch = "python driver_personal/chicago/setup_chicago.py --auto"`; under `[recompiler]` the
@@ -385,7 +387,7 @@ Symptoms: compile errors around `mod_plugins.h` (psx_mod_swap_disc, psx_mod_set_
 | `chicago/` | converter, package builder, disc input reader (`inputs.py`, `psxiso.py`), exe patches, plugin sources (`c###/`) |
 | `chicago/NOTES.md` | the technical record: formats, engine addresses, every fix and its proof, ruled-out ideas |
 | `chicago/devtools/` | `dt.py` (snapshots, live inspection, test launches), `levcheck.py`, `run.py`, `runner/` (automated game tests + MCP server) |
-| `driver_chicago.c`, `driver_personal.c`, `driver_gameplay.c` | plugins: Driver 2 cities, Developer Mode, Unlock All |
+| `driver_chicago.c` + its parts `driver_chicago_NN_*.c`, `driver_personal.c`, `driver_gameplay.c` | plugins: Driver 2 cities, Developer Mode, Unlock All |
 | `manifest_overlay/` | the Mods entries (Skip Intro as byte-checked exe patches) |
 | `runtime_patches/` | psxrecomp / launcher changes as diffs, history (licence below) |
 | `install/` | installer + portable backend, pinned downloads, the framework kit (whole-file overlay of psxrecomp / recomp-ui, the source of truth for installs), release builder, setup wizard, SignPath / CI preparation |

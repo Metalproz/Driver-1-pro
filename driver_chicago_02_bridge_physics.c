@@ -154,6 +154,7 @@ static int c421_is_player(struct CPUState* cpu) {
     return cpu->gpr[7] == 0u && cpu->gpr[4] == spc + 0x88u && fr32(spc + 0x34u) == fr32(0x8009B0BCu)
         && fr32(spc + 0x3Cu) == fr32(0x8009B0C4u);
 }
+#include "chicago/c919/c919_glide.c"   /* C919 (#426): the push goes along the wall's own normal (CHI_C919, default off) */
 static void c421_wall_point(struct CPUState* cpu, int32_t x2, int32_t z2, int32_t vy2) {
     if (!c421_push_on()) return;
     uint32_t spc = cpu->gpr[29];
@@ -171,6 +172,7 @@ static void c421_wall_point(struct CPUState* cpu, int32_t x2, int32_t z2, int32_
         int32_t h = d2sf_height(q, sx, sz);
         if (h - vy2 < lim && h - vy2 > -1000) { pen = t; break; }
     }
+    if (pen > 0.0 && c919_on() && !c919_normal(x2, z2, vy2, lim, &ux, &uz, &pen)) return;
     if (pen <= 0.0 || pen > 400.0) return;           /* a body corner pokes a few hundred at most */
     uint32_t fc = psx_mod_read_word(0x800970D8u);
     if (s_c421_req.fc != fc || pen > s_c421_req.pen) { s_c421_req.fc = fc; s_c421_req.pen = pen; s_c421_req.dx = ux; s_c421_req.dz = uz; }

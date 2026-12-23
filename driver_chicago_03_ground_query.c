@@ -777,7 +777,7 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
                     int32_t cz2 = (int32_t)(((int64_t)(cz - s_d2sf_offz) << 16) / s_d2sf_scale);
                     int32_t cy2 = (int32_t)(((int64_t)cy << 16) / s_d2sf_scale);
                     const uint8_t* cpl = d2sf_cell(cx2, cz2, cy2);
-                    if (cpl && !(le16(cpl) >= 16 && le16(cpl) < 32)) {
+                    if (cpl && (!(le16(cpl) >= 16 && le16(cpl) < 32) || c919_floor31())) {   /* C919: 16..31 are leaves only in Chicago */
                         step = (double)(d2sf_height(pl, x2, z2) - d2sf_height_from(cpl, cx2, cz2, x2, z2));
                         if (step >= (double)c421_step()) wall = 2;
                     }

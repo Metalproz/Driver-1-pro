@@ -293,6 +293,7 @@ static int32_t c678_depth(uint32_t car, int32_t lx, int32_t ly, int32_t lz) {   
     return (int32_t)(z >> 12);
 }
 static uint32_t s_c678_n[2];
+static int c913_on(void);                                /* C913 (#418) */
 static int c678_fade(int32_t zmin) {                     /* 0..256 */
     static int32_t z0 = -1, zf;
     if (z0 < 0) { z0 = c678_zp("CHI_C678_Z0", 100); zf = c678_zp("CHI_C678_ZF", 600); if (zf <= z0) zf = z0 + 1; }
@@ -337,7 +338,7 @@ static void c678_pool(struct CPUState* cpu) {
         for (uint32_t i = 0; i < 3u; i++) psx_mod_write_byte(col + i, (uint8_t)((psx_mod_read_byte(col + i) * (uint32_t)k) >> 8));
         if ((++s_c678_n[0] & (s_c678_n[0] - 1u)) == 0u)
             fprintf(stdout, "driver.chicago: C678 near back pools faded: %u (car %u nearest corner %d, x %d/256)\n", s_c678_n[0], (unsigned)car, zmin, k);
-    } else if (c678_zp("CHI_C678_FRONT", 0) == 1) {     /* head-beam pool: its near edge */
+    } else if (!c913_on() && c678_zp("CHI_C678_FRONT", 0) == 1) {     /* head-beam pool: its near edge */
         int32_t zmin = 0x7FFFFFFF;
         static const int16_t c[4][2] = { { -600, -550 }, { -200, -550 }, { 200, -550 }, { 600, -550 } };
         for (int i = 0; i < 4; i++) { int32_t z = c678_depth(car, c[i][0], 0, c[i][1]); if (z < zmin) zmin = z; }
@@ -429,6 +430,7 @@ static void c281_pool_sort(void) {
     if (!s_c281_new) return;
     s_c281_new = 0;
     if (!c281_on() || !s_slot_enabled || s_classic || s_beam_car > 24u) return;
+    if (c913_on()) return;                               /* C913 (#418): only the part of the pool behind a car goes behind it */
     int32_t c281_base = (int32_t)psx_mod_read_word(0x80097480u);   /* C365 (#118): Driver 2's -200 */
     if (c281_base != -90 && c281_base != -200) return;   /* the normal head beam only (not the cockpit -800) */
     uint32_t cb = 0x8009B0A4u + 0x18Cu * s_beam_car, mb = 0x800AF6A0u + 32u * s_beam_car;

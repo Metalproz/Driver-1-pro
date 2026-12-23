@@ -111,11 +111,12 @@ static int c891_cars(C891W* w, int max, const int16_t R[9], int32_t camx, int32_
     }
     return n;
 }
+#include "../c913/c913_pool.c"    /* C913 (#418): the pool cut along the cars' real outlines, over the road tiles (CHI_C913, default off) */
 /* d2sf_entry, MapHeight (0x8001F5B0) entry */
 static void c891_mapheight(struct CPUState* cpu) {
     if (!s_c891_front || cpu->gpr[31] != 0x80040EB0u) return;
     if (++s_c891_mh != 12) return;
-    if (!c891_on()) return;
+    if (!c891_on() && !c913_on()) return;
     uint32_t pa = cpu->gpr[29] + 0x10u;
     int32_t P[12][3];
     for (int k = 0; k < 12; k++)
@@ -141,6 +142,12 @@ static void c891_mapheight(struct CPUState* cpu) {
         if (C[k].z < 1001.f) nearv = 1;
     }
     int32_t camx = (int32_t)psx_mod_read_word(0x8008A8F0u), camy = (int32_t)psx_mod_read_word(0x8008A8F4u), camz = (int32_t)psx_mod_read_word(0x8008A8F8u);
+    if (c913_on()) {                                     /* C913 (#418) */
+        int32_t cam[3] = { camx, camy, camz }; float wy[12];
+        for (int k = 0; k < 12; k++) wy[k] = (float)P[k][1];
+        if (c913_draw(cpu, C, wy, R, cam, nearv) || !c891_on()) return;
+        if (!nearv) return;
+    }
     C891W W[3];
     int nw = c891_cars(W, 3, R, camx, camy, camz);
     if (!nearv && !nw) return;                           /* Driver 1's own whole G4s */

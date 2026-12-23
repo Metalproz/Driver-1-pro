@@ -33,6 +33,7 @@ Looks like a developer test ground for driving on flat ground: a closed loop to 
 
 ## Related small facts (same investigation)
 - The credits city (CREDITS.LEV, which we call "Newtown") is reached in the retail game only via **Cheats > Credits** (mission 0x7F, CITY 7, start 19494,16219). Wikipedia names it **Newcastle** (Reflections' home town) and says it's reachable on PS1 with a cheat device.
+- The level itself proves it (23.12.2026): a town sign in CREDITS.LEV reads "City of Newcastle upon Tyne", and its textures are named TBRIDGE, SWINGB1 and QUAYSIDE (Tyne Bridge, Swing Bridge, Quayside).
 - **Interview** (Undercover > New Game, 0xAE) and the **Car park training** (0xAD) use the same map file, IVIEW.LEV. The Desert training (0xAA) uses TRAIN.LEV.
 - Take a Ride mission numbers 0x79 and 0x7B are unused. The Take a Ride scripts differ only in the CITY operand (word 5) and the start position/heading (words 12-15).
 

@@ -5331,3 +5331,26 @@ PSX_MOD_CONSTRUCTOR(c204_register) {
     psx_mod_register_function_entry_plugin("driver.on-foot", 0x8002E230u, c204_lowmodel_entry);  /* 1b: low model draw */
     psx_mod_register_function_entry_plugin("driver.on-foot", 0x8003CFE8u, c384_cam_entry);       /* C384: follow camera */
 }
+/* C907 (#408, CHI_C907): a slot fitted into this session brought a block this session had not taken: its owner uses it from now on
+ * (id 1 the C204 block, 2 the rest table, 3 the own car's dent bytes, 4 the drowning text) */
+void chi_c907_c204(uint32_t a, uint32_t size, uint32_t id) {
+    (void)size;
+    if (id == 1u && !s_blk) s_blk = a;
+    else if (id == 2u && !s_rest_tab) s_rest_tab = a;
+    else if (id == 3u && !s_c803) s_c803 = a;
+    else if (id == 4u && !s_c770_txt) s_c770_txt = a;
+    else if (id == 5u && !s_c683_w) s_c683_w = a;
+}
+/* whose 32 byte block this is: 1 = C222's rest table, 2 = C683's words, 3 = the drowning message, 0 = not one of them */
+uint32_t chi_c907_c204_id(uint32_t a) { return !a ? 0u : a == s_rest_tab ? 1u : a == s_c683_w ? 2u : a == s_c770_txt ? 3u : 0u; }
+uint32_t chi_c907_c204_blk(void) { return s_blk; }
+/* after every load: the loaded code words of the rest loop name the table they read (a slot brings its own; its owner is not known
+ * while those words are off) */
+void chi_c907_c204_loaded(void) {
+    uint32_t hi = rd(W_REST + 4u * 15u), lo = rd(W_REST + 4u * 39u);
+    if ((hi >> 16) != 0x3C04u || (lo >> 16) != 0x9084u) return;
+    uint32_t a = (hi << 16) + (uint32_t)(int32_t)(int16_t)lo;
+    if (a == s_rest_tab || (a >> 24) != 0x9Fu) return;
+    if (s_rest_tab) fprintf(stdout, "driver.personal: C907 rest table %08x -> %08x (the loaded state's)\n", (unsigned)s_rest_tab, (unsigned)a);
+    s_rest_tab = a;
+}

@@ -1187,8 +1187,10 @@ static void c904_state_loaded(void) {
     }
     if (s_c3_seen != 0xFFFFFFFFu && fc > s_c3_seen) s_c3_seen = 0xFFFFFFFEu;   /* c3_restart_check: 'went back' */
 }
+#include "chicago/c907/c907_slots.c"   /* C907 (#408): slots saved after some play load in a fresh session (CHI_C907, default off) */
 PSX_MOD_CONSTRUCTOR(driver_chicago_register) {
-    psx_state_loaded_cb = c904_state_loaded;             /* C904: returns at once while CHI_C904 is off */
+    psx_c907_fit_cb = c907_fit;                          /* C907: returns at once while CHI_C907 is off */
+    psx_state_loaded_cb = c907_state_loaded;             /* C904: returns at once while CHI_C904 is off */
     u2_register();                                       /* C268 U1 (hooks return at once while CHI_U2 is off) */
     psx_mod_register_activation_plugin("driver.model-table", model_table_activate);
     psx_mod_register_vblank_plugin("driver.model-table", area_switch_guard_vblank);   /* also runs surface_select_vblank */

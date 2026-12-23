@@ -6,17 +6,19 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
-- **C900 online multiplayer, blocked routers (asked 22.12.)**: some routers block direct connections. Use Cloudflare's relay only for those players, stopped before the free amount is used up (recommended), or can they simply not join?
+- **Test games on your server (asked 23.12.)**: may a copy of the game with the Driver 1 and Driver 2 disc data go on your server PC, so tests run there too? Recommended: yes. Without it only builds run there.
+
 
 
 - **C740 Extra draw far road (asked 29.11.)**: at your Havana sea-front snapshot (150102) our far promenade and sea-wall steps match Driver 2's own (REDRIVER2 at the same spot). Next time something in the distance looks wrong with Extra draw, take a snapshot and say which thing (e.g. "the road at the top left flickers"). Until then nothing changes.
 
 - **C532 / C533 'Stop the truck' (Havana, the bomb truck)**: we played it in story mode with videos on: the truck's damage bar disappears once you take the truck, and after the garage door closes 'Mission Complete' appears. Next time the damage bar stays or the mission doesn't end, please take a snapshot right then.
 
-- **C231 screen shake, Rio's 1964 Thunderbird**: OK to change one camera number for this one car (you once said not to change the camera logic)? The car's driving stays the same. Recommended: yes.
 
 ## Checks waiting for you
-- **Probe 83 (published 23.12., contains 82)**: 1) save in Chicago, load it in Rio, then rewind on a ferry; 2) Select Mission with another car from the car list; 3) RETURN TO FAULTS, falling. Known issue (C907): a Las Vegas slot can be refused after restarting the game.
+- **Multiplayer connection test (asked 23.12.)**: add one tunnel address in Cloudflare (subdomain mp-4hgd3mbbthw8, path mp, HTTP, 127.0.0.1:PORT), tell Strategy the domain; Strategy then puts the test program on the desktop. PC + laptop on the phone's hotspot, double-click on both. Afterwards delete the address.
+- **Probe 84 (published 23.12., contains 82 + 83)**: 1) play a while, F-key save, restart the game, start the same city, load the slot; 2) Rio in the yellow 1964 Thunderbird: camera calm; 3) save in Chicago, load it in Rio (start Rio first). Still open from 83: Select Mission with another car; RETURN TO FAULTS falling.
+- **Laptop measurement 'Driver S0m (probe 84)'** (published 23.12.): double-click START HERE once; compares the speed switches.
 - **Controller plugged in while driving (C763), with probe 83**: plug a real controller in during a drive and steer. It works in our test with a simulated one.
 - **M11 check (08.12., optional)**: Miami story mission 'Bait for a Trap': does the last part ('Don't lose him' after the double-cross) finish when you play it? The test scripts can't drive that escort part (rammed lead car barely moves), so game vs script is undecided.
 - **Buses clipping / flipping downhill (C638), when you see it again** (24.11.): press the snapshot key right there. We have a fix that measurably keeps bus ends out of the road, but could not find your spot to prove it on screen.
@@ -36,6 +38,8 @@ A white wedge from far headlights with Extra draw on was the cause. If lights st
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 23.12. **C231 screen shake APPROVED**: the one camera number for Rio's 1964 Thunderbird may change (exception to the 07.11. camera wish, this car only) -> on in the next probe (84).
+- 23.12. **C900 relay APPROVED**: Cloudflare's relay only for players whose routers block a direct connection, always kept below the free amount.
 - 23.12. **C231 screen shake**: cause found by our own tests (only Rio's yellow 1964 Thunderbird sits too low for the camera), no video needed any more; fix in work.
 - 23.12. **C616 rewind "unloads stuff"**: found by our own tests (three causes, fixed), no snapshot needed any more; comes with a next probe.
 - 23.12. **C763 settings table for new players APPROVED** (Full / Normal / Light by PC strength, full screen for all, existing players untouched) -> next release.

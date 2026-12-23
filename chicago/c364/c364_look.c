@@ -1002,6 +1002,8 @@ static int c496_on(void) {
     return 1;
 }
 static uint32_t s_c496_cars, s_c496_polys;
+static uint32_t s_c496_key[8];                           /* the far models copied so far (c496_far) */
+void chi_c907_c496(void) { memset(s_c496_key, 0, sizeof s_c496_key); }   /* C907: a fitted slot: copy them again */
 static int c496_far(struct CPUState* cpu) {
     if (cpu->gpr[31] != 0x8003AB9Cu || s_c364_mode != 1 || !c496_on() || cpu->gpr[7] != 0u) return 0;
     {   static int dbg = -1; static uint32_t nd;
@@ -1041,7 +1043,7 @@ static int c496_far(struct CPUState* cpu) {
     }
     /* the guest call gets a copy of the model whose polygon list holds only the F3 arches (type 0): FUN_8002E230 projects the
      * same vertices and its own F3 handlers draw them exactly (0x80035BC8 / palettised 0x80036FB4) */
-    static uint32_t key_m[8], key_np[8], arch_m[8], k_next;
+    static uint32_t* const key_m = s_c496_key; static uint32_t key_np[8], arch_m[8], k_next;
     uint32_t am = 0;
     for (int k = 0; k < 8; k++) if (key_m[k] == mdl && key_np[k] == np) { am = arch_m[k]; break; }
     if (!am) {

@@ -48,15 +48,18 @@ static const C691W s_c691_more[2] = {
                                                   * angles (the main loop sets 0x80097658 = 1 every live frame) */
 };
 static uint32_t s_c691_mask;                                   /* guest mask, 27 rows x 32 bytes */
+static void c691_mask_set(uint32_t a) {                        /* (C907: also the loaded slot's mask) */
+    uint32_t lo = a & 0xFFFFu, hi = ((a + 0x8000u) >> 16) & 0xFFFFu;
+    s_c691_cull[1].nw = 0x3C020000u | hi;                      /* lui v0, hi */
+    s_c691_cull[5].nw = 0x90420000u | lo;                      /* lbu v0, lo(v0) */
+    s_c691_mask = a;
+}
 static int c691_mask_ready(void) {
     if (s_c691_mask) return 1;
     uint32_t a = psx_mod_alloc_guest_memory(27u * 32u, 16u);
     if (!a) return 0;
     for (uint32_t i = 0; i < 27u * 32u; i += 4u) psx_mod_write_word(a + i, 0u);
-    uint32_t lo = a & 0xFFFFu, hi = ((a + 0x8000u) >> 16) & 0xFFFFu;
-    s_c691_cull[1].nw = 0x3C020000u | hi;                      /* lui v0, hi */
-    s_c691_cull[5].nw = 0x90420000u | lo;                      /* lbu v0, lo(v0) */
-    s_c691_mask = a;
+    c691_mask_set(a);
     return 1;
 }
 static int s_c691_was, s_c691_mode0;

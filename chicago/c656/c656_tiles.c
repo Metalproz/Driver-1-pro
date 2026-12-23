@@ -80,6 +80,9 @@ static void c656_begin(struct CPUState* cpu) {
     int16_t inst = (int16_t)psx_mod_read_half(mp + 4u);
     if (inst >= 0 && (uint32_t)inst != model && !(c916c_on() && c916_own(vptr))) {   /* instanced: the source model's vertices (C916C: the header has them) */
         uint32_t sp = psx_mod_read_word(0x80115600u + 4u * (uint32_t)inst);
+        /* C918 (#425): deep in Havana's base the source is hidden (C604NULL, an empty record): its 'shape' made whole floor tiles
+         * face away and C656 dropped them. The copy's own +0x10 is already the source's pointer (FUN_80052434): use that. */
+        if (c918_on() && s_c604_hid && sp == s_c604_null) sp = 0u;
         if (sp & 0x1FFFFFFFu) { vptr = psx_mod_read_word(sp + 0x10u); nvp = psx_mod_read_word(sp + 0x0Cu) | (npoly << 16); }
     }
     uint32_t nv = nvp & 0xFFFFu;

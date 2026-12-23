@@ -979,6 +979,44 @@ def c206_assets(adir: str) -> list:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+# C909 (Infrastructure #417 23.12.): five cut-out city pictures in Driver 1's style (Chicago, Havana, Las Vegas, Rio, Newtown), made
+# here from the player's discs by design/previews/c909/make_c909.py -> assets/c206/C909_NAME.bin (4-bit block 14592 B + CLUT 32 B).
+# CHI_C909=1 (default off) here AND at run time. Runs after c206_assets (which empties the folder). No disc 2, a failed or missing
+# picture: that file is left out and the row keeps its C206 picture; never stops a package build.
+C909_GEN = os.path.join(HERE, "..", "design", "previews", "c909", "make_c909.py")
+C909_NAMES = ("CHICAGO", "HAVANA", "VEGAS", "RIO", "NEWTOWN")
+
+
+def c909_assets(adir: str) -> list:
+    import subprocess
+    import tempfile
+    if os.environ.get("CHI_C909", "0") != "1":
+        return []
+    done, tmp = [], None
+    try:
+        tmp = tempfile.mkdtemp(prefix="c909_", dir=inputs.CACHE if os.path.isdir(inputs.CACHE) else None)
+        r = subprocess.run([sys.executable, C909_GEN, tmp], cwd=os.path.dirname(C909_GEN), stdin=subprocess.DEVNULL, capture_output=True,
+                           text=True, errors="replace", timeout=900)
+        print((r.stdout if r.returncode == 0 else r.stderr or r.stdout).strip()[-900:])
+        dst = os.path.join(adir, "c206")
+        os.makedirs(dst, exist_ok=True)
+        for n in C909_NAMES:
+            b, c = os.path.join(tmp, n + ".4bit"), os.path.join(tmp, n + ".clut")
+            if not (os.path.exists(b) and os.path.exists(c)):
+                continue
+            data = open(b, "rb").read() + open(c, "rb").read()
+            if len(data) == 64 * 228 + 32:
+                open(os.path.join(dst, "C909_" + n + ".bin"), "wb").write(data)
+                done.append(n)
+    except Exception as e:                               # a menu picture never stops a package build
+        print("C909 pictures: %s" % e)
+    finally:
+        if tmp:
+            shutil.rmtree(tmp, ignore_errors=True)
+    print("C909 pictures: %s%s" % (" ".join(done) or "none", "" if len(done) == 5 else " (the other rows keep their C206 picture)"))
+    return done
+
+
 # C204 1c (Infrastructure #28, 06.11.): Driver 2's 3D Tanner for the 'On foot (Driver 2)' option. CHI_TANNER=1 runs
 # tanner_asset.py at package time: it reads the player's Driver 2 disc (inputs.py: d2_CHICAGO.LEV day = the single source,
 # identical in every D2 city; d2_VOICES2.BLK) into assets/tanner.tpk (16 parts x1.32, TAN8F / TANFLIP3 block, motion capture
@@ -2259,6 +2297,7 @@ def main():
         elif os.path.exists(prev_asset):
             os.remove(prev_asset)
         c206_assets(os.path.join(PKG, "assets"))
+        c909_assets(os.path.join(PKG, "assets"))     # C909: after c206_assets
         tanner_assets(os.path.join(PKG, "assets"))   # C204 1c
         u2_assets(os.path.join(PKG, "assets"))       # C268 U1
         stable_end = stable_pages_end(args.chicago)

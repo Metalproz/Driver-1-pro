@@ -429,6 +429,17 @@ def launch(name, port, timeout=None):
     # audio driver (consumes the stream in real time, nothing reaches the speakers); the debug server's audio_wav /
     # audio_stats taps sit before the host device, so WAV captures and spu events are unchanged. DT_SOUND=1 = audible.
     env, si = dict(os.environ), None
+    # User 23.12.: a test copy opened the player's controller and made it vibrate while they played. Test copies never see a real
+    # controller: every SDL joystick driver off + all devices ignored (env beats the runtime's SDL_SetHint). DT_PAD=1 = allow.
+    if os.environ.get("DT_PAD") != "1":
+        env.update({k: "0" for k in (
+            "SDL_JOYSTICK_HIDAPI", "SDL_JOYSTICK_RAWINPUT", "SDL_XINPUT_ENABLED", "SDL_JOYSTICK_WGI", "SDL_JOYSTICK_GAMEINPUT",
+            "SDL_DIRECTINPUT_ENABLED", "SDL_JOYSTICK_DIRECTINPUT", "SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS")})
+        env.update({"SDL_JOYSTICK_HIDAPI_" + k: "0" for k in (
+            "XBOX", "XBOX_360", "XBOX_360_WIRELESS", "XBOX_ONE", "PS3", "PS4", "PS5", "PS4_RUMBLE", "PS5_RUMBLE", "SWITCH", "SWITCH2", "JOY_CONS",
+            "GAMECUBE", "STEAM", "STEAMDECK", "STEAM_HORI", "WII", "LUNA", "SHIELD", "STADIA", "8BITDO", "FLYDIGI", "SINPUT",
+            "NINTENDO_CLASSIC", "GIP", "LG4FF")})
+        env.update(SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT="0xdead/0xbeef")
     if os.environ.get("DT_SOUND") != "1":
         env.update(SDL_AUDIO_DRIVER="dummy", SDL_AUDIODRIVER="dummy")                 # SDL3 / SDL2 names
     if hidvk:

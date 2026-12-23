@@ -17,7 +17,7 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Checks waiting for you
 - **Multiplayer connection test (asked 23.12.)**: add one tunnel address in Cloudflare (subdomain mp-4hgd3mbbthw8, path mp, HTTP, 127.0.0.1:PORT), tell Strategy the domain; Strategy then puts the test program on the desktop. PC + laptop on the phone's hotspot, double-click on both. Afterwards delete the address.
-- **Probe 84 (published 23.12., contains 82 + 83)**: 1) play a while, F-key save, restart the game, start the same city, load the slot; 2) Rio in the yellow 1964 Thunderbird: camera calm; 3) save in Chicago, load it in Rio (start Rio first). Still open from 83: Select Mission with another car; RETURN TO FAULTS falling.
+- **Probe 84: APPROVED 23.12.** (slots after a restart, Thunderbird camera, slot of another city, RETURN TO FAULTS falling). Left over from 83: Select Mission with another car.
 - **Laptop measurement 'Driver S0m (probe 84)'** (published 23.12.): double-click START HERE once; compares the speed switches.
 - **Controller plugged in while driving (C763), with probe 83**: plug a real controller in during a drive and steer. It works in our test with a simulated one.
 - **M11 check (08.12., optional)**: Miami story mission 'Bait for a Trap': does the last part ('Don't lose him' after the double-cross) finish when you play it? The test scripts can't drive that escort part (rammed lead car barely moves), so game vs script is undecided.

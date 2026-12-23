@@ -722,12 +722,19 @@ static void preview_vblank(int chicago_row) {
 /* C206 v6 (Infrastructure #29 06.11., design/previews/README 'C206 v4' wiring): + the page rows' covers: the row that says
  * "Driver 2 cities" (page 1's last) shows D2CITIES (Driver 2's FELOAD), "Driver 1 cities" (page 2's last) D1CITIES (Driver 1's
  * MLOAD); their handlers are NOPs, so while one is highlighted the plugin also sets LA's quad (as apply_first_row) */
-#define C206_N 14
+#define C206_N 19
+#define C909_0 14          /* C909: first of the five pictures in Driver 1's style */
 #define C206_D1CITIES 7
 #define C206_D2CITIES 8
 static const char* const s_c206_names[C206_N] = { "CHICAGO", "HAVANA", "VEGAS", "RIO", "NEWTOWN", "DESERT", "INTERVIEW",
                                                   "D1CITIES", "D2CITIES",
-                                                  "CHICAGO_MP", "HAVANA_MP", "VEGAS_MP", "RIO_MP", "RIO_TRACK" };   /* #353 */
+                                                  "CHICAGO_MP", "HAVANA_MP", "VEGAS_MP", "RIO_MP", "RIO_TRACK",   /* #353 */
+                                                  "C909_CHICAGO", "C909_HAVANA", "C909_VEGAS", "C909_RIO", "C909_NEWTOWN" };
+/* C909 (Infrastructure #417 23.12.; CHI_C909=1, default OFF): cut-out city pictures in Driver 1's style, made at Prepare from the
+ * player's discs (build_package c909_assets, 4-bit = LA2's slot + CLUT only) for the four Driver 2 cities + Newtown in every list
+ * (Take a Ride, Survival, the Driver 2 mission pages); every MP map row (sets 4..8, both pages) shows its parent city's picture.
+ * A picture that is not in the package = the row keeps the C206 one. OFF: the files are not opened. PS1 path: as C206 (4-bit). */
+static int c909_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C909"); v = e && *e == '1'; } return v; }
 /* C206 8-bit (Infrastructure #38 06.11., user review of probe 41 'the covers look really bad, colours missing'): (1) the covers'
  * CLUTs held pure black as 0x0000 = transparent on the PS1, so the menu's white map showed through Tanner / the dark parts
  * (make_c206 now writes black as 0x8000; LA's quad is POLY_FT4 code 0x2C, opaque, so the STP bit changes nothing else).
@@ -754,7 +761,7 @@ static int s_c206_want = -1, s_c206_cur = -1;    /* highlighted row's picture; t
 static int c206_load(void) {
     if (s_c206_state) return s_c206_state > 0;
     s_c206_state = -1;
-    for (int k = 0; k < C206_N; k++) {
+    for (int k = 0; k < (c909_on() ? C206_N : C909_0); k++) {
         char path[192];
         snprintf(path, sizeof path, "%sc206/%s.bin", ASSET_ROOT, s_c206_names[k]);
         FILE* f = fopen(path, "rb");
@@ -795,6 +802,10 @@ static int c206_pic_of(const MenuRow* r) {
         k = virt == V_CHICAGO ? 0 : virt == V_HAVANA ? 1 : virt == V_VEGAS ? 2 : virt == V_RIO ? 3
           : virt == V_NEWTOWN ? 4 : virt == V_TRAIN ? 5 : virt == V_IVIEW ? 6
           : m353_set_of(virt) >= 0 ? 9 + m353_set_of(virt) - D2C_MP0 : -1;   /* #353: the MP maps' loading-screen pictures */
+    if (c909_on()) {                             /* C909: the city's new picture; an MP set shows its parent city's */
+        int set = r->kind == R_PAGE ? -1 : m353_set_of(virt), c = r->kind == R_PAGE ? -1 : set >= 0 ? d2_parent(set) : k <= 4 ? k : -1;
+        if (c >= 0 && s_c206_px[C909_0 + c]) return C909_0 + c;
+    }
     return k >= 0 && s_c206_px[k] ? k : -1;
 }
 static int c206_slot_is(const uint16_t* px) { return vram_matches(PREVIEW_X, PREVIEW_Y, PREVIEW_W, PREVIEW_H, px); }

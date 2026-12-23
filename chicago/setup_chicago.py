@@ -82,7 +82,7 @@ CITIES = [
 # switches that do not change a converted level (package/test plumbing)
 NOT_LEVEL = {"CHI_PKG_DIR", "CHI_START", "CHI_TEST_BUILD", "CHI_SETUP_CACHE", "CHI_SLOT", "CHI_NIGHT", "CHI_MENU_PAGES",
              "CHI_LEV", "CHI_SKY", "CHI_PREVIEW", "CHI_MAP_FRAME", "CHI_PATCHED_EXE", "CHI_COSMETICS_DAY",
-             "CHI_COSMETICS_NIGHT", "CHI_POLISH_MUSIC", "CHI_D2_LEV", "CHI_INPUTS", "CHI_C206", "CHI_C206_NO_NEWTOWN", "CHI_C206_BPP", "CHI_C206_COVERS", "CHI_TANNER", "CHI_C210", "CHI_U2"}
+             "CHI_COSMETICS_NIGHT", "CHI_POLISH_MUSIC", "CHI_D2_LEV", "CHI_INPUTS", "CHI_C206", "CHI_C206_NO_NEWTOWN", "CHI_C206_BPP", "CHI_C206_COVERS", "CHI_C909", "CHI_TANNER", "CHI_C210", "CHI_U2"}
 
 
 def converter_sources():
@@ -411,6 +411,9 @@ def code_key() -> str:
         h.update(b"c206\0" + bytes(int(os.path.exists(f)) for f in prev))
     else:
         prev = sorted(glob.glob(os.path.join(HERE, "..", "design", "previews", "out", "CHICAGO.*")))
+    if AUTO_PACKAGE.get("CHI_C909") == "1":              # C909: the picture scripts key the package (off: the key is unchanged)
+        h.update(b"c909\0")
+        prev = prev + sorted(glob.glob(os.path.join(HERE, "..", "design", "previews", "c909", "*.py")))
     # C204 1c (Infrastructure #28): with CHI_TANNER=1 in AUTO_PACKAGE the package carries assets/tanner.tpk from the D2
     # disc: its extractor (+ the model / texture readers it uses) keys the package (with the switch off the key is unchanged)
     if AUTO_PACKAGE.get("CHI_TANNER") == "1":

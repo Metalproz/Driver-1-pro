@@ -275,6 +275,7 @@ int chi_c770_d2_deep(int32_t x, int32_t y, int32_t z) {
     return s == 6 || s == 9;
 }
 
+#include "chicago/c912/c912_wall.c"   /* C912 (#416): a car at a wall between two road heights keeps its own level (CHI_C912, default off) */
 static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
     (void)address;
     LVL_BEAT();
@@ -380,6 +381,14 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
         if (!pl && wcell) pl = c236_sea;              /* C236: no surface over our water = Driver 2's sea plane */
         if (pl && le16(pl) == 9 && address == FINDSURF_FN && cpu->gpr[7] == 0u && y < 0xDC && c253_sink())
             pl = c253_sea_plane();                    /* C253: deep, not our water (a gap cell): Driver 1's sea ground */
+    }
+    int32_t c912_dx = 0, c912_dz = 0; int c912_own = 0;
+    if (c912_on() && address == FINDSURF_FN) {   /* C912: the point is behind a wall on another road level: asked for on the car's own side */
+        int32_t qx, qz;
+        if (c912_own_level(cpu, pl, x2, z2, vy2, &qx, &qz)) {
+            const uint8_t* q = d2sf_cell(qx, qz, vy2);
+            if (c912_surf_ok(q)) { c912_own = 1; c912_dx = x2 - qx; c912_dz = z2 - qz; x2 = qx; z2 = qz; pl = q; }
+        }
     }
     int c421_forced = 0;
     if (c421_on() && (cpu->gpr[31] == 0x8001D938u || (cpu->gpr[31] == 0x8001E488u && c421_wheel())) && (!pl || le16(pl) == 9)
@@ -613,6 +622,7 @@ static void d2sf_entry_inner(struct CPUState* cpu, uint32_t address) {
             gz = (double)(hk[2] - hk[3]) / (2.0 * sR);
         }
     }
+    if (c912_own) T0 += (gx * c912_dx + gz * c912_dz) * sc;   /* C912: that plane continued to the point */
     /* MapHeight's local coordinates: lx east, lz = rows (south); u / v by the rotation bits */
     int32_t lx = sx % 1500 - 750, lz = sz % 1500 - 750;
     int32_t u, v; double Tu, Tv;

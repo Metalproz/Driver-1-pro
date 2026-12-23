@@ -819,6 +819,31 @@ int chi_c237_cell_blocked(int32_t x, int32_t y, int32_t z, int32_t r) {
     return scenery_boxes(x, z, r, c237_box_fn, &q);
 }
 
+/* C912 (#416, chicago/c912/c912_wall.c): 1 = a solid wall Driver 1 stops a car with (CarBuildingCollision's height test |car y + box y|
+ * <= height / 2, not smashable, longer than 200) lies between the car's centre and the point (box + 32 all round) */
+typedef struct C912Q { double cx, cz, px, pz; int32_t y; } C912Q;
+static int c912_box_fn(const SBox* b, void* u) {
+    const C912Q* q = (const C912Q*)u;
+    if ((s_box_mflags & 0x800u) || labs((long)q->y + b->y) > (b->h >> 1) || (b->xs < 200 && b->zs < 200)) return 0;
+    double th = b->theta * 6.283185307179586 / 4096.0, cs = cos(th), sn = sin(th), t0 = 0.0, t1 = 1.0;
+    double a[2] = { (q->cx - b->x) * sn + (q->cz - b->z) * cs, (q->cx - b->x) * cs - (q->cz - b->z) * sn };   /* the centre, box frame */
+    double d[2] = { (q->px - q->cx) * sn + (q->pz - q->cz) * cs, (q->px - q->cx) * cs - (q->pz - q->cz) * sn };
+    double l[2] = { b->xs + 32.0, b->zs + 32.0 };
+    for (int k = 0; k < 2; k++) {
+        if (fabs(d[k]) < 1e-6) { if (fabs(a[k]) > l[k]) return 0; continue; }
+        double u0 = (-l[k] - a[k]) / d[k], u1 = (l[k] - a[k]) / d[k];
+        if (u0 > u1) { double t = u0; u0 = u1; u1 = t; }
+        if (u0 > t0) t0 = u0;
+        if (u1 < t1) t1 = u1;
+        if (t0 > t1) return 0;
+    }
+    return 1;
+}
+int chi_c912_wall(int32_t cx, int32_t cy, int32_t cz, int32_t px, int32_t pz) {
+    C912Q q = { cx, cz, px, pz, cy };
+    return scenery_boxes(cx, cz, 700, c912_box_fn, &q);
+}
+
 typedef struct CollCtx { int32_t x, y, z, dir; int hits; } CollCtx;
 static int s_dbg_boxes, s_dbg_hits;               /* test aid (CHI_C204_LOG): boxes tested / pushes, last frame */
 static int push_fn(const SBox* b, void* u) {

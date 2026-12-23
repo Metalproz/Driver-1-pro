@@ -15,7 +15,8 @@
 #ifndef C326_HALF
 #define C326_HALF 420
 #endif
-static uint32_t s_c326_n[16];
+static uint32_t s_c326_n[25 * 16];   /* 4 notes per car (cars 1.. only with C912) */
+static int s_c326_fwd = 1;            /* C912: 2 = noted when up to twice the velocity would cross: a hit moves the car by old + new velocity */
 #ifdef C326_SIM
 #define C326_RD(a) psx_mod_read_word(a)
 #define C326_WR(a, v) psx_mod_write_word(a, v)
@@ -43,6 +44,12 @@ static int c326_box(uint32_t car, uint32_t box, int32_t half_max, uint32_t mem, 
     uint32_t key = (th << 1) | 0x10000u;
     for (uint32_t i = 0; i < 4u; i++) {
         uint32_t n = mem + 16u * i;
+        if (s_c326_fwd == 2 && C326_RD(n) + 1u == fc && (((C326_RD(n + 12u) ^ key) >> 1) & 2047u) == 0u) {   /* C912: the same wall by its
+             * middle plane: the game joins neighbouring boxes (FUN_8004BD48), so a wall's box middle differs from frame to frame */
+            int32_t o = ((int32_t)(bx - C326_RD(n + 4u)) * ax + (int32_t)(bz - C326_RD(n + 8u)) * az) >> 12;
+            if (o > 24 || o < -24) continue;
+            side = ((C326_RD(n + 12u) & 1u) ? 1 : -1) * (((C326_RD(n + 12u) ^ key) >> 12) & 1u ? -1 : 1); c = e; break;
+        }
         if (C326_RD(n) + 1u == fc && C326_RD(n + 4u) == bx && C326_RD(n + 8u) == bz && (C326_RD(n + 12u) & ~1u) == key) {
             side = (C326_RD(n + 12u) & 1u) ? 1 : -1; c = e; break;
         }
@@ -54,7 +61,7 @@ static int c326_box(uint32_t car, uint32_t box, int32_t half_max, uint32_t mem, 
         psx_mod_write_word(car + 0x20u, (uint32_t)(z + ((m * az) >> 12)));
         d = side; put = 1;
     }
-    if ((side > 0 ? d + v <= 0 : d + v >= 0) && (side > 0 ? d >= 0 : d <= 0) && e <= l + 600 && e >= -l - 600)   /* the next position crosses */
+    if ((side > 0 ? d + s_c326_fwd * v <= 0 : d + s_c326_fwd * v >= 0) && (side > 0 ? d >= 0 : d <= 0) && e <= l + 600 && e >= -l - 600)   /* the next position crosses */
         for (uint32_t i = 0; i < 4u; i++) {
             uint32_t n = mem + 16u * i;
             if (C326_RD(n) == fc) continue;
@@ -65,12 +72,19 @@ static int c326_box(uint32_t car, uint32_t box, int32_t half_max, uint32_t mem, 
 }
 #ifndef C326_SIM
 static int c326_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C326"); v = e && *e == '1'; } return v; }
+static int c912_on(void);                                             /* chicago/c912/c912_wall.c */
 static void c326_entry(struct CPUState* cpu, uint32_t address) {      /* FUN_8003FF0C(car, box, cell object) */
     (void)address;
     /* the game passes 0x0009B0A4 (no KSEG0 bit): compare the physical address */
-    if (!c326_on() || (cpu->gpr[4] & 0x1FFFFFFFu) != 0x0009B0A4u || !s_d2sf || !chicago_active()) return;
-    if (psx_mod_read_word(0x80096798u)) return;                       /* NOCLIP / ghost */
-    uint32_t car = 0x8009B0A4u, box = cpu->gpr[5], cop = cpu->gpr[6];
+    uint32_t ci = 0;
+    if ((cpu->gpr[4] & 0x1FFFFFFFu) != 0x0009B0A4u) {                 /* C912 (#416): the police cars too (record state 4) */
+        uint32_t o = (cpu->gpr[4] & 0x1FFFFFFFu) - 0x0009B0A4u;
+        if (!c912_on() || o % 0x18Cu || (ci = o / 0x18Cu) > 24u || psx_mod_read_byte(0x80098950u + 0x50u * (ci - 1u) + 1u) != 4u) return;
+    }
+    if (!c326_on() || !s_d2sf || !chicago_active()) return;
+    s_c326_fwd = c912_on() ? 2 : 1;
+    if (!ci && psx_mod_read_word(0x80096798u)) return;                /* NOCLIP / ghost */
+    uint32_t car = 0x8009B0A4u + 0x18Cu * ci, box = cpu->gpr[5], cop = cpu->gpr[6];
     int32_t y = (int32_t)psx_mod_read_word(car + 0x1Cu) + (int32_t)psx_mod_read_word(box + 4u), h = (int32_t)psx_mod_read_word(box + 28u) / 2;
     if ((y < 0 ? -y : y) > h || (int32_t)psx_mod_read_word(cop) == -0x2B90140) return;    /* over / under it, smashed */
     uint32_t mdl = psx_mod_read_word(0x80115600u + 4u * psx_mod_read_half(cop + 14u));    /* the model table FUN_8003FF0C reads */
@@ -80,11 +94,11 @@ static void c326_entry(struct CPUState* cpu, uint32_t address) {      /* FUN_800
     int32_t x = (int32_t)psx_mod_read_word(car + 0x18u), z = (int32_t)psx_mod_read_word(car + 0x20u);
     static uint32_t last;
     uint32_t fc = psx_mod_read_word(0x800970D8u);
-    if (fc < last) for (uint32_t i = 0; i < 4u; i++) s_c326_n[4u * i] = 0xFFFFFFF0u;   /* a new run / replay / rewind: no old notes */
+    if (fc < last) for (uint32_t i = 0; i < 100u; i++) s_c326_n[4u * i] = 0xFFFFFFF0u;   /* a new run / replay / rewind: no old notes */
     last = fc;
-    if (c326_box(car, box, hm, 0u, fc)) {
+    if (c326_box(car, box, hm, 64u * ci, fc)) {
         static int n;
-        if (n < 40) { n++; fprintf(stdout, "driver.chicago: C326 f%u wall model %u (%d %d): centre %d %d -> %d %d\n", (unsigned)psx_mod_read_word(0x800970D8u),
+        if (n < 40) { n++; fprintf(stdout, "driver.chicago: C326 f%u car %u wall model %u (%d %d): centre %d %d -> %d %d\n", (unsigned)psx_mod_read_word(0x800970D8u), (unsigned)ci,
             (unsigned)psx_mod_read_half(cop + 14u), (int)psx_mod_read_word(box), (int)psx_mod_read_word(box + 8u), (int)x, (int)z,
             (int)psx_mod_read_word(car + 0x18u), (int)psx_mod_read_word(car + 0x20u)); fflush(stdout); }
     }

@@ -30,7 +30,7 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 - **Easy first setup.** A short guide: add your three disc images (each one is checked right away), press
   *Build my game*, wait, then one big PLAY button.
 - **Rewind:** made a mistake? Press F8 (or Select + R3), pick a moment and go back.
-- **Cheat menu with 34 cheats** on five pages: Driver 1's own plus new ones like Mirror, Giant, All Buses
+- **Cheat menu with 36 cheats** on several pages: Driver 1's own plus new ones like Mirror, Giant, All Buses
   or GTA View. Every cheat is explained under [Cheats](#cheats).
 - **Unlock All** (all cheats and cities at once), **Select Mission** (any mission of either story) and
   **Skip Intro** (straight to the loading screen).
@@ -254,6 +254,8 @@ Wide View / GTA View.
 
 ### Coming in the next version
 
+- **Leave Car**: get out at any time (Up + Triangle): at full speed, in mid-air, upside down or in the middle of a
+  chase. The police keep chasing you, and the car rolls on without you.
 - **Return to Faults**: hold **L1** on a flat street and the ground under you drops away. You fall to a lower
   level and land on a street you can drive on, like Driver 2's famous glitch. Drive into the next part of the
   city and the car sinks and is wrecked; **Play Again** brings the street back. On a hill or a kerb, L1 does

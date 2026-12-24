@@ -21,6 +21,8 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
   take another car.
 - **Any car in any city.** A car select screen lists every Driver 1 and Driver 2 car.
 - **Driver 2 as it was** in its cities: its traffic, police, cars, music, skies, sounds and car physics.
+- **Pick your car's colour** in the car select (Up / Down), from the paints the game itself has.
+- **See where you start:** a map of the city shows the start point; Left / Right moves to the next one.
 - **Extra places** in Take a Ride: Newtown, Los Angeles by day, the Interview and the Desert.
 - **Film Director and replays** work in every city. Cheats you use are recorded in replays.
 
@@ -54,7 +56,7 @@ launcher. Everything is built on your PC from **your own discs**. No game files 
 - **Many fixes and Driver 2 details** in the Driver 2 cities (traffic, police, sounds, water, lights), checked
   side by side against Driver 2's own code ([REDRIVER2](https://github.com/OpenDriver2/REDRIVER2)).
 - **Your discs, your game.** Everything is made on your PC from the discs you own. Nothing is downloaded.
-- **The original is still there.** Switch *Driver 1 Pro* off in Mods and you have plain Driver 1.
+- **The original is still there.** Driver 1's own cities, missions, menus and look are all in it.
 
 ## What you need
 

@@ -29,3 +29,15 @@ python bench.py test c190_replay CITY=rio  python bench.py close                
   changes the plugins' memory blocks cannot either: `ab` then says NOT THE SAME STATE and compares two own starts (pictures only).
   A switch that also changes the package costs one package build (~110 s) the first time.
 - The final proof of a fix is still one normal run: no RUNNER_FAST, no state.
+
+## gates.py: the standard probe gates with one command
+```
+python gates.py --build devtest/infraNNN/build_x --entry devtest/infraNNN/probeNN_entry.json            the full set
+python gates.py ... --quick                 4 jobs that catch a broken build     python gates.py ... --only c904,c190     python gates.py --list
+python gates.py ... --extra my_tests.txt    the probe's own tests, one per line: LABEL TEST [K=V ...] (TEST = runner test or .py path)
+python gates.py ... --set CHI_X=0           the same gates with a switch changed (does the gate notice?)
+```
+- One game slot per job, as many jobs at once as slot.py allows, each lane with its own copy (devtest/infra411/run0-2) and port (4511 / 4711 / 4811).
+- PASS = first time, no failed check, no dump, no FATAL / PRIM OVER / C117 / unknown command in game.log. A FAIL runs once more, both results are shown.
+- A PASS is remembered for exe + build files + package + environment + test files; `--again` ignores that. LOAD = the PC was too busy, not a PASS.
+- A test file that does not load fails before it takes a slot. Slot files, crash states and results: devtest/infra411/{corpus,out,results.json}: keep that folder.

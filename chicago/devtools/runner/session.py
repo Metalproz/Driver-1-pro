@@ -302,7 +302,11 @@ class Session:
             if self.word(CH_SCREEN) == 1:
                 break
             self.fe_press("triangle", gap=1.0)
-        return self._menu(path)
+        self._menu_retry = True
+        try:
+            return self._menu(path)
+        finally:
+            self._menu_retry = False
 
     def _check_plugins(self, d0):
         """C224 fix (#55, probe 44 lost on foot): the copy's manifests must declare every plugin the build expects exactly
@@ -675,12 +679,19 @@ class Session:
             raise StepFailed("menu %s: CHI_%s_DAY not set (the D2 rows assume all four cities are packaged)" % (path, city.upper()))
         # C238 (#55): rows are reached by reading the cursor (locked D1 cities on a fresh card are skipped by the cursor)
         if city in d2rows:                           # page 2 "Driver 2 cities": Chicago, Havana, Las Vegas, Rio (M3)
-            self.cursor_to(7, path)                  # page 1 row 7 = "Driver 2 cities"
-            title = self.word(PAGE_TITLE)
-            self.fe_press("cross", gap=1.0); time.sleep(1)
-            t0 = time.time()                         # C238 r2: the page has turned (its title pointer changed)
-            while time.time() - t0 < 10 and self.word(PAGE_TITLE) == title:
-                time.sleep(0.2)
+            try:
+                self.cursor_to(7, path)              # page 1 row 7 = "Driver 2 cities"
+                turned = False
+            except StepFailed as e:                  # #411: the second try after a lost press: the list reopened on that page (6 rows)
+                if not getattr(self, "_menu_retry", False) or not str(e).endswith("[0, 1, 2, 3, 4, 5]"):
+                    raise
+                turned = True; self.record("menu", detail="the list is already on the Driver 2 page")
+            if not turned:
+                title = self.word(PAGE_TITLE)
+                self.fe_press("cross", gap=1.0); time.sleep(1)
+                t0 = time.time()                     # C238 r2: the page has turned (its title pointer changed)
+                while time.time() - t0 < 10 and self.word(PAGE_TITLE) == title:
+                    time.sleep(0.2)
             self.cursor_to(d2rows[city], path)
             self.fe_press("cross"); time.sleep(3)
         else:

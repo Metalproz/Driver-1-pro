@@ -1928,10 +1928,22 @@ void pad_mode_selector(LauncherModel* m, const LauncherTheme& th, int p, float w
 // keyboard entry splits into "Keyboard + Mouse" (mouse-aim on) and "Keyboard"
 // (off); otherwise it is the single legacy "Keyboard" entry, byte-for-byte
 // identical to before for every non-mouse game.
+// driver_personal C763 (CHI_C763_PAD=1, runtime c763_pad.h): the player picked player 1's device by hand -> the runtime and
+// c762_pick_pad never replace it by a controller connected later.
+void c763_p1_chosen() {
+    const char* e = std::getenv("CHI_C763_PAD");
+    if (!e || e[0] != '1') return;
+#if defined(_WIN32)
+    _putenv_s("D1P_C763_P1_CHOSEN", "1");
+#else
+    setenv("D1P_C763_P1_CHOSEN", "1", 1);
+#endif
+}
 void draw_source_selectables(LauncherModel* m, int p) {
     const SystemProfile* src_prof = (const SystemProfile*)m->profile;
     const bool psx = src_prof && src_prof->id && !strcmp(src_prof->id, "psx");
     if (ImGui::Selectable(ui_text("None"), m->s.player_src[p] == 0)) {
+        if (p == 0) c763_p1_chosen();   // C763
         launcher_model_set_source(m, p, 0, 0, nullptr, nullptr);
         if (psx) launcher_binds_refresh(m);
     }
@@ -1944,6 +1956,7 @@ void draw_source_selectables(LauncherModel* m, int p) {
             launcher_model_set_mouse_source(m, 0);
     } else {
         if (ImGui::Selectable(ui_text("Keyboard"), m->s.player_src[p] == 1)) {
+            if (p == 0) c763_p1_chosen();   // C763
             launcher_model_set_source(m, p, 1, 0, nullptr, nullptr);
             if (psx) launcher_binds_refresh(m);
         }
@@ -2046,6 +2059,7 @@ void draw_source_selectables(LauncherModel* m, int p) {
                                      opts[i].guid) == 0;
         if (claimed) ImGui::BeginDisabled();
         if (ImGui::Selectable(label, sel) && !claimed) {
+            if (p == 0) c763_p1_chosen();   // C763
             launcher_model_set_source(m, p, 2, opts[i].id, opts[i].name,
                                      opts[i].guid);
             if (psx) {
@@ -7086,6 +7100,7 @@ static bool set_all_mod_features(LauncherModel* m, bool enabled) {
         const RecompLauncherCModFeature& feature = features[index];
         if ((feature.enabled != 0) == enabled) continue;
         if (driver_c224_on() && feature.hidden && !enabled) continue;   /* C224: never switch a hidden (required) feature off */
+        if (feature.locked_on && !enabled) continue;   /* driver_personal C880: always on */
         if (!mods->feature_enable(mods->ctx, feature.package_id, feature.id,
                                   enabled ? 1 : 0)) {
             char failure[sizeof(m->mod_status)] = {};
@@ -7231,6 +7246,7 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
                     ImGui::PushID(feature.id);
 
                     bool enabled = feature.enabled != 0;
+                    if (feature.locked_on) ImGui::BeginDisabled();   /* driver_personal C880: ON, greyed out */
                     if (ImGui::Checkbox("##enabled", &enabled)) {
                         if (!mods->feature_enable(
                                 mods->ctx, feature.package_id, feature.id,
@@ -7238,7 +7254,11 @@ static void draw_mod_features(LauncherModel* m, const LauncherTheme& th) {
                             mod_note_error(m);
                         }
                     }
-                    if (ImGui::IsItemHovered())
+                    if (feature.locked_on) {
+                        ImGui::EndDisabled();
+                        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled))
+                            ImGui::SetTooltip("%s", ui_text("Always on"));
+                    } else if (ImGui::IsItemHovered())
                         ImGui::SetTooltip("%s %s",
                                           enabled ? ui_text("Disable") : ui_text("Enable"),
                                           feature.name);

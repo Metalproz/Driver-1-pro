@@ -1115,3 +1115,7 @@
 0x8003BD90
 0x8003BDB8
 0x8007864C
+# driver_personal C901 (#392): effects stop
+0x80051898
+# driver_personal C902 (#401): drawn-object list guard
+0x800516AC

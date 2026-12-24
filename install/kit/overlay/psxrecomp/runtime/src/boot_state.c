@@ -532,16 +532,39 @@ static int boot_state_save_to(BsOut* o, const CPUState* cpu,
 
 int boot_state_save(const CPUState* cpu, uint32_t bios_checksum,
                     uint32_t entry_pc, const char* path) {
+    /* driver_personal (review #402, 23.12.): every slot save comes through here. Write beside the file, then swap: before, the
+     * old state was emptied first, so a crash or a full disk while saving lost it, and a failed close still said 'saved'. */
     BsOut o;
-    FILE* f = fopen(path, "wb");
-    int ok;
+    char tmp[1024];
+    FILE* f;
+    int ok, n = snprintf(tmp, sizeof tmp, "%s", path);
+    if (n < 0 || (size_t)n >= sizeof tmp) return 0;
+    if (n > 4 && !strcmp(tmp + n - 4, ".pst")) memcpy(tmp + n - 4, ".tmp", 4);   /* same length as the slot: paths up to 259 keep working */
+    else if ((size_t)n + 5u <= sizeof tmp) memcpy(tmp + n, ".tmp", 5);
+    else return 0;
+    f = fopen(tmp, "wb");
     if (!f) return 0;
     memset(&o, 0, sizeof o);
     o.f = f;
     ok = boot_state_save_to(&o, cpu, bios_checksum, entry_pc);
-    fclose(f);
+    if (fflush(f) != 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+#ifdef _WIN32
+    /* a sync or virus tool can hold the old file for a moment: a few short tries */
+    for (int k = 0; ok && !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING); k++) {
+        if (k >= 10) {
+            fprintf(stderr, "savestate: replace('%s') failed: error %lu (the old state is kept)\n",
+                    path, (unsigned long)GetLastError());
+            ok = 0;
+            break;
+        }
+        Sleep(20);
+    }
+#else
+    if (ok && rename(tmp, path) != 0) ok = 0;
+#endif
     if (!ok)
-        remove(path);
+        remove(tmp);
     return ok;
 }
 
@@ -1005,6 +1028,57 @@ int boot_state_peek_cpu_context(const char* path, uint32_t* out_pc,
 /* #167 C466: +1 per successful state load (slot, rewind, netplay); the plugin re-syncs host-only mirrors on a change */
 static volatile uint32_t s_state_load_gen;
 uint32_t psx_state_load_gen(void) { return s_state_load_gen; }
+/* driver_personal C904: called once per successful load, right after the state's memory is in place and before the guest resumes
+ * (slot, rewind, netplay); NULL = nothing to do. Host-only. */
+void (*psx_state_loaded_cb)(void);
+/* driver_personal C907: a state whose guest-memory blocks do not match this session's is offered to the plugin, which may move
+ * it (host copies of its sections) to this session's blocks. 1 = load the copies, 0 = refuse as before, -1 = refuse: another city,
+ * -2 = refuse: MINIS / GIANT. A state of ANOTHER session whose block list matches is asked too (psx_c907_equal): 2 = load it as it is;
+ * equal sizes do not prove equal owners. This session's own states and rewind never come here. */
+int psx_c907_equal;
+int (*psx_c907_fit_cb)(const uint8_t* rec, uint32_t rec_len, uint8_t* sram, uint8_t* spad, uint8_t* cpu, uint32_t cpu_len,
+                       uint8_t** mod, uint32_t* mod_len);
+typedef struct { uint8_t* p[4]; uint32_t n[4]; } C907Copy;                 /* CPU, RAM, scratchpad, mod memory */
+static int c907_slot(uint32_t tag) { return tag == BS_SEC_CPU ? 0 : tag == BS_SEC_RAM ? 1 : tag == BS_SEC_SPAD ? 2 : tag == BS_SEC_MODMEM ? 3 : -1; }
+static void c907_free(C907Copy* c) { for (int k = 0; k < 4; k++) { free(c->p[k]); c->p[k] = NULL; } }
+static int c907_fit(const uint8_t* cur, const uint8_t* end, uint32_t count, const uint8_t* rec, uint32_t rec_len, C907Copy* c) {
+    if (!psx_c907_fit_cb) return 0;
+    for (uint32_t i = 0; i < count && (size_t)(end - cur) >= 16u; i++) {
+        PstR sh; uint32_t tag = 0, pad = 0; uint64_t len = 0; int k;
+        pst_r_init(&sh, cur, 16);
+        if (!pst_r_u32(&sh, &tag) || !pst_r_u32(&sh, &pad) || !pst_r_u64(&sh, &len)) break;
+        cur += 16;
+        if ((uint64_t)(end - cur) < len) break;
+        if ((k = c907_slot(tag)) >= 0 && !c->p[k]) {
+            uint32_t raw = (uint32_t)len;
+            if (pad == BOOT_STATE_SEC_ZLIB) { PstR lr; if (len < 4u) break; pst_r_init(&lr, cur, 4); if (!pst_r_u32(&lr, &raw)) break; }
+            if (!raw || raw > 64u * 1024u * 1024u || !(c->p[k] = (uint8_t*)malloc(raw))) break;
+            c->n[k] = raw;
+            if (pad == BOOT_STATE_SEC_ZLIB) {
+                uLong dl = (uLong)raw;
+                if (uncompress(c->p[k], &dl, cur + 4, (uLong)(len - 4u)) != Z_OK || dl != (uLong)raw) break;
+            } else memcpy(c->p[k], cur, raw);
+        }
+        cur += (size_t)len;
+        if (c->p[0] && c->p[1] && c->p[2] && c->p[3])
+            return c->n[0] != CPU_REGS_WIRE_BYTES || c->n[1] != RAM_SIZE || c->n[2] != SPAD_SIZE ? 0
+                   : psx_c907_fit_cb(rec, rec_len, c->p[1], c->p[2], c->p[0], c->n[0], &c->p[3], &c->n[3]);
+    }
+    return 0;
+}
+/* the state carries the nonce of this session (C862) */
+static int c907_own(const uint8_t* cur, const uint8_t* end, uint32_t count) {
+    for (uint32_t i = 0; i < count && (size_t)(end - cur) >= 16u; i++) {
+        PstR sh; uint32_t tag = 0, pad = 0; uint64_t len = 0;
+        pst_r_init(&sh, cur, 16);
+        if (!pst_r_u32(&sh, &tag) || !pst_r_u32(&sh, &pad) || !pst_r_u64(&sh, &len)) break;
+        cur += 16;
+        if ((uint64_t)(end - cur) < len) break;
+        if (tag == BS_SEC_C862_SESSION && len == 8u) { uint64_t nn; memcpy(&nn, cur, 8); return nn == c862_session_nonce(); }
+        cur += (size_t)len;
+    }
+    return 0;
+}
 static char s_c466_reject[320];   /* the last load's C466 refusal (savestate.c shows it on the OSD), "" = none */
 const char* psx_c466_reject_msg(void) { return s_c466_reject[0] ? s_c466_reject : NULL; }
 
@@ -1029,6 +1103,7 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
     double apply_vram_ms = 0.0;
     double apply_spuram_ms = 0.0;
     double apply_other_ms = 0.0;
+    C907Copy c907 = { { NULL } };   /* driver_personal C907: the moved sections, all NULL = the state fits as it is */
 
     s_c466_reject[0] = 0;   /* #178 C519: cleared before EVERY early return (a later load failing the checks below showed the stale C466 text) */
     s_c862_same_session = 0;   /* driver_personal C862: set again only by this session's nonce section */
@@ -1060,9 +1135,17 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
                 if ((uint64_t)(end - sc) < len) break;
                 if (tag == BS_SEC_C466_LAYOUT && pad == 0u) {
                     char msg[320];
+                    int fit = 0;
                     found = 1;
                     msg[0] = 0;
-                    if (!psx_c466_layout_check(sc, (uint32_t)len, msg, sizeof msg)) {
+                    psx_c907_equal = psx_c466_layout_check(sc, (uint32_t)len, msg, sizeof msg);
+                    if (psx_c907_equal && (!psx_c907_fit_cb || !c862_bs_on() || c907_own(cur, end, h.section_count))) break;
+                    fit = c907_fit(cur, end, h.section_count, sc, (uint32_t)len, &c907);
+                    if (psx_c907_equal && fit != 1 && fit != -2) c907_free(&c907);   /* loads as it is, as before */
+                    else if (fit <= 0) {
+                        c907_free(&c907);
+                        if (fit < 0) snprintf(msg, sizeof msg, fit == -2 ? "C466: slot state refused - saved with the MINIS or GIANT cheat on; turn that cheat on first, then load"
+                                                                         : "C466: slot state refused - saved in another city; enter that city first, then load");
                         snprintf(s_c466_reject, sizeof s_c466_reject, "%s", msg);
                         fprintf(stderr, "boot_state: reject - %s\n", msg);
                         fprintf(stdout, "psxrecomp: %s\n", msg);
@@ -1140,6 +1223,8 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
             apply_len = (uint32_t)len;
         }
 
+        if (c907_slot(tag) >= 0 && c907.p[c907_slot(tag)]) { apply_ptr = c907.p[c907_slot(tag)]; apply_len = c907.n[c907_slot(tag)]; }
+
         t_sec = boot_state_mono_ms();
         if (!apply_section(tag, apply_ptr, apply_len, cpu, entry_pc)) ok = 0;
         else if (tag < 32) seen |= (1u << tag);
@@ -1153,12 +1238,14 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
         free(inflated);
     }
 
+    c907_free(&c907);
     if (!ok || (seen & required) != required)
         return 0;
 
     /* RAM was memcpy'd; force overlay revalidation before resume. */
     overlay_watch_invalidate_after_ram_restore();
     s_state_load_gen++;   /* #167 C466: the plugin re-syncs its host-only mirrors on a change */
+    if (psx_state_loaded_cb) psx_state_loaded_cb();   /* driver_personal C904 */
 
     {
         const double total_ms = boot_state_mono_ms() - t0;

@@ -57,6 +57,9 @@ void vk_renderer_set_present_mode(int mode);
 int  vk_renderer_can_present_shot(void);
 /* driver_personal C198: 1 = a Vulkan loader + a device with a graphics queue exist (no window needed). */
 int  vk_renderer_probe(void);
+/* driver_personal C763: the same check, plus what the device the renderer would pick is (discrete first, as pick_device):
+ * *discrete 0 / 1, *vram_mb = its largest device-local heap, name. Outputs may be NULL; they are 0 / "" without Vulkan. */
+int  vk_renderer_probe_gpu(int *discrete, unsigned *vram_mb, char *name, unsigned name_cap);
 
 #ifdef __cplusplus
 }

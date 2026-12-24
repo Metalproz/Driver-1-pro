@@ -709,9 +709,10 @@ int savestate_read_slot(int slot, uint8_t** data_out, size_t* size_out) {
 }
 
 int savestate_write_slot(int slot, const void* data, size_t size) {
-    char path[600];
+    char path[600], tmp[620];
     FILE* f;
     size_t wrote;
+    int bad;
     if (!data || size == 0) return 0;
     if (!savestate_slot_path(slot, path, sizeof(path))) {
         fprintf(stderr,
@@ -721,10 +722,13 @@ int savestate_write_slot(int slot, const void* data, size_t size) {
         return 0;
     }
     ensure_dir(s_dir);
-    f = fopen(path, "wb");
+    /* driver_personal (review 22.12.): write beside the slot, then swap. Before, the old state was emptied first, so a full
+     * disk or a crash while saving lost it, and a failed flush left the broken file (never closed, so not removable). */
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    f = fopen(tmp, "wb");
     if (!f) {
         fprintf(stderr, "savestate: write_slot fopen('%s') failed: %s\n",
-                path, strerror(errno));
+                tmp, strerror(errno));
         return 0;
     }
     wrote = fwrite(data, 1, size, f);
@@ -733,15 +737,36 @@ int savestate_write_slot(int slot, const void* data, size_t size) {
                 "savestate: write_slot fwrite('%s') %zu/%zu failed: %s\n",
                 path, wrote, size, strerror(errno));
         fclose(f);
-        remove(path);
+        remove(tmp);
         return 0;
     }
-    if (fflush(f) != 0 || fclose(f) != 0) {
+    bad = fflush(f) != 0;
+    if (fclose(f) != 0) bad = 1;
+    if (bad) {
         fprintf(stderr, "savestate: write_slot flush/close('%s') failed: %s\n",
-                path, strerror(errno));
-        remove(path);
+                tmp, strerror(errno));
+        remove(tmp);
         return 0;
     }
+#ifdef _WIN32
+    /* a sync or virus tool can hold the old file for a moment: a few short tries, then the save reports failure */
+    for (int k = 0; !MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING); k++) {
+        if (k >= 10) {
+            fprintf(stderr, "savestate: write_slot replace('%s') failed: error %lu\n",
+                    path, (unsigned long)GetLastError());
+            remove(tmp);
+            return 0;
+        }
+        Sleep(20);
+    }
+#else
+    if (rename(tmp, path) != 0) {
+        fprintf(stderr, "savestate: write_slot rename('%s') failed: %s\n",
+                path, strerror(errno));
+        remove(tmp);
+        return 0;
+    }
+#endif
     return 1;
 }
 

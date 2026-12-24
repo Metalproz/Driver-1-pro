@@ -1,0 +1,565 @@
+--- a/psxrecomp/runtime/src/boot_state.c
++++ b/psxrecomp/runtime/src/boot_state.c
+@@ -1028,6 +1028,57 @@
+ /* #167 C466: +1 per successful state load (slot, rewind, netplay); the plugin re-syncs host-only mirrors on a change */
+ static volatile uint32_t s_state_load_gen;
+ uint32_t psx_state_load_gen(void) { return s_state_load_gen; }
++/* driver_personal C904: called once per successful load, right after the state's memory is in place and before the guest resumes
++ * (slot, rewind, netplay); NULL = nothing to do. Host-only. */
++void (*psx_state_loaded_cb)(void);
++/* driver_personal C907: a state whose guest-memory blocks do not match this session's is offered to the plugin, which may move
++ * it (host copies of its sections) to this session's blocks. 1 = load the copies, 0 = refuse as before, -1 = refuse: another city,
++ * -2 = refuse: MINIS / GIANT. A state of ANOTHER session whose block list matches is asked too (psx_c907_equal): 2 = load it as it is;
++ * equal sizes do not prove equal owners. This session's own states and rewind never come here. */
++int psx_c907_equal;
++int (*psx_c907_fit_cb)(const uint8_t* rec, uint32_t rec_len, uint8_t* sram, uint8_t* spad, uint8_t* cpu, uint32_t cpu_len,
++                       uint8_t** mod, uint32_t* mod_len);
++typedef struct { uint8_t* p[4]; uint32_t n[4]; } C907Copy;                 /* CPU, RAM, scratchpad, mod memory */
++static int c907_slot(uint32_t tag) { return tag == BS_SEC_CPU ? 0 : tag == BS_SEC_RAM ? 1 : tag == BS_SEC_SPAD ? 2 : tag == BS_SEC_MODMEM ? 3 : -1; }
++static void c907_free(C907Copy* c) { for (int k = 0; k < 4; k++) { free(c->p[k]); c->p[k] = NULL; } }
++static int c907_fit(const uint8_t* cur, const uint8_t* end, uint32_t count, const uint8_t* rec, uint32_t rec_len, C907Copy* c) {
++    if (!psx_c907_fit_cb) return 0;
++    for (uint32_t i = 0; i < count && (size_t)(end - cur) >= 16u; i++) {
++        PstR sh; uint32_t tag = 0, pad = 0; uint64_t len = 0; int k;
++        pst_r_init(&sh, cur, 16);
++        if (!pst_r_u32(&sh, &tag) || !pst_r_u32(&sh, &pad) || !pst_r_u64(&sh, &len)) break;
++        cur += 16;
++        if ((uint64_t)(end - cur) < len) break;
++        if ((k = c907_slot(tag)) >= 0 && !c->p[k]) {
++            uint32_t raw = (uint32_t)len;
++            if (pad == BOOT_STATE_SEC_ZLIB) { PstR lr; if (len < 4u) break; pst_r_init(&lr, cur, 4); if (!pst_r_u32(&lr, &raw)) break; }
++            if (!raw || raw > 64u * 1024u * 1024u || !(c->p[k] = (uint8_t*)malloc(raw))) break;
++            c->n[k] = raw;
++            if (pad == BOOT_STATE_SEC_ZLIB) {
++                uLong dl = (uLong)raw;
++                if (uncompress(c->p[k], &dl, cur + 4, (uLong)(len - 4u)) != Z_OK || dl != (uLong)raw) break;
++            } else memcpy(c->p[k], cur, raw);
++        }
++        cur += (size_t)len;
++        if (c->p[0] && c->p[1] && c->p[2] && c->p[3])
++            return c->n[0] != CPU_REGS_WIRE_BYTES || c->n[1] != RAM_SIZE || c->n[2] != SPAD_SIZE ? 0
++                   : psx_c907_fit_cb(rec, rec_len, c->p[1], c->p[2], c->p[0], c->n[0], &c->p[3], &c->n[3]);
++    }
++    return 0;
++}
++/* the state carries the nonce of this session (C862) */
++static int c907_own(const uint8_t* cur, const uint8_t* end, uint32_t count) {
++    for (uint32_t i = 0; i < count && (size_t)(end - cur) >= 16u; i++) {
++        PstR sh; uint32_t tag = 0, pad = 0; uint64_t len = 0;
++        pst_r_init(&sh, cur, 16);
++        if (!pst_r_u32(&sh, &tag) || !pst_r_u32(&sh, &pad) || !pst_r_u64(&sh, &len)) break;
++        cur += 16;
++        if ((uint64_t)(end - cur) < len) break;
++        if (tag == BS_SEC_C862_SESSION && len == 8u) { uint64_t nn; memcpy(&nn, cur, 8); return nn == c862_session_nonce(); }
++        cur += (size_t)len;
++    }
++    return 0;
++}
+ static char s_c466_reject[320];   /* the last load's C466 refusal (savestate.c shows it on the OSD), "" = none */
+ const char* psx_c466_reject_msg(void) { return s_c466_reject[0] ? s_c466_reject : NULL; }
+ 
+@@ -1052,6 +1103,7 @@
+     double apply_vram_ms = 0.0;
+     double apply_spuram_ms = 0.0;
+     double apply_other_ms = 0.0;
++    C907Copy c907 = { { NULL } };   /* driver_personal C907: the moved sections, all NULL = the state fits as it is */
+ 
+     s_c466_reject[0] = 0;   /* #178 C519: cleared before EVERY early return (a later load failing the checks below showed the stale C466 text) */
+     s_c862_same_session = 0;   /* driver_personal C862: set again only by this session's nonce section */
+@@ -1083,9 +1135,17 @@
+                 if ((uint64_t)(end - sc) < len) break;
+                 if (tag == BS_SEC_C466_LAYOUT && pad == 0u) {
+                     char msg[320];
++                    int fit = 0;
+                     found = 1;
+                     msg[0] = 0;
+-                    if (!psx_c466_layout_check(sc, (uint32_t)len, msg, sizeof msg)) {
++                    psx_c907_equal = psx_c466_layout_check(sc, (uint32_t)len, msg, sizeof msg);
++                    if (psx_c907_equal && (!psx_c907_fit_cb || !c862_bs_on() || c907_own(cur, end, h.section_count))) break;
++                    fit = c907_fit(cur, end, h.section_count, sc, (uint32_t)len, &c907);
++                    if (psx_c907_equal && fit != 1 && fit != -2) c907_free(&c907);   /* loads as it is, as before */
++                    else if (fit <= 0) {
++                        c907_free(&c907);
++                        if (fit < 0) snprintf(msg, sizeof msg, fit == -2 ? "C466: slot state refused - saved with the MINIS or GIANT cheat on; turn that cheat on first, then load"
++                                                                         : "C466: slot state refused - saved in another city; enter that city first, then load");
+                         snprintf(s_c466_reject, sizeof s_c466_reject, "%s", msg);
+                         fprintf(stderr, "boot_state: reject - %s\n", msg);
+                         fprintf(stdout, "psxrecomp: %s\n", msg);
+@@ -1163,6 +1223,8 @@
+             apply_len = (uint32_t)len;
+         }
+ 
++        if (c907_slot(tag) >= 0 && c907.p[c907_slot(tag)]) { apply_ptr = c907.p[c907_slot(tag)]; apply_len = c907.n[c907_slot(tag)]; }
++
+         t_sec = boot_state_mono_ms();
+         if (!apply_section(tag, apply_ptr, apply_len, cpu, entry_pc)) ok = 0;
+         else if (tag < 32) seen |= (1u << tag);
+@@ -1176,12 +1238,14 @@
+         free(inflated);
+     }
+ 
++    c907_free(&c907);
+     if (!ok || (seen & required) != required)
+         return 0;
+ 
+     /* RAM was memcpy'd; force overlay revalidation before resume. */
+     overlay_watch_invalidate_after_ram_restore();
+     s_state_load_gen++;   /* #167 C466: the plugin re-syncs its host-only mirrors on a change */
++    if (psx_state_loaded_cb) psx_state_loaded_cb();   /* driver_personal C904 */
+ 
+     {
+         const double total_ms = boot_state_mono_ms() - t0;
+--- a/psxrecomp/runtime/src/debug_server.c
++++ b/psxrecomp/runtime/src/debug_server.c
+@@ -2228,6 +2228,7 @@
+  * kernel exception-exit body (measured 55% on 0xF40) instead of the code that
+  * actually ran. Entry-stamp attribution is leaf-biased but honest. */
+ volatile uint32_t g_psx_last_fn_entry = 0;
++static int g_c895_calltrace = -1;        /* C895 (#392) */
+ 
+ /* Addressable entry for overlay CPS callbacks (header inlines the Release path). */
+ void debug_server_log_call_entry_fn(uint32_t func_addr) {
+@@ -2252,6 +2253,10 @@
+     psx_native_stack_guard(func_addr);   /* runs in debug AND release (before the early-return) */
+ #endif
+     if (s_fmv_quiet) return;
++    /* C895 (#392; PSX_C895_CALLTRACE=1, default OFF): no per-call tracing rings (sreg = two guest words read per call, card
++     * manager, call focus, cycle watch, entry log: other games' debugging aids nobody reads in a player's run). */
++    if (g_c895_calltrace < 0) { const char *e = getenv("PSX_C895_CALLTRACE"); g_c895_calltrace = e && *e == '1'; }
++    if (g_c895_calltrace && !s_synth_recurse_armed) return;
+     ls_suppress_begin();
+     if (s_synth_recurse_armed) { s_synth_recurse_armed = 0; psx_synth_recurse(0); }
+     /* cyc_watch: universal compiled-function-entry hook (game AND BIOS, incl.
+--- a/psxrecomp/runtime/src/dirty_ram_interp.c
++++ b/psxrecomp/runtime/src/dirty_ram_interp.c
+@@ -493,6 +493,7 @@
+ extern int psx_game_address_in_text(uint32_t addr);
+ extern int psx_game_is_function_entry(uint32_t addr);  /* non-destructive entry test */
+ extern int psx_game_text_native_ok(uint32_t addr);
++extern void dirty_ram_c895_arm(void);   /* C895 (#392), memory.c */
+ extern int psx_game_text_native_ok_full(uint32_t addr);
+ #endif
+ extern void psx_dispatch_call(CPUState* cpu, uint32_t addr, uint32_t return_addr);
+@@ -1393,6 +1394,7 @@
+     ls_func_enter(target, cpu);
+     int prev_phase = g_exec_phase;
+     g_exec_phase = 3;
++    dirty_ram_c895_arm();   /* C895: the verdict above stands, do not compare the same bytes again */
+     int r = psx_dispatch_game_compiled(cpu, target);
+     g_exec_phase = prev_phase;
+     ls_func_exit(target, cpu, r);
+@@ -2834,6 +2836,7 @@
+             ls_func_enter(addr, cpu);
+             int prev_phase = g_exec_phase;
+             g_exec_phase = 3;
++            dirty_ram_c895_arm();        /* C895: the verdict above stands, do not compare the same bytes again */
+             int _gc = psx_dispatch_game_compiled(cpu, addr);
+             g_exec_phase = prev_phase;
+             ls_func_exit(addr, cpu, _gc);
+--- a/psxrecomp/runtime/src/memcard.c
++++ b/psxrecomp/runtime/src/memcard.c
+@@ -32,6 +32,156 @@
+ } MemCard;
+ 
+ static MemCard cards[MAX_CARDS];
++
++/* driver_personal C872 (Infrastructure #360, 13.12.; runtime switch CHI_C872=1, default OFF = old behaviour): memcard_flush
++ * rewrote the whole 128 KB card file on the emulation thread (= the window thread) after EVERY sector write (sio.c
++ * MC_WRITE_CHK). In a folder a sync client holds (OneDrive Desktop) the truncating open waits until the client lets go:
++ * 10 s holds hung the window ('Not Responding', #373 repro). With the switch: memcard_flush only copies the card image
++ * (latest image per card wins = ordered and coalesced: an image is the whole card, a newer one supersedes an older one)
++ * and one writer thread writes <card>.tmp (flushed) and swaps it in with MoveFileEx REPLACE_EXISTING | WRITE_THROUGH; a
++ * failed swap keeps the image queued and retries (never dropped). memcard_flush_all (atexit + shutdown) and every path
++ * re-bind / reload first drain the queue (30 s), then write what is left on the calling thread. At start a complete
++ * <card>.tmp newer than <card> (a cut between write and swap) is taken. Host-only (M8 list). */
++#ifdef _WIN32
++#include <windows.h>
++static int c872_card_on(void) {
++    static int v = -1;
++    if (v < 0) { const char* e = getenv("CHI_C872"); v = e && e[0] == '1'; }
++    return v;
++}
++typedef struct { uint8_t data[MEMCARD_SIZE]; char path[512]; int pending; } C872Card;
++static C872Card s_c872c[MAX_CARDS];
++static CRITICAL_SECTION s_c872c_cs;
++static CONDITION_VARIABLE s_c872c_work, s_c872c_idle;
++static HANDLE s_c872c_thread;
++static int s_c872c_busy;
++static volatile LONG s_c872c_writes, s_c872c_retries, s_c872c_fails, s_c872c_max_ms;
++
++/* 1 = written and swapped in */
++static int c872c_write(const char* path, const uint8_t* data, DWORD wait_ms) {
++    char tmp[540];
++    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++    const ULONGLONG t0 = GetTickCount64();
++    HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
++    if (h == INVALID_HANDLE_VALUE) return 0;
++    DWORD put = 0;
++    const BOOL ok = WriteFile(h, data, MEMCARD_SIZE, &put, NULL) && put == MEMCARD_SIZE && FlushFileBuffers(h);
++    CloseHandle(h);
++    if (!ok) return 0;
++    for (int k = 0; ; k++) {
++        if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) break;
++        const DWORD err = GetLastError();
++        if ((err != ERROR_SHARING_VIOLATION && err != ERROR_ACCESS_DENIED && err != ERROR_LOCK_VIOLATION)
++            || GetTickCount64() - t0 > wait_ms)
++            return 0;                                           /* the complete .tmp stays (taken at the next start) */
++        InterlockedIncrement(&s_c872c_retries);
++        Sleep(k < 10 ? 50 : 250);
++    }
++    const LONG ms = (LONG)(GetTickCount64() - t0);
++    if (ms > s_c872c_max_ms) s_c872c_max_ms = ms;
++    InterlockedIncrement(&s_c872c_writes);
++    return 1;
++}
++
++static DWORD WINAPI c872c_worker(LPVOID arg) {
++    (void)arg;
++    static uint8_t buf[MEMCARD_SIZE];
++    char path[512];
++    EnterCriticalSection(&s_c872c_cs);
++    for (;;) {
++        int i = -1;
++        for (int c = 0; c < MAX_CARDS && i < 0; c++) if (s_c872c[c].pending) i = c;
++        if (i < 0) {
++            s_c872c_busy = 0;
++            WakeAllConditionVariable(&s_c872c_idle);
++            SleepConditionVariableCS(&s_c872c_work, &s_c872c_cs, INFINITE);
++            continue;
++        }
++        memcpy(buf, s_c872c[i].data, MEMCARD_SIZE);
++        memcpy(path, s_c872c[i].path, sizeof(path));
++        s_c872c[i].pending = 0;
++        s_c872c_busy = 1;
++        LeaveCriticalSection(&s_c872c_cs);
++        const int ok = c872c_write(path, buf, 5000);
++        EnterCriticalSection(&s_c872c_cs);
++        if (!ok) {
++            InterlockedIncrement(&s_c872c_fails);
++            if (!s_c872c[i].pending) {                          /* no newer image queued meanwhile: keep this one */
++                memcpy(s_c872c[i].data, buf, MEMCARD_SIZE);
++                memcpy(s_c872c[i].path, path, sizeof(path));
++                s_c872c[i].pending = 1;
++            }
++            LeaveCriticalSection(&s_c872c_cs);
++            Sleep(500);
++            EnterCriticalSection(&s_c872c_cs);
++        }
++    }
++}
++
++static int c872c_start(void) {
++    if (s_c872c_thread) return 1;
++    InitializeCriticalSection(&s_c872c_cs);
++    InitializeConditionVariable(&s_c872c_work);
++    InitializeConditionVariable(&s_c872c_idle);
++    s_c872c_thread = CreateThread(NULL, 0, c872c_worker, NULL, 0, NULL);
++    return s_c872c_thread != NULL;
++}
++
++/* queue card's current image; 1 = queued */
++static int c872c_queue(int card) {
++    if (!c872_card_on() || !c872c_start()) return 0;
++    EnterCriticalSection(&s_c872c_cs);
++    memcpy(s_c872c[card].data, cards[card].data, MEMCARD_SIZE);
++    snprintf(s_c872c[card].path, sizeof(s_c872c[card].path), "%s", cards[card].filepath);
++    s_c872c[card].pending = 1;
++    s_c872c_busy = 1;
++    WakeConditionVariable(&s_c872c_work);
++    LeaveCriticalSection(&s_c872c_cs);
++    return 1;
++}
++
++/* wait until the writer is idle (max wait_ms); then write whatever is still queued on this thread */
++static void c872c_drain(DWORD wait_ms) {
++    if (!s_c872c_thread) return;
++    const ULONGLONG t0 = GetTickCount64();
++    EnterCriticalSection(&s_c872c_cs);
++    while (s_c872c_busy || s_c872c[0].pending || s_c872c[1].pending) {
++        const ULONGLONG el = GetTickCount64() - t0;
++        if (el >= wait_ms) break;
++        SleepConditionVariableCS(&s_c872c_idle, &s_c872c_cs, (DWORD)(wait_ms - el));
++    }
++    for (int c = 0; c < MAX_CARDS; c++) {
++        if (!s_c872c[c].pending) continue;
++        if (c872c_write(s_c872c[c].path, s_c872c[c].data, 5000)) s_c872c[c].pending = 0;
++    }
++    LeaveCriticalSection(&s_c872c_cs);
++}
++
++/* at load: a complete <path>.tmp newer than <path> (or <path> missing) = the last image, cut before its swap */
++static void c872c_take_tmp(const char* path) {
++    if (!c872_card_on() || !path || !path[0]) return;
++    char tmp[540];
++    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
++    WIN32_FILE_ATTRIBUTE_DATA a, b;
++    if (!GetFileAttributesExA(tmp, GetFileExInfoStandard, &a) || a.nFileSizeHigh || a.nFileSizeLow != MEMCARD_SIZE) return;
++    const int have = GetFileAttributesExA(path, GetFileExInfoStandard, &b);
++    if (have && CompareFileTime(&a.ftLastWriteTime, &b.ftLastWriteTime) <= 0) { DeleteFileA(tmp); return; }
++    if (MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
++        fprintf(stdout, "psxrecomp: C872 card %s taken from its .tmp (cut before the swap)\n", path);
++}
++
++void memcard_c872_summary(void) {
++    if (!s_c872c_thread) return;
++    fprintf(stdout, "psxrecomp: C872 card writer: %ld writes (max %ld ms), %ld retries, %ld failed attempts\n",
++            (long)s_c872c_writes, (long)s_c872c_max_ms, (long)s_c872c_retries, (long)s_c872c_fails);
++    fflush(stdout);
++}
++#else
++static int c872c_queue(int card) { (void)card; return 0; }
++static void c872c_drain(unsigned wait_ms) { (void)wait_ms; }
++static void c872c_take_tmp(const char* path) { (void)path; }
++void memcard_c872_summary(void) {}
++#endif
+ 
+ static void memcard_startup_diag(const char* dir, int slot, const char* outcome,
+                                  size_t bytes)
+@@ -179,6 +329,7 @@
+             continue;  /* no path and no dir: cannot resolve a file */
+         }
+ 
++        c872c_take_tmp(cards[i].filepath);                      /* C872 (CHI_C872 only) */
+         FILE* f = fopen(cards[i].filepath, "rb");
+         if (f) {
+             size_t n = fread(cards[i].data, 1, MEMCARD_SIZE, f);
+@@ -297,6 +448,7 @@
+     if (card < 0 || card >= MAX_CARDS) return;
+     if (!cards[card].dirty) return;
+     if (cards[card].filepath[0] == '\0') return;
++    if (c872c_queue(card)) { cards[card].dirty = 0; return; }   /* C872: the writer thread writes it */
+ 
+     FILE* f = fopen(cards[card].filepath, "wb");
+     if (f) {
+@@ -313,6 +465,8 @@
+     for (int i = 0; i < MAX_CARDS; i++) {
+         memcard_flush(i);
+     }
++    c872c_drain(30000);                                         /* C872: exit / shutdown keeps every queued image */
++    memcard_c872_summary();
+ }
+ 
+ int memcard_is_present(int card) {
+@@ -364,6 +518,7 @@
+ int memcard_rebind_dir(const char *dir) {
+     int i;
+     if (!dir || !dir[0]) return -1;
++    c872c_drain(30000);                                         /* C872: queued images go to the old paths first */
+     memcard_ensure_dir(dir);
+     for (i = 0; i < MAX_CARDS; i++) {
+         if (!cards[i].present && cards[i].filepath[0] == '\0')
+@@ -379,6 +534,7 @@
+ }
+ 
+ int memcard_rebind_paths(const char *path0, const char *path1) {
++    c872c_drain(30000);                                         /* C872: queued images go to the old paths first */
+     if (path0 && path0[0]) {
+         snprintf(cards[0].filepath, sizeof(cards[0].filepath), "%s", path0);
+     }
+@@ -390,6 +546,7 @@
+ 
+ int memcard_reload_bound(void) {
+     int i;
++    c872c_drain(30000);                                         /* C872: queued images go to the old paths first */
+     for (i = 0; i < MAX_CARDS; i++) {
+         FILE *f;
+         if (cards[i].filepath[0] == '\0') {
+--- a/psxrecomp/runtime/src/memory.c
++++ b/psxrecomp/runtime/src/memory.c
+@@ -128,6 +128,11 @@
+     uint32_t w[3] = { 0x36363443u /* 'C466' */, 1u | (s_c466_over << 31), s_c466_n };
+     memcpy(p, w, 12);
+     for (uint32_t i = 0; i < s_c466_n; i++) memcpy(p + 12u + 12u * i, &s_c466_dir[i], 12);
++}
++/* driver_personal C907: entry i of the block directory; returns how many there are */
++uint32_t psx_c907_dir(uint32_t i, uint32_t* kind, uint32_t* start, uint32_t* size) {
++    if (i < s_c466_n && kind && start && size) { *kind = s_c466_dir[i].kind; *start = s_c466_dir[i].start; *size = s_c466_dir[i].size; }
++    return s_c466_over ? 0xFFFFFFFFu : s_c466_n;
+ }
+ /* 1 = compatible, 0 = refuse (msg filled, details logged) */
+ int psx_c466_layout_check(const uint8_t* p, uint32_t len, char* msg, size_t msz) {
+@@ -854,9 +859,29 @@
+     if (fills) *fills = s_c809_vc_fills;
+ }
+ 
++/* C895 (#392; PSX_C895_ONEGUARD=1, default OFF): the dispatcher asked 'does RAM still match?' twice per compiled entry with
++ * nothing in between: dirty_ram_dispatch_inner / interp_enter_compiled (psx_game_text_native_ok) and at once again inside
++ * psx_dispatch_game_compiled. The caller arms the verdict it just got; the next question about the same ranges and entry takes
++ * it (one shot). */
++int g_c895_oneguard = -1;
++static const uint32_t *s_c895_last, *s_c895_armed;
++static uint32_t s_c895_last_pc, s_c895_armed_pc;
++static uint64_t s_c895_guard_skips;
++void dirty_ram_c895_arm(void) {
++    if (g_c895_oneguard < 0) { const char *e = getenv("PSX_C895_ONEGUARD"); g_c895_oneguard = e && e[0] == '1'; }
++    if (g_c895_oneguard) { s_c895_armed = s_c895_last; s_c895_armed_pc = s_c895_last_pc; }
++}
++uint64_t dirty_ram_c895_guard_skips(void) { return s_c895_guard_skips; }
++
+ int dirty_ram_text_native_ok_ranges_from(const uint32_t *lo_len_pairs,
+                                          uint32_t count,
+                                          uint32_t exec_pc) {
++    if (s_c895_armed) {
++        int same = s_c895_armed == lo_len_pairs && s_c895_armed_pc == exec_pc;
++        s_c895_armed = NULL;
++        if (same) { s_c895_guard_skips++; return 1; }
++    }
++    s_c895_last = lo_len_pairs; s_c895_last_pc = exec_pc;
+     if (c809_vc_on()) {
+         if (s_aot_block_n < 0) aot_block_init();
+         if (s_aot_block_n == 0) {
+--- a/psxrecomp/runtime/src/mod_packages.cpp
++++ b/psxrecomp/runtime/src/mod_packages.cpp
+@@ -8,6 +8,7 @@
+ #include <algorithm>
+ #include <array>
+ #include <cctype>
++#include <chrono>
+ #include <cstdio>
+ #include <fstream>
+ #include <iomanip>
+@@ -15,6 +16,7 @@
+ #include <set>
+ #include <sstream>
+ #include <system_error>
++#include <thread>
+ 
+ namespace fs = std::filesystem;
+ 
+@@ -2431,11 +2433,7 @@
+     }
+     const fs::path temp = root_ / "state.toml.tmp";
+     const fs::path final = root_ / "state.toml";
+-    std::ofstream out(temp, std::ios::trunc);
+-    if (!out) {
+-        set_error(error, "cannot write " + temp.string());
+-        return false;
+-    }
++    std::ostringstream out;
+     out << "format_version = 2\n";
+     for (const auto& [id, selection] : selections_) {
+         out << "\n[[package]]\n";
+@@ -2481,22 +2479,38 @@
+             }
+         }
+     }
+-    out.close();
+-    if (!out) {
+-        set_error(error, "cannot finish " + temp.string());
+-        return false;
+-    }
+-    fs::rename(temp, final, ec);
+-    if (ec) {
+-        fs::remove(final, ec);
+-        ec.clear();
+-        fs::rename(temp, final, ec);
+-    }
+-    if (ec) {
+-        set_error(error, "cannot publish state: " + ec.message());
+-        return false;
+-    }
+-    return true;
++    /* driver_personal C908: OneDrive / a virus scanner can hold state.toml for a moment after the last write (user, probe 83: the
++     * start stopped with 'cannot publish state: Access is denied'). Same content = nothing to write; otherwise the swap is
++     * tried again for up to ~4 s. The old file is never deleted first: a failed swap leaves the last good settings. */
++    const std::string text = out.str();
++    {
++        std::ifstream old(final);
++        std::ostringstream have;
++        if (old && (have << old.rdbuf()) && have.str() == text) return true;
++    }
++    for (int attempt = 0;; ++attempt) {
++        std::string problem;
++        {
++            std::ofstream file(temp, std::ios::trunc);
++            if (!file) {
++                problem = "cannot write " + temp.string();
++            } else {
++                file << text;
++                file.close();
++                if (!file) problem = "cannot finish " + temp.string();
++            }
++        }
++        if (problem.empty()) {
++            fs::rename(temp, final, ec);
++            if (!ec) return true;
++            problem = "cannot publish state: " + ec.message();
++        }
++        if (attempt >= 40) {
++            set_error(error, problem);
++            return false;
++        }
++        std::this_thread::sleep_for(std::chrono::milliseconds(100));
++    }
+ }
+ 
+ bool ModPackageManager::install_archive(const fs::path& archive,
+--- a/psxrecomp/runtime/src/mod_runtime.cpp
++++ b/psxrecomp/runtime/src/mod_runtime.cpp
+@@ -1310,8 +1310,9 @@
+         return false;
+     }
+     if (!s_c880_keep_file && !s.manager.save_state(&s.error)) {
+-        if (error) *error = s.error;
+-        return false;
++        /* C908: the selection is valid and in memory, only saving it failed: play on, the file keeps the last saved choice */
++        std::fprintf(stderr, "driver_personal C908: Mods choice not saved: %s\n", s.error.c_str());
++        s.error.clear();
+     }
+     s.plan = std::move(plan);
+     build_disc_index(s);
+@@ -1821,8 +1822,42 @@
+  * boundary) or handed to the compiled function, that entry skips its one duplicate (g_mod_entry_skip_once; the interpreter
+  * clears it when it keeps running the callee locally). */
+ extern "C" uint32_t g_mod_entry_skip_once = 0;
++/* C895 (#392; PSX_C895_HOOKIDX=1, default OFF): ~100 hooks are registered and every hooked guest function entry walked the
++ * whole list. An index address -> its callbacks (registration order kept), rebuilt when the list grew. Same callbacks, same order. */
++extern "C" { int s_c895_hookidx = -1; }
++struct C895Slot { uint32_t address, first, count; };
++static C895Slot s_c895_slot[512];
++static std::vector<PSXModFunctionEntryCallback> s_c895_cb;
++static size_t s_c895_built = ~(size_t)0;
++static void c895_build(void) {
++    using namespace PSXRecompV4;
++    auto& pl = function_entry_plugins();
++    std::memset(s_c895_slot, 0, sizeof s_c895_slot); s_c895_cb.clear();
++    for (const FunctionEntryPlugin& a : pl) {
++        uint32_t h = (a.address >> 2) * 2654435761u >> 23;
++        while (s_c895_slot[h].count && s_c895_slot[h].address != a.address) h = (h + 1u) & 511u;
++        if (s_c895_slot[h].count) continue;                   /* this address is done */
++        s_c895_slot[h].address = a.address; s_c895_slot[h].first = (uint32_t)s_c895_cb.size();
++        for (const FunctionEntryPlugin& b : pl) if (b.address == a.address) s_c895_cb.push_back(b.callback);
++        s_c895_slot[h].count = (uint32_t)s_c895_cb.size() - s_c895_slot[h].first;
++    }
++    s_c895_built = pl.size();
++}
+ static void fire_function_entry_plugins(CPUState* cpu, uint32_t address) {
+     using namespace PSXRecompV4;
++    if (s_c895_hookidx < 0) { const char* e = std::getenv("PSX_C895_HOOKIDX"); s_c895_hookidx = e && *e == '1' && !c634_on() && function_entry_plugins().size() < 400u; }
++    if (s_c895_hookidx) {
++        if (s_c895_built != function_entry_plugins().size()) c895_build();
++        uint32_t h = (address >> 2) * 2654435761u >> 23;
++        while (s_c895_slot[h].count) {
++            if (s_c895_slot[h].address == address) {
++                for (uint32_t i = 0; i < s_c895_slot[h].count; i++) s_c895_cb[s_c895_slot[h].first + i](cpu, address);
++                return;
++            }
++            h = (h + 1u) & 511u;
++        }
++        return;
++    }
+     uint32_t c634fc = 0xFFFFFFFFu;
+     if (c634_on() && (c634fc = c634_frame()) != 0xFFFFFFFFu)     /* C634 test aid (PSX_C634) */
+         for (uint32_t i = 0; i < s_c634_nsnap; i++) if (s_c634_snap[i] == address) c634_snapshot(cpu, c634fc, address);
+--- a/recomp-ui/src/recomp_launcher.h
++++ b/recomp-ui/src/recomp_launcher.h
+@@ -388,6 +388,9 @@
+      * Providers still expose them so an explicitly-enabled hidden feature can
+      * be shown and turned off again. */
+     int  hidden;
++    /* driver_personal C880: always on. The UI shows the feature ON and greyed out; the provider refuses to switch it off.
++     * Appended; zero = an ordinary feature. */
++    int  locked_on;
+ } RecompLauncherCModFeature;
+ 
+ typedef struct RecompLauncherCModOption {

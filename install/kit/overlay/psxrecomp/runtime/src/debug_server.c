@@ -2228,6 +2228,7 @@ static inline void cyc_watch_observe(uint32_t block_leader_phys);  /* defined be
  * kernel exception-exit body (measured 55% on 0xF40) instead of the code that
  * actually ran. Entry-stamp attribution is leaf-biased but honest. */
 volatile uint32_t g_psx_last_fn_entry = 0;
+static int g_c895_calltrace = -1;        /* C895 (#392) */
 
 /* Addressable entry for overlay CPS callbacks (header inlines the Release path). */
 void debug_server_log_call_entry_fn(uint32_t func_addr) {
@@ -2252,6 +2253,10 @@ void debug_server_log_call_entry(uint32_t func_addr) {
     psx_native_stack_guard(func_addr);   /* runs in debug AND release (before the early-return) */
 #endif
     if (s_fmv_quiet) return;
+    /* C895 (#392; PSX_C895_CALLTRACE=1, default OFF): no per-call tracing rings (sreg = two guest words read per call, card
+     * manager, call focus, cycle watch, entry log: other games' debugging aids nobody reads in a player's run). */
+    if (g_c895_calltrace < 0) { const char *e = getenv("PSX_C895_CALLTRACE"); g_c895_calltrace = e && *e == '1'; }
+    if (g_c895_calltrace && !s_synth_recurse_armed) return;
     ls_suppress_begin();
     if (s_synth_recurse_armed) { s_synth_recurse_armed = 0; psx_synth_recurse(0); }
     /* cyc_watch: universal compiled-function-entry hook (game AND BIOS, incl.

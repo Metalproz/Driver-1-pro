@@ -922,6 +922,25 @@ static void heartbeat_write(void) {
         freeze_dump_policy_record_result(&s_dump_policy, written);
     }
 
+    /* driver_personal C872 (Infrastructure #360, 13.12.; CHI_C872=1, default OFF): the ring + wedge detection + automatic
+     * dump above still run every tick (100 ms); the status FILE is replaced at most once per second and not at all while
+     * frame and guest cycles stand still (after one write of that state; again every 10 s), unless a fatal reason is set.
+     * Before: psx_freeze_heartbeat.json replaced 10x per second with WRITE_THROUGH in the game folder = constant sync
+     * work for OneDrive (dev copies; user probe 78). Host-only. */
+#ifdef _WIN32
+    {
+        static int on = -1;
+        if (on < 0) { const char *e = getenv("CHI_C872"); on = e && e[0] == '1'; }
+        if (on && !g_psx_fatal_reason) {
+            static ULONGLONG last_ms; static uint64_t last_frame = ~0ull, last_cyc = ~0ull;
+            const ULONGLONG now_ms = GetTickCount64();
+            if (now_ms - last_ms < 1000u) return;
+            if (frame == last_frame && cyc == last_cyc && now_ms - last_ms < 10000u) return;
+            last_ms = now_ms; last_frame = frame; last_cyc = cyc;
+        }
+    }
+#endif
+
     /* Timer1/RootCounter1 decode (Tomba 2 RCnt-wait diagnosis): if the game
      * spins on an RCnt1-based wait that never completes, t1_irq_fired stays
      * flat and/or t1_count never reaches t1_target. clock-source (mode bits

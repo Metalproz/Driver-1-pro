@@ -51,6 +51,7 @@ extern "C" void psx_event_step_conservative_env_init(void);
 #include "gpu_vk_renderer.h"
 #include "gpu_vk_beetle.h"   /* driver_personal C198: Beetle variant */
 #include "frame_pacing.h"
+#include "c763_pad.h"        /* driver_personal C763: a controller connected later becomes player 1 */
 #include "host_c201.h"      /* driver_personal C201: host tuning + host_prof profiler */
 /* C201: the pacer wait is its own profiler bucket (frame_pacing.c stays untouched for its unit test). */
 static inline void c201_pacer_wait(FramePacer *p, double period_ms) {
@@ -2314,6 +2315,7 @@ static void c811_fatal(const std::string& msg) {
 /* The launcher window could not open (no OpenGL 3.3 context: Basic Display Adapter, Remote Desktop, VM, very old GPU).
  * true = stop now (box shown): always for the Driver 1 Pro setup shell (driver1pro_install.txt next to the exe; nothing to
  * fall back to), and for a game build unless Vulkan is usable (then it boots without the launcher, as before). */
+static void c763_undo_first_start(void);   /* C763, below */
 static bool c811_launcher_unavailable(const char* argv0) {
     std::fprintf(stdout, "psxrecomp: C811 the launcher window could not open (no OpenGL 3.3 context)\n");
     if (!c811_on()) return false;
@@ -2325,6 +2327,7 @@ static bool c811_launcher_unavailable(const char* argv0) {
         return false;
     }
 #endif
+    c763_undo_first_start();   /* C763: this start saw no graphics driver, its settings must not stay */
     c811_fatal(std::string("The Driver 1 Pro window could not open.\n\n") + kC811GpuText);
     return true;
 }
@@ -4685,8 +4688,41 @@ static void refresh_sio_port_routes(void) {
  * PSX connection + pad type. Safe to call repeatedly (hotplug, boot).
  * While delay-sync netplay is active, SIO connection/type are owned by
  * psx_netplay (session slots stay plugged); only refresh host SDL handles. */
+/* driver_personal C763 (CHI_C763_PAD=1, c763_pad.h): player 1 is on the keyboard only because the first start put it there
+ * -> the first connected controller takes over, now (hotplug or start), and is saved as if chosen in the launcher. */
+static bool g_c763_p1_auto = false;
+static std::string g_c763_p1_guid;   /* set by a takeover in this run (the netplay lobby's launcher starts from it) */
+static void c763_pad_takeover(void) {
+    if (!g_c763_p1_auto || g_players[0].kind != 1) return;
+    const int n = SDL_NumJoysticks();
+    for (int i = 0; i < n; i++) {
+        if (!SDL_IsGameController(i)) continue;
+        if (device_claimed_by_other(0, SDL_JoystickGetDeviceInstanceID(i))) continue;
+        char guid[40] = {0};
+        SDL_JoystickGetGUIDString(SDL_JoystickGetDeviceGUID(i), guid, (int)sizeof(guid));
+        PlayerInput& p = g_players[0];
+        p.kind = 2;
+        std::snprintf(p.guid, sizeof(p.guid), "%s", guid);
+        p.mode = g_force_digital_pads ? PSXRecompV4::PAD_MODE_DIGITAL : PSXRecompV4::PAD_MODE_ANALOG;   /* as the launcher */
+        g_c763_p1_auto = false;
+        g_c763_p1_guid = guid;
+        PSXRecompV4::UserSettings us = PSXRecompV4::load_user_settings(g_runtime_settings_path);
+        if (!us.parse_error) {
+            us.p_device[0] = guid;
+            us.has_p_device[0] = true;
+            us.p_mode[0] = p.mode;
+            us.has_p_mode[0] = true;
+            if (PSXRecompV4::save_user_settings(g_runtime_settings_path, us))
+                c763_p1_forget(g_runtime_settings_path.parent_path());
+        }
+        std::fprintf(stderr, "driver_personal C763: player 1 = controller %s (connected later, nobody had chosen the keyboard)\n", guid);
+        host_osd_push("Controller connected: it is now player 1", 4000);
+        return;
+    }
+}
 static void refresh_player_devices(void) {
     const int netplay = psx_netplay_active();
+    if (!netplay) c763_pad_takeover();   /* C763 */
     for (int s = 0; s < PSX_MAX_PLAYERS; s++) {
         PlayerInput& p = g_players[s];
         if (p.kind != 2) close_player(p);           /* keyboard/none: no handle */
@@ -11875,6 +11911,8 @@ static void c670_load_default_env(void) {
     return ok;
 }
 
+#include "c763_profile.h"   /* driver_personal C763: start settings of a new player by PC strength (after windows.h) */
+
 /* driver_personal C711 first-run defaults (user 28.11.): an installed Driver 1 Pro (installer, Portable, Quiver asset:
  * driver1pro_install.txt in the exe folder or, for ROOT/game's exe, its parent) that has NO settings.toml yet starts
  * with renderer = vulkan when this PC has a usable Vulkan device (vk_renderer_probe), else opengl, plus
@@ -11900,10 +11938,53 @@ static void c670_load_default_env(void) {
     return 0;
 #endif
 }
+/* driver_personal C763 (CHI_C763=1, default OFF; c763_profile.h): what this PC is, and the profile name for backend.py */
+[[maybe_unused]] static C763Pc c763_this_pc(void) {
+    C763Pc pc;
+    if (c763_test_pc(pc)) return pc;
+    c763_host(pc);
+    char name[256] = "";
+#ifdef PSX_HAVE_VULKAN
+    if (c711_vk_usable()) pc.vk = vk_renderer_probe_gpu(&pc.discrete, &pc.vram_mb, name, sizeof name);
+#endif
+    pc.gpu = name;
+    return pc;
+}
+[[maybe_unused]] static void c763_write_profile(const std::filesystem::path& dir, int profile, const C763Pc& pc) {
+    std::ofstream f(dir / "driver1pro_profile.txt", std::ios::binary);
+    f << "profile = " << c763_name(profile) << "\n"
+      << "# Driver 1 Pro chose its start settings for this PC once, at the very first start. Change them in Settings and Mods.\n"
+      << "# graphics: " << (pc.gpu.empty() ? "no usable Vulkan" : pc.gpu) << " (" << (pc.discrete ? "own card" : "built in")
+      << ", " << pc.vram_mb << " MB); processor cores: " << pc.cores << "; memory: " << pc.ram_mb << " MB\n";
+}
+/* C763 (#391, 23.12.): a first start that stops because the launcher window could not open (no graphics driver: always
+ * Light + OpenGL) takes the settings back that it wrote itself, so the first start WITH a working window picks the
+ * profile. Only the files of this very run, and only while settings.toml is still byte for byte what it wrote; a
+ * settings.toml that was there before is never touched. CHI_C763 off = as before. */
+static std::filesystem::path s_c763_fresh;   /* settings.toml written by this run ("" = none) */
+static std::string s_c763_fresh_text;
+[[maybe_unused]] static std::string c763_read(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+[[maybe_unused]] static void c763_undo_first_start(void) {
+    if (s_c763_fresh.empty() || s_c763_fresh_text.empty() || c763_read(s_c763_fresh) != s_c763_fresh_text) return;
+    std::error_code ec;
+    if (!std::filesystem::remove(s_c763_fresh, ec) || ec) return;
+    const std::filesystem::path dir = s_c763_fresh.parent_path();
+    std::filesystem::remove(dir / "driver1pro_profile.txt", ec);
+    c763_p1_forget(dir);
+    s_c763_fresh.clear();
+    std::fprintf(stderr, "driver_personal C763: no launcher window: first-start settings taken back, chosen at the next start\n");
+}
 [[maybe_unused]] static void c711_first_run_settings(const std::filesystem::path& settings_path, const char* argv0) {
     std::error_code ec;
     if (!c711_install_build(argv0) || std::filesystem::exists(settings_path, ec)) return;
-    const int vk = c711_vk_usable();
+    int vk = c711_vk_usable();
+    const bool c763 = c763_on();
+    const C763Pc pc = c763 ? c763_this_pc() : C763Pc();
+    const int prof = c763_pick(pc);
+    if (c763) vk = pc.vk;
     std::filesystem::path tmp = settings_path;
     tmp += ".c711tmp";
     {
@@ -11914,8 +11995,19 @@ static void c670_load_default_env(void) {
           << "renderer          = \"" << (vk ? "vulkan" : "opengl") << "\"\n"
           << "geometry_correction   = true\n"
              "perspective_texturing = true\n";
+        if (c763)   /* C763: sharpness by profile, borderless full screen */
+            f << "supersampling     = " << c763_scale(prof) << "\n"
+              << "fullscreen        = 1\n";
     }
     std::filesystem::rename(tmp, settings_path, ec);
+    if (c763_pad_on() && !ec) c763_p1_mark(settings_path.parent_path());   /* C763: nobody chose player 1's device yet */
+    if (c763 && !ec) {
+        s_c763_fresh = settings_path;
+        s_c763_fresh_text = c763_read(settings_path);
+        c763_write_profile(settings_path.parent_path(), prof, pc);
+        std::fprintf(stderr, "driver_personal C763: new player, profile %s (Vulkan %d, own card %d, %u MB, %d cores, AVX2 %d, "
+                     "RAM %u MB)\n", c763_name(prof), pc.vk, pc.discrete, pc.vram_mb, pc.cores, pc.avx2, pc.ram_mb);
+    }
     std::fprintf(stderr, "driver_personal C711: first start, settings.toml written (renderer %s, PGXP on)%s\n",
                  vk ? "vulkan" : "opengl (no usable Vulkan)", ec ? " FAILED" : "");
 }
@@ -12886,7 +12978,8 @@ int main(int argc, char** argv) {
             /* driver_personal C762 (Infrastructure #293, CHI_C762_FIX=1, default OFF): player 1 was never chosen on this
              * PC (no device in settings.toml) -> the Driver launcher gives player 1 a controller that is plugged in
              * (D1P_C762_P1_FRESH; keyboard stays when none is). A saved choice is never changed. */
-            if (!us.has_p_device[0]) {
+            g_c763_p1_auto = c763_p1_start(settings_path.parent_path(), us.has_p_device[0], us.p_device[0]);   /* C763 */
+            if (!us.has_p_device[0] || g_c763_p1_auto) {
                 const char* fx = std::getenv("CHI_C762_FIX");
                 if (fx && fx[0] && fx[0] != '0') {
 #if defined(_WIN32)
@@ -13760,6 +13853,7 @@ int main(int argc, char** argv) {
             }
 
             if (lr == 0) {
+                g_c763_p1_auto = c763_p1_played(g_runtime_settings_path.parent_path(), g_c763_p1_auto, ls.player_src[0]);   /* C763 */
                 seed.netplay_player_name = ls.netplay_player_name;
                 seed.has_netplay_player_name = true;
                 if (rui_out_disc[0]) {
@@ -15770,6 +15864,10 @@ soft_return_lobby:
         ls.multitap_analog = multitap_analog ? 1 : 0;
         g_lnch_multitap_analog = multitap_analog ? 1 : 0;
 #endif
+        if (!g_c763_p1_guid.empty() && player_device[0] == "keyboard") {   /* C763: a controller took over during the game */
+            player_device[0] = g_c763_p1_guid;
+            player_mode[0] = g_players[0].mode;
+        }
         /* Preserve input devices across soft-return. A zeroed ls left every
          * player_src at None, so the rematch UI (and a subsequent writeback)
          * looked like netplay had wiped the pad assignment. */
@@ -15919,6 +16017,7 @@ soft_return_lobby:
                 net_cfg = {};
                 g_netplay_from_lobby = 0;
             }
+            g_c763_p1_auto = c763_p1_played(g_runtime_settings_path.parent_path(), g_c763_p1_auto, ls.player_src[0]);   /* C763 */
             /* Same player_src → player_device writeback as the first launcher
              * exit path, so rematch honors (or keeps) the card selections. */
             {

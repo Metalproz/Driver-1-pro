@@ -51,6 +51,7 @@ void vk_renderer_restage_vram_after_savestate(void){}
 void vk_renderer_set_present_mode(int m){(void)m;}
 int  vk_renderer_can_present_shot(void){return 0;}   /* driver_personal C198 */
 int  vk_renderer_probe(void){return 0;}
+int  vk_renderer_probe_gpu(int*d,unsigned*v,char*n,unsigned c){if(d)*d=0;if(v)*v=0;if(n&&c)n[0]=0;return 0;}   /* C763 */
 void vkbeetle_request(int on,int s){(void)on;(void)s;}   /* driver_personal C198: no Beetle variant */
 int  vkbeetle_requested(void){return 0;}
 int  vkbeetle_active(void){return 0;}
@@ -1887,7 +1888,12 @@ static void vk_clamp_scale_to_device(void) {
  * (vulkan-1.dll from the graphics driver), creates a bare instance and looks for a device with a
  * graphics queue. Used before the window exists, so the Mods option can fall back to OpenGL
  * cleanly instead of software. Leaves nothing loaded or created behind. */
-int vk_renderer_probe(void) {
+int vk_renderer_probe(void) { return vk_renderer_probe_gpu(NULL, NULL, NULL, 0); }
+/* driver_personal C763: as above, and describes the device pick_device would take (discrete first). */
+int vk_renderer_probe_gpu(int *discrete, unsigned *vram_mb, char *name, unsigned name_cap) {
+    if (discrete) *discrete = 0;
+    if (vram_mb) *vram_mb = 0;
+    if (name && name_cap) name[0] = 0;
 #if defined(_WIN32)
     const char *lib = "vulkan-1.dll";
 #elif defined(__APPLE__)
@@ -1921,12 +1927,32 @@ int vk_renderer_probe(void) {
             if (en && qf_fn && en(inst, &n, NULL) == VK_SUCCESS && n) {
                 if (n > 8) n = 8;
                 en(inst, &n, devs);
-                for (uint32_t i = 0; i < n && !ok; i++) {
+                const int want = discrete || vram_mb || name;   /* C763: look at every device, not only the first */
+                PFN_vkGetPhysicalDeviceProperties pr_fn = want ?
+                    (PFN_vkGetPhysicalDeviceProperties)gipa(inst, "vkGetPhysicalDeviceProperties") : NULL;
+                PFN_vkGetPhysicalDeviceMemoryProperties mp_fn = want ?
+                    (PFN_vkGetPhysicalDeviceMemoryProperties)gipa(inst, "vkGetPhysicalDeviceMemoryProperties") : NULL;
+                int best = 0;
+                for (uint32_t i = 0; i < n && (want || !ok); i++) {
+                    int gfx = 0;
                     uint32_t qn = 0; qf_fn(devs[i], &qn, NULL);
                     VkQueueFamilyProperties qf[16]; if (qn > 16) qn = 16;
                     qf_fn(devs[i], &qn, qf);
                     for (uint32_t f = 0; f < qn; f++)
-                        if (qf[f].queueFlags & VK_QUEUE_GRAPHICS_BIT) { ok = 1; break; }
+                        if (qf[f].queueFlags & VK_QUEUE_GRAPHICS_BIT) { ok = gfx = 1; break; }
+                    if (!gfx || !pr_fn || !mp_fn) continue;
+                    VkPhysicalDeviceProperties pr; pr_fn(devs[i], &pr);
+                    const int dis = pr.deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
+                    if (1 + dis <= best) continue;
+                    best = 1 + dis;
+                    VkPhysicalDeviceMemoryProperties mp; mp_fn(devs[i], &mp);
+                    VkDeviceSize heap = 0;
+                    for (uint32_t h = 0; h < mp.memoryHeapCount; h++)
+                        if ((mp.memoryHeaps[h].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) && mp.memoryHeaps[h].size > heap)
+                            heap = mp.memoryHeaps[h].size;
+                    if (discrete) *discrete = dis;
+                    if (vram_mb) *vram_mb = (unsigned)(heap >> 20);
+                    if (name && name_cap) snprintf(name, name_cap, "%s", pr.deviceName);
                 }
             }
             if (di) di(inst, NULL);

@@ -11,6 +11,8 @@
 #include "recomp_launcher.h"
 #endif
 
+#include <chrono>
+#include <thread>
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -107,6 +109,81 @@ std::string selected_value(const ModPackage& package, const ModOption& option) {
         if (value != selection->second.values.end()) return value->second;
     }
     return option.default_value;
+}
+
+/* driver_personal C880 (Infrastructure #368, user 14.12.: "a setting where we CANT turn it off ever - its like a greyed out
+ * option that is just on"): CHI_C880=1 (default OFF) keeps the Driver 1 Pro features on. They are forced on after
+ * mods/state.toml is read, after every launcher change and before every start, so an old or edited state file cannot start
+ * the plain game; the launcher greys the entry (RecompLauncherCModFeature.locked_on). A damaged state.toml is kept as
+ * state.toml.broken and the defaults are used (before: no mods at all = the plain game). All other selections stay as they
+ * are. Developers only: CHI_FEATURES_OFF=driver.chicago:chicago-slot (the runner's variable, comma list) switches a locked
+ * feature off for that start. Host-only (a PS1 disc has no Mods page). */
+struct C880Lock { const char* package; const char* feature; };
+const C880Lock kC880Locks[] = {{"driver.chicago", "model-table"}, {"driver.chicago", "chicago-slot"}};
+
+bool c880_on() {
+    static int v = -1;
+    if (v < 0) { const char* e = std::getenv("CHI_C880"); v = (e && e[0] == '1') ? 1 : 0; }
+    return v == 1;
+}
+
+bool c880_dev_off(const C880Lock& lock) {
+    const char* e = std::getenv("CHI_FEATURES_OFF");
+    if (!e || !*e) return false;
+    const std::string list = std::string(",") + e + ",";
+    return list.find(std::string(",") + lock.package + ":" + lock.feature + ",") != std::string::npos;
+}
+
+bool c880_locked(const std::string& package_id, const std::string& feature_id) {
+    if (!c880_on()) return false;
+    for (const C880Lock& lock : kC880Locks)
+        if (package_id == lock.package && feature_id == lock.feature) return !c880_dev_off(lock);
+    return false;
+}
+
+void c880_enforce() {
+    if (!c880_on()) return;
+    ModPackageManager& manager = state().manager;
+    for (const C880Lock& lock : kC880Locks) {
+        const auto installed = manager.packages().find(lock.package);
+        if (installed == manager.packages().end() || installed->second.empty()) continue;
+        std::string error;
+        if (!manager.selected_package(lock.package))   /* the state names a version that is not installed */
+            manager.select_version(lock.package, installed->second.rbegin()->first, &error);
+        const bool want = !c880_dev_off(lock);
+        if (!manager.selected_feature(lock.package, lock.feature) ||
+            manager.feature_enabled(lock.package, lock.feature) == want) continue;
+        const bool ok = manager.set_feature_enabled(lock.package, lock.feature, want, &error);
+        std::fprintf(stdout, "driver_personal C880: %s/%s switched %s%s%s\n", lock.package, lock.feature,
+                     want ? "on (always on)" : "off (CHI_FEATURES_OFF, developer)", ok ? "" : " FAILED: ",
+                     ok ? "" : error.c_str());
+        std::fflush(stdout);
+    }
+}
+
+bool s_c880_keep_file = false;   /* #381: state.toml could neither be read nor copied: this session runs on the defaults and never writes it */
+
+/* load_state failed (damaged mods/state.toml): keep a copy, start from the defaults */
+bool c880_recover_state(const std::filesystem::path& root, std::string* error) {
+    if (!c880_on()) return false;
+    /* review 22.12. (#386): a sync or virus tool may only hold the file: try again before anything is reset */
+    for (int k = 0; k < 10; k++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        std::string again;
+        if (state().manager.load_state(&again)) { error->clear(); return true; }
+    }
+    std::error_code ec;
+    std::filesystem::copy_file(root / "state.toml", root / "state.toml.broken",
+                               std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {   /* no copy = no reset: the next save would replace the player's choices for good */
+        std::fprintf(stderr, "driver_personal C880: %s; state.toml cannot be copied (%s): left as it is, defaults for this session\n",
+                     error->c_str(), ec.message().c_str());
+        s_c880_keep_file = true;   /* (returning false here = no mods at all = the plain game, Driver 1 Pro off) */
+    } else
+        std::fprintf(stderr, "driver_personal C880: %s -> defaults (copy: state.toml.broken)\n", error->c_str());
+    state().manager.set_root(root);   /* drops the half-read selections */
+    error->clear();
+    return state().manager.scan(error);
 }
 
 /* Resolve the manifest's disabled_by link against the CURRENT selection: the
@@ -755,6 +832,7 @@ int provider_feature_get(void*, int index, RecompLauncherCModFeature* out) {
     copy_text(out->source_url, sizeof(out->source_url), package->source_url);
     copy_text(out->group, sizeof(out->group), feature->group);
     out->hidden = feature->hidden ? 1 : 0;
+    out->locked_on = c880_locked(package->id, feature->id) ? 1 : 0;   /* driver_personal C880 */
     out->enabled =
         state().manager.feature_enabled(package->id, feature->id) ? 1 : 0;
     out->option_count =
@@ -827,6 +905,10 @@ int provider_feature_enable(void*, const char* package_id,
                             const char* feature_id, int enabled) {
     if (!package_id || !feature_id) return 0;
     return mutate([&](std::string& error) {
+        if (!enabled && c880_locked(package_id, feature_id)) {   /* driver_personal C880 */
+            error = "Driver 1 Pro is always on.";
+            return false;
+        }
         const ModFeature* feature =
             state().manager.selected_feature(package_id, feature_id);
         if (feature && feature->legacy)
@@ -1009,6 +1091,7 @@ int mutate(Callback callback) {
         set_error(error);
         return 0;
     }
+    c880_enforce();   /* driver_personal C880 */
     if (!state().disc_path.empty())
     {
         state().validation = state().manager.resolve(
@@ -1146,10 +1229,12 @@ bool mod_runtime_initialize(const std::filesystem::path& root,
     s.manager.set_root(root);
     s.game_id = game_id;
     s.entry_phys = game_entry_pc & 0x1FFFFFFFu;
-    if (!s.manager.scan(&s.error) || !s.manager.load_state(&s.error)) {
+    if (!s.manager.scan(&s.error) ||
+        (!s.manager.load_state(&s.error) && !c880_recover_state(root, &s.error))) {   /* driver_personal C880 */
         if (error) *error = s.error;
         return false;
     }
+    c880_enforce();   /* driver_personal C880 */
     if (!sha256_file(exe_path, s.exe_sha256, &s.error)) {
         /* Release installs commonly do not carry a loose PS-X EXE; game-id and
          * expected-byte guards remain available in that case. */
@@ -1192,6 +1277,7 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
         s.disc_path = disc_path;
         s.disc_sha256 = std::move(digest);
     }
+    c880_enforce();   /* driver_personal C880 */
     ModResolution plan =
         s.manager.resolve(s.game_id, s.exe_sha256, s.disc_sha256);
     c776_set_validation(s.validation, plan);   /* driver_personal C776: was s.validation = plan; */
@@ -1223,9 +1309,10 @@ bool mod_runtime_commit(const std::filesystem::path& disc_path, std::string* err
         if (error) *error = s.error;
         return false;
     }
-    if (!s.manager.save_state(&s.error)) {
-        if (error) *error = s.error;
-        return false;
+    if (!s_c880_keep_file && !s.manager.save_state(&s.error)) {
+        /* C908: the selection is valid and in memory, only saving it failed: play on, the file keeps the last saved choice */
+        std::fprintf(stderr, "driver_personal C908: Mods choice not saved: %s\n", s.error.c_str());
+        s.error.clear();
     }
     s.plan = std::move(plan);
     build_disc_index(s);
@@ -1735,8 +1822,42 @@ extern "C" int psx_mod_register_function_entry_plugin(
  * boundary) or handed to the compiled function, that entry skips its one duplicate (g_mod_entry_skip_once; the interpreter
  * clears it when it keeps running the callee locally). */
 extern "C" uint32_t g_mod_entry_skip_once = 0;
+/* C895 (#392; PSX_C895_HOOKIDX=1, default OFF): ~100 hooks are registered and every hooked guest function entry walked the
+ * whole list. An index address -> its callbacks (registration order kept), rebuilt when the list grew. Same callbacks, same order. */
+extern "C" { int s_c895_hookidx = -1; }
+struct C895Slot { uint32_t address, first, count; };
+static C895Slot s_c895_slot[512];
+static std::vector<PSXModFunctionEntryCallback> s_c895_cb;
+static size_t s_c895_built = ~(size_t)0;
+static void c895_build(void) {
+    using namespace PSXRecompV4;
+    auto& pl = function_entry_plugins();
+    std::memset(s_c895_slot, 0, sizeof s_c895_slot); s_c895_cb.clear();
+    for (const FunctionEntryPlugin& a : pl) {
+        uint32_t h = (a.address >> 2) * 2654435761u >> 23;
+        while (s_c895_slot[h].count && s_c895_slot[h].address != a.address) h = (h + 1u) & 511u;
+        if (s_c895_slot[h].count) continue;                   /* this address is done */
+        s_c895_slot[h].address = a.address; s_c895_slot[h].first = (uint32_t)s_c895_cb.size();
+        for (const FunctionEntryPlugin& b : pl) if (b.address == a.address) s_c895_cb.push_back(b.callback);
+        s_c895_slot[h].count = (uint32_t)s_c895_cb.size() - s_c895_slot[h].first;
+    }
+    s_c895_built = pl.size();
+}
 static void fire_function_entry_plugins(CPUState* cpu, uint32_t address) {
     using namespace PSXRecompV4;
+    if (s_c895_hookidx < 0) { const char* e = std::getenv("PSX_C895_HOOKIDX"); s_c895_hookidx = e && *e == '1' && !c634_on() && function_entry_plugins().size() < 400u; }
+    if (s_c895_hookidx) {
+        if (s_c895_built != function_entry_plugins().size()) c895_build();
+        uint32_t h = (address >> 2) * 2654435761u >> 23;
+        while (s_c895_slot[h].count) {
+            if (s_c895_slot[h].address == address) {
+                for (uint32_t i = 0; i < s_c895_slot[h].count; i++) s_c895_cb[s_c895_slot[h].first + i](cpu, address);
+                return;
+            }
+            h = (h + 1u) & 511u;
+        }
+        return;
+    }
     uint32_t c634fc = 0xFFFFFFFFu;
     if (c634_on() && (c634fc = c634_frame()) != 0xFFFFFFFFu)     /* C634 test aid (PSX_C634) */
         for (uint32_t i = 0; i < s_c634_nsnap; i++) if (s_c634_snap[i] == address) c634_snapshot(cpu, c634fc, address);

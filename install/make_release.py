@@ -194,6 +194,10 @@ def quiver_entries(app, version: str, defaults_env: bytes = None):
     return [(QUIVER_TOP + "/" + r, d) for r, d in out]
 
 
+# #391 24.12.: our work diary and the open questions are no use to a player and name private things (test server, folders)
+WORK_DOCS = ("WORKLOG.md", "OPEN_FOR_USER.md", "design/WORKLOG.md")
+
+
 def repo_files(repo: str, worktree: bool):
     """[(relpath, bytes)] of the repository snapshot."""
     if worktree:
@@ -352,7 +356,7 @@ def main() -> int:
     if not private:
         print("WARNING: no personal-string check (--private-re / D1P_PRIVATE_RE); use the scrubbed publish copy")
     shell = check_shell(a.shell)
-    files = repo_files(a.repo, a.worktree)
+    files = [(r, b) for r, b in repo_files(a.repo, a.worktree) if r not in WORK_DOCS]
     bad = [r for r, _ in files if os.path.splitext(r)[1].lower() in FORBIDDEN_EXT or "generated/" in r or "/work/" in r]
     priv = [r for r, b in files if private and (private.search(b) or private.search(r.encode()))]
     if bad or priv:
@@ -363,7 +367,8 @@ def main() -> int:
     names = {r for r, _ in files}
     for need in ("install/backend.py", "install/bootstrap.ps1", "install/pins.json", "install/kit/overlay.json",
                  "install/setup/install.ps1", "install/setup/uninstall.ps1", "LICENSE", "install/defaults.env",
-                 "install/recipe.txt", "install/exe_env.txt", "install/py_compat/cv2.py") + (
+                 "install/recipe.txt", "install/exe_env.txt", "install/py_compat/cv2.py", "chicago/heapcheck.py", "chicago/c910_strips.py",
+                 "chicago/c911_sea.py", "chicago/c911/c911_sea.c", "design/previews/c909/make_c909.py") + (
                  ("install/stub/d1p_start.c",) if a.layout == "c762" else ()):
         if need not in names:
             raise SystemExit("the repository snapshot lacks %s" % need)

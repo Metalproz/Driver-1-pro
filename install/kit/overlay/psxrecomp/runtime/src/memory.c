@@ -72,8 +72,14 @@ int psx_mod_gpu_dma_restore(const uint8_t* data, uint32_t len) {
     return 1;
 }
 
+/* driver_personal (review #402, 23.12.): how much of mod memory the last restored state held and how many restores there were. A block
+ * made after that state was saved keeps its present contents, so its owner must know that the state says nothing about it. */
+static uint32_t s_mod_restore_n, s_mod_restore_len;
+uint32_t psx_mod_memory_restores(uint32_t* len) { if (len) *len = s_mod_restore_len; return s_mod_restore_n; }
+
 int psx_mod_memory_restore(const uint8_t* data, uint32_t len) {
     if (!data || len > MOD_MEMORY_SIZE) return 0;
+    s_mod_restore_n++; s_mod_restore_len = len;
     memcpy(mod_memory, data, len);
     if (mod_memory_used < len) mod_memory_used = len;
     return 1;
@@ -122,6 +128,11 @@ void psx_c466_layout_write(uint8_t* p) {
     uint32_t w[3] = { 0x36363443u /* 'C466' */, 1u | (s_c466_over << 31), s_c466_n };
     memcpy(p, w, 12);
     for (uint32_t i = 0; i < s_c466_n; i++) memcpy(p + 12u + 12u * i, &s_c466_dir[i], 12);
+}
+/* driver_personal C907: entry i of the block directory; returns how many there are */
+uint32_t psx_c907_dir(uint32_t i, uint32_t* kind, uint32_t* start, uint32_t* size) {
+    if (i < s_c466_n && kind && start && size) { *kind = s_c466_dir[i].kind; *start = s_c466_dir[i].start; *size = s_c466_dir[i].size; }
+    return s_c466_over ? 0xFFFFFFFFu : s_c466_n;
 }
 /* 1 = compatible, 0 = refuse (msg filled, details logged) */
 int psx_c466_layout_check(const uint8_t* p, uint32_t len, char* msg, size_t msz) {
@@ -848,9 +859,29 @@ void dirty_ram_c809_vc_stats(uint64_t *hits, uint64_t *fills) {
     if (fills) *fills = s_c809_vc_fills;
 }
 
+/* C895 (#392; PSX_C895_ONEGUARD=1, default OFF): the dispatcher asked 'does RAM still match?' twice per compiled entry with
+ * nothing in between: dirty_ram_dispatch_inner / interp_enter_compiled (psx_game_text_native_ok) and at once again inside
+ * psx_dispatch_game_compiled. The caller arms the verdict it just got; the next question about the same ranges and entry takes
+ * it (one shot). */
+int g_c895_oneguard = -1;
+static const uint32_t *s_c895_last, *s_c895_armed;
+static uint32_t s_c895_last_pc, s_c895_armed_pc;
+static uint64_t s_c895_guard_skips;
+void dirty_ram_c895_arm(void) {
+    if (g_c895_oneguard < 0) { const char *e = getenv("PSX_C895_ONEGUARD"); g_c895_oneguard = e && e[0] == '1'; }
+    if (g_c895_oneguard) { s_c895_armed = s_c895_last; s_c895_armed_pc = s_c895_last_pc; }
+}
+uint64_t dirty_ram_c895_guard_skips(void) { return s_c895_guard_skips; }
+
 int dirty_ram_text_native_ok_ranges_from(const uint32_t *lo_len_pairs,
                                          uint32_t count,
                                          uint32_t exec_pc) {
+    if (s_c895_armed) {
+        int same = s_c895_armed == lo_len_pairs && s_c895_armed_pc == exec_pc;
+        s_c895_armed = NULL;
+        if (same) { s_c895_guard_skips++; return 1; }
+    }
+    s_c895_last = lo_len_pairs; s_c895_last_pc = exec_pc;
     if (c809_vc_on()) {
         if (s_aot_block_n < 0) aot_block_init();
         if (s_aot_block_n == 0) {

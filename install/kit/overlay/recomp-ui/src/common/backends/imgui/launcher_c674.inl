@@ -551,6 +551,7 @@ static int c675_current(LauncherModel* m, int p, const std::vector<SrcOpt>& v) {
     return -1;
 }
 static void c675_use(LauncherModel* m, int p, const SrcOpt& o) {
+    if (p == 0) c763_p1_chosen();   // C763: chosen by hand
     launcher_model_cancel_capture(m);
     launcher_model_set_source(m, p, o.kind, o.id, o.kind == 2 ? o.name.c_str() : nullptr, o.kind == 2 ? o.guid.c_str() : nullptr);
     if (o.kind == 2) launcher_binds_apply_psx_pad_profile(m, p);
@@ -1000,6 +1001,10 @@ static int c674_script(LauncherModel* m, const std::string& s) {
     if (s.rfind("mouse:", 0) == 0) {
         float x = 0, y = 0;
         if (std::sscanf(arg("mouse:").c_str(), "%f,%f", &x, &y) == 2) ImGui::GetIO().AddMousePosEvent(x * g.u, y * g.u);
+        return 1;
+    }
+    if (s.rfind("mbtn:", 0) == 0) {   // C880: left button down (1) / up (0) at the mouse: position
+        ImGui::GetIO().AddMouseButtonEvent(0, arg("mbtn:") == "1");
         return 1;
     }
     if (s.rfind("padgroup:", 0) == 0) { g_c675_group = std::atoi(arg("padgroup:").c_str()); return 1; }

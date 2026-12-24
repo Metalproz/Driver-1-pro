@@ -493,6 +493,7 @@ extern int psx_dispatch_game_compiled(CPUState* cpu, uint32_t addr);
 extern int psx_game_address_in_text(uint32_t addr);
 extern int psx_game_is_function_entry(uint32_t addr);  /* non-destructive entry test */
 extern int psx_game_text_native_ok(uint32_t addr);
+extern void dirty_ram_c895_arm(void);   /* C895 (#392), memory.c */
 extern int psx_game_text_native_ok_full(uint32_t addr);
 #endif
 extern void psx_dispatch_call(CPUState* cpu, uint32_t addr, uint32_t return_addr);
@@ -1393,6 +1394,7 @@ static int interp_enter_compiled(CPUState *cpu, uint32_t target) {
     ls_func_enter(target, cpu);
     int prev_phase = g_exec_phase;
     g_exec_phase = 3;
+    dirty_ram_c895_arm();   /* C895: the verdict above stands, do not compare the same bytes again */
     int r = psx_dispatch_game_compiled(cpu, target);
     g_exec_phase = prev_phase;
     ls_func_exit(target, cpu, r);
@@ -2834,6 +2836,7 @@ static int dirty_ram_dispatch_inner(CPUState* cpu, uint32_t addr, uint32_t stop_
             ls_func_enter(addr, cpu);
             int prev_phase = g_exec_phase;
             g_exec_phase = 3;
+            dirty_ram_c895_arm();        /* C895: the verdict above stands, do not compare the same bytes again */
             int _gc = psx_dispatch_game_compiled(cpu, addr);
             g_exec_phase = prev_phase;
             ls_func_exit(addr, cpu, _gc);

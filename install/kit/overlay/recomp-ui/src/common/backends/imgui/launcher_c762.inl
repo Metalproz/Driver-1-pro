@@ -77,6 +77,7 @@ static void c762_start_build(LauncherModel* m) {
 static void c762_pick_pad(LauncherModel* m) {
     static bool done = false;
     if (done || !c653::c762_fix_on() || !std::getenv("D1P_C762_P1_FRESH")) return;
+    if (std::getenv("D1P_C763_P1_CHOSEN")) { done = true; return; }   // C763: the player picked a device here: keep it
     if (m->s.player_src[0] != 1) { done = true; return; }   // a controller is already chosen
     if (g_pad_count <= 0) return;                           // none yet: picked as soon as one is plugged in
     launcher_model_cancel_capture(m);

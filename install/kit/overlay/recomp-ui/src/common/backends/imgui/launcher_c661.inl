@@ -96,6 +96,16 @@ static bool switch_ctl(const char* id, bool on, bool dim = false) {
     ImGui::PopID();
     return pressed;
 }
+// C880: a switch that is always on: same shape, grey, no button behind it (mouse, keyboard and controller all pass it by)
+static void switch_locked_on() {
+    const ImVec2 a = ImGui::GetCursorScreenPos();
+    ImDrawList* dl = ImGui::GetWindowDrawList();
+    const ImVec2 pa = add(a, ImVec2(0, 6)), pb = add(a, ImVec2(56, 34));
+    dl->AddRectFilled(pa, pb, IM_COL32(60, 60, 60, 255), 14.0f);
+    dl->AddCircleFilled(ImVec2(pb.x - 14, (pa.y + pb.y) * 0.5f), 11.0f, IM_COL32(125, 125, 125, 255), 24);
+    text_at(dl, f_bold, 17.0f, add(a, ImVec2(64, 9)), MUTED, "On");
+    ImGui::Dummy(ImVec2(96, 40));
+}
 // value button that steps to the next choice (mouse, Enter, controller A)
 static bool cycle_ctl(const char* id, const char* value, float w = 260.0f, bool dim = false) {
     ImGui::PushID(id);
@@ -391,6 +401,7 @@ static void c661_feature(LauncherModel* m, const RecompLauncherCModFeature& f, i
     std::snprintf(rid, sizeof(rid), "mod:%s", f.id);
     std::string one = first_sentence(f.description);
     if (f.has_error && f.status[0]) one = std::string("Problem: ") + f.status;
+    if (f.locked_on && !f.has_error) one = "Always on. This is Driver 1 Pro itself, so it cannot be switched off.";   // C880
     const bool on = f.enabled != 0;
     if (g_scroll_to == rid) {
         ImGui::SetScrollHereY(0.15f);
@@ -400,6 +411,7 @@ static void c661_feature(LauncherModel* m, const RecompLauncherCModFeature& f, i
     card_begin(k, w, on ? YEL : IM_COL32(80, 80, 80, 255));
     const float iw = w - 36;
     row(rid, f.name, one, iw, 110, [&] {
+        if (f.locked_on) { switch_locked_on(); return; }   // C880
         if (switch_ctl(rid, on)) {
             if (!mods->feature_enable(mods->ctx, f.package_id, f.id, on ? 0 : 1)) mod_note_error(m);
             else if (!on && f.option_count > 0) g_scroll_to = rid;

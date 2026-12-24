@@ -16,9 +16,8 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 
 ## Checks waiting for you
-- **Multiplayer connection test (asked 23.12.)**: address = game-server.example (user 24.12.), DNS entry made 24.12. in the user's Cloudflare account, points to the existing tunnel. The tunnel is run by a config file on the server that also serves the website: the user adds the entry hostname game-server.example, path ^/mp, service http://127.0.0.1:PORT above the website's entries and restarts cloudflared. Then Strategy starts the lobby and puts the test program on the desktop (PC + laptop on the phone's hotspot).
-- **Probe 84: APPROVED 23.12.** (slots after a restart, Thunderbird camera, slot of another city, RETURN TO FAULTS falling). Left over from 83: Select Mission with another car.
-- **Laptop measurement 'Driver S0m (probe 84)'** (published 23.12.): double-click START HERE once; compares the speed switches.
+- **Probe 85 'd2 cities 85' (published 24.12.)**: 1) Havana's secret base: walls there, car glides along them; 2) a Havana tunnel: normal grip, no constant rumble; 3) a night drive: other cars' light on the road, lane lines on curves and bridges. When you confirm it, it is released as 0.6.0.
+- **Left over from probe 83**: Select Mission with another car.
 - **Controller plugged in while driving (C763), with probe 83**: plug a real controller in during a drive and steer. It works in our test with a simulated one.
 - **M11 check (08.12., optional)**: Miami story mission 'Bait for a Trap': does the last part ('Don't lose him' after the double-cross) finish when you play it? The test scripts can't drive that escort part (rammed lead car barely moves), so game vs script is undecided.
 - **Buses clipping / flipping downhill (C638), when you see it again** (24.11.): press the snapshot key right there. We have a fix that measurably keeps bus ends out of the road, but could not find your spot to prove it on screen.
@@ -38,7 +37,11 @@ A white wedge from far headlights with Extra draw on was the cause. If lights st
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- 24.12. **Laptop measurement S0m (probe 84) done**: chases on the laptop run at 21-29 of 30 frames a second; the speed switches help Rio by roughly 5 %; the Chicago part is unusable (the screen was off or the lid closed). A better measurement comes with probe 85.
+- 23.12. **Probe 84 APPROVED** (slots after a restart, Thunderbird camera, RETURN TO FAULTS falling).
 - 23.12. **C231 screen shake APPROVED**: the one camera number for Rio's 1964 Thunderbird may change (exception to the 07.11. camera wish, this car only) -> on in the next probe (84).
+- 24.12. **C900 step 1 APPROVED**: once Strategy judges the foundation solid (ramps, slopes, walls), build the connection into the game, delivered IN A PROBE, not as a separate folder.
+- 24.12. **RELEASE after probe 85**: when the user has confirmed probe 85, publish it to GitHub and release it.
 - 23.12. **C900 relay APPROVED**: Cloudflare's relay only for players whose routers block a direct connection, always kept below the free amount.
 - 23.12. **C231 screen shake**: cause found by our own tests (only Rio's yellow 1964 Thunderbird sits too low for the camera), no video needed any more; fix in work.
 - 23.12. **C616 rewind "unloads stuff"**: found by our own tests (three causes, fixed), no snapshot needed any more; comes with a next probe.

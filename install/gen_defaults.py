@@ -19,9 +19,11 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 PROBES = os.path.join(HERE, "..", "probes.json")
 OUT = os.path.join(HERE, "defaults.env")
-DEFAULT_PROBE = "d2 cities 81"   # #391 22.12.: next release (draft; probe 81 approved by the user 22.12.); before: #369 "d2 cities 78" = 0.5.0, #365 "d2 cities 77b" = 0.4.0,
+DEFAULT_PROBE = "d2 cities 85"   # #391 24.12.: release 0.6.0 (probe 85); before: 81 (draft, never released), #369 "d2 cities 78" = 0.5.0, #365 "d2 cities 77b" = 0.4.0,
 #                                  #337 "d2 cities 75" (prepared, never released), 0.3.0 / 0.3.1 = "d2 cities 70" (#293),
 #                                  0.2.0 = "d2 cities 67" (#279)
+# in the probe's run_env, but not for players: CHI_C902 only writes a log (the guards themselves are the exe patch CHI_C902_EXE)
+DROP = ("CHI_C902",)
 # test / review aids that never ship (they also stay out of probes' run_env; listed as a guard)
 NEVER = ("CHI_C653_FRESH", "CHI_C653_TEST_PRELAUNCH", "CHI_C653_DIAG", "CHI_C653_SAFE", "CHI_C642_FORCE", "CHI_C642_LOG",
          "CHI_C650_PICK", "CHI_C650_LOG", "CHI_START", "CHI_TEST_BUILD", "PSX_NO_LAUNCHER",
@@ -30,12 +32,17 @@ NEVER = ("CHI_C653_FRESH", "CHI_C653_TEST_PRELAUNCH", "CHI_C653_DIAG", "CHI_C653
 # #337: name patterns of test / diagnostic aids (logs, traces, dumps, A/B files, forced test paths). A defaults file holding
 # one of them is refused here and by make_release.py (never_ship_hits); probe 70 / 75 run_env: 0 hits; of the 2106 CHI_ / PSX_
 # names in the code (devtest/infra334/envrefs.json) it flags 177, all aids (*LOG, *DUMP, *_TEST*, *_FORCE, *_DIAG ...).
-NEVER_RE = re.compile(r"(LOG|TRACE|DUMP|ABFILE)$|_(DIAG|TEST|SHOW|FORCE)$|^CHI_TEST|^D1P_TEST|^PSX_TEST|_TEST_")
+# ^CHI_MP_ = the online mode's development switches (C900), not part of any release yet
+NEVER_RE = re.compile(r"^CHI_MP_|(LOG|TRACE|DUMP|ABFILE)$|_(DIAG|TEST|SHOW|FORCE)$|^CHI_TEST|^D1P_TEST|^PSX_TEST|_TEST_")
+
+
+# named like an aid but a product switch: PSX_C895_CALLTRACE=1 (#392) skips the call-trace bookkeeping nobody reads (speed)
+SHIPS = ("PSX_C895_CALLTRACE",)
 
 
 def never_ship_hits(keys) -> list:
     """the keys of `keys` that are test / review aids (NEVER list or NEVER_RE), sorted"""
-    return sorted(k for k in keys if k in NEVER or NEVER_RE.search(k))
+    return sorted(k for k in keys if k in NEVER or (NEVER_RE.search(k) and k not in SHIPS))
 # installer-owned: an installed copy always uses the C653 launcher (its first-run guide does the discs + Prepare); probe 60's
 # bats carried CHI_C653=0 only because of the remote-desktop black-window report (#219)
 INSTALLER_OWNED = ("CHI_C653", "CHI_C661")
@@ -58,11 +65,11 @@ EXTRA = {# 02.12. (#293): the easier first setup ships ON in the release (user: 
          "CHI_C763": "1", "CHI_C763_PAD": "1"}
 
 
-def render(probe: str) -> str:
-    d = json.load(open(PROBES, encoding="utf-8-sig"))
+def render(probe: str, entry: str = "") -> str:
+    d = json.load(open(entry or PROBES, encoding="utf-8-sig"))      # entry: a staged {name: entry} file before the probe is published
     if probe not in d:
         raise SystemExit("no probe %r in probes.json" % probe)
-    run = {k: v for k, v in (d[probe].get("run_env") or {}).items() if k not in INSTALLER_OWNED}
+    run = {k: v for k, v in (d[probe].get("run_env") or {}).items() if k not in INSTALLER_OWNED + DROP}
     run.update(EXTRA)
     bad = never_ship_hits(run) + [k for k in run if not (k.startswith("CHI_") or k.startswith("PSX_"))]
     if bad:
@@ -81,9 +88,10 @@ def render(probe: str) -> str:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--probe", default=DEFAULT_PROBE)
+    ap.add_argument("--entry", default="", help="staged probe entry file ({name: entry}) instead of probes.json")
     ap.add_argument("--check", action="store_true")
     a = ap.parse_args()
-    text = render(a.probe)
+    text = render(a.probe, a.entry)
     have = open(OUT, encoding="utf-8").read() if os.path.exists(OUT) else ""
     if a.check:
         print("defaults.env", "current" if have == text else "STALE")

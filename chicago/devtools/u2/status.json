@@ -27201,9 +27201,9 @@
     "pose"
    ],
    "done": true,
-   "last": "20261224-173221-u2_mission",
-   "runs": 43,
-   "when": "2026-12-24 17:33"
+   "last": "20261224-191311-u2_mission",
+   "runs": 44,
+   "when": "2026-12-24 19:14"
   },
   "matrix": {
    "load": "OK",
@@ -28166,6 +28166,28 @@
     "run": "20261224-173221-u2_mission",
     "tier": "functional",
     "when": "2026-12-24 17:33"
+   },
+   {
+    "aids": [
+     "IMMUNITY",
+     "INVINCIBILITY",
+     "door pose",
+     "pose"
+    ],
+    "bot": null,
+    "build": "devtest/infra412/build_p86c 959d8fb5",
+    "env": {
+     "CHI_U2_BRIDGES": "1",
+     "CHI_U2_CUTPED": "1",
+     "CHI_U2_CUTPLAY": "1",
+     "CHI_U2_FMV": "1",
+     "CHI_U2_XA": "1"
+    },
+    "menu": "1",
+    "pass": true,
+    "run": "20261224-191311-u2_mission",
+    "tier": "functional",
+    "when": "2026-12-24 19:14"
    }
   ],
   "state": "verified",
@@ -28204,7 +28226,7 @@
      "door pose",
      "pose"
     ],
-    "build": "devtest/infra412/build_p86 ff051e13",
+    "build": "devtest/infra412/build_p86c 959d8fb5",
     "env": {
      "CHI_U2_BRIDGES": "1",
      "CHI_U2_CUTPED": "1",
@@ -28213,8 +28235,8 @@
      "CHI_U2_XA": "1"
     },
     "pass": true,
-    "run": "20261224-173221-u2_mission",
-    "when": "2026-12-24 17:33"
+    "run": "20261224-191311-u2_mission",
+    "when": "2026-12-24 19:14"
    },
    "golden/fail-timer": {
     "pass": true,

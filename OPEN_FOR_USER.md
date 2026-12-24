@@ -6,7 +6,6 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 ## Decisions waiting for you
 
-- **Three save slot fixes into 0.6.0? (asked 24.12.)**: all ready and tested: 1) a Driver 2 city slot saved with the other Extra draw setting is refused with a message saying what to change (probes 84 + 85 load a broken city, Las Vegas freezes); 2) a slot saved in a car that is not the city's own loads after a restart; 3) such a car keeps its colour after Restart. Recommended: yes. The release files are then the second candidate, tested once more.
 
 - **Test games on your server (asked 23.12.)**: may a copy of the game with the Driver 1 and Driver 2 disc data go on your server PC, so tests run there too? Recommended: yes. Without it only builds run there.
 
@@ -18,8 +17,6 @@ Every section is ordered by impact: what changes the engine / the whole game mos
 
 
 ## Checks waiting for you
-- **Probe 85 'd2 cities 85' (published 24.12.)**: 1) Havana's secret base: walls there, car glides along them; 2) a Havana tunnel: normal grip, no constant rumble; 3) a night drive: other cars' light on the road, lane lines on curves and bridges. When you confirm it, it is released as 0.6.0.
-- **Laptop measurement 'Driver S0n (probe 85)'** (24.12., optional, not needed for the release): the run of 24.12. 12:04 was the older 'S0m (probe 84)' folder; it is complete and used. S0n has not been run yet. When convenient: plug in power, leave the lid open, double-click START HERE in the S0n folder once.
 - **Left over from probe 83**: Select Mission with another car.
 - **Controller plugged in while driving (C763), with probe 83**: plug a real controller in during a drive and steer. It works in our test with a simulated one.
 - **M11 check (08.12., optional)**: Miami story mission 'Bait for a Trap': does the last part ('Don't lose him' after the double-cross) finish when you play it? The test scripts can't drive that escort part (rammed lead car barely moves), so game vs script is undecided.
@@ -40,6 +37,7 @@ A white wedge from far headlights with Extra draw on was the cause. If lights st
 - Car names Strategy's research can't find (C157).
 
 ## Answered (latest first)
+- **24.12.**: probe 85 is good; 0.6.0 goes out with the three save slot fixes; probes 78-84 and the laptop measuring folders cleaned up (saves + snapshots archived in dev/).
 - 24.12. **Laptop measurement S0m (probe 84) done**: chases on the laptop run at 21-29 of 30 frames a second; the speed switches help Rio by roughly 5 %; the Chicago part is unusable (the screen was off or the lid closed). A better measurement comes with probe 85.
 - 23.12. **Probe 84 APPROVED** (slots after a restart, Thunderbird camera, RETURN TO FAULTS falling).
 - 23.12. **C231 screen shake APPROVED**: the one camera number for Rio's 1964 Thunderbird may change (exception to the 07.11. camera wish, this car only) -> on in the next probe (84).

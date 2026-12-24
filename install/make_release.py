@@ -195,7 +195,7 @@ def quiver_entries(app, version: str, defaults_env: bytes = None):
 
 
 # #391 24.12.: our work diary and the open questions are no use to a player and name private things (test server, folders)
-WORK_DOCS = ("WORKLOG.md", "OPEN_FOR_USER.md", "design/WORKLOG.md")
+WORK_DOCS = ("WORKLOG.md", "OPEN_FOR_USER.md", "ROADMAP.md", "design/WORKLOG.md")
 
 
 def repo_files(repo: str, worktree: bool):

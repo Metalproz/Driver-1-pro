@@ -143,7 +143,8 @@ static int      s_vol_dirty = 1;
 static int      s_needs_clear;
 
 #define OSD_IMG_W  ((OSD_PAD_X * 2 + OSD_MAX_CHARS * OSD_GLYPH_W) * OSD_SCALE)
-#define OSD_IMG_H  ((OSD_PAD_Y * 2 + OSD_GLYPH_H) * OSD_SCALE)
+#define OSD_LINE_H 10                   /* #413: a message may hold one line break */
+#define OSD_IMG_H  ((OSD_PAD_Y * 2 + OSD_GLYPH_H + OSD_LINE_H) * OSD_SCALE)
 static uint32_t s_img[OSD_IMG_W * OSD_IMG_H];
 static int      s_img_w;
 static int      s_img_h;
@@ -207,8 +208,10 @@ static int vol_visible(void) {
 static void rasterize_text(const char *msg) {
     int n = (int)strlen(msg);
     if (n > OSD_MAX_CHARS) n = OSD_MAX_CHARS;
-    s_img_w = (OSD_PAD_X * 2 + n * OSD_GLYPH_W) * OSD_SCALE;
-    s_img_h = (OSD_PAD_Y * 2 + OSD_GLYPH_H) * OSD_SCALE;
+    const char *nl = strchr(msg, '\n');
+    const int n1 = nl ? (int)(nl - msg) : n, n2 = nl ? n - n1 - 1 : 0;
+    s_img_w = (OSD_PAD_X * 2 + (n1 > n2 ? n1 : n2) * OSD_GLYPH_W) * OSD_SCALE;
+    s_img_h = (OSD_PAD_Y * 2 + OSD_GLYPH_H + (nl ? OSD_LINE_H : 0)) * OSD_SCALE;
     if (s_img_w < 1) s_img_w = 1;
     if (s_img_h < 1) s_img_h = 1;
     if (s_img_w > OSD_IMG_W) s_img_w = OSD_IMG_W;
@@ -219,14 +222,16 @@ static void rasterize_text(const char *msg) {
 
     for (int ci = 0; ci < n; ci++) {
         unsigned char ch = (unsigned char)msg[ci];
+        const int l2 = nl && ci > n1, cx = l2 ? ci - n1 - 1 : ci;
+        if (nl && ci == n1) continue;
         if (ch < 32 || ch > 126) ch = '?';
         const uint8_t *g = FONT8X8[ch - 32];
         for (int row = 0; row < OSD_GLYPH_H; row++) {
             uint8_t bits = g[row];
             for (int col = 0; col < OSD_GLYPH_W; col++) {
                 if (!(bits & (1u << col))) continue;
-                int x0 = (OSD_PAD_X + ci * OSD_GLYPH_W + col) * OSD_SCALE;
-                int y0 = (OSD_PAD_Y + row) * OSD_SCALE;
+                int x0 = (OSD_PAD_X + cx * OSD_GLYPH_W + col) * OSD_SCALE;
+                int y0 = (OSD_PAD_Y + (l2 ? OSD_LINE_H : 0) + row) * OSD_SCALE;
                 for (int dy = 0; dy < OSD_SCALE; dy++) {
                     for (int dx = 0; dx < OSD_SCALE; dx++) {
                         int x = x0 + dx, y = y0 + dy;

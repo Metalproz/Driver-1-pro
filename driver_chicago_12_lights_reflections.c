@@ -69,6 +69,7 @@ static void c616_sound_restore(void) {
     s_sx_player = psx_mod_read_word(0x8009683Cu) & 3u;
     fprintf(stdout, "driver.chicago: C616 car sound places taken from the loaded state (engine 0x%05X, special 0x%05X)\n", (unsigned)a1, (unsigned)sp);
 }
+static void c907_paint(void);                               /* #413 CHI_C907_PAINT: the loaded state's car paint */
 static void restore_vblank(void) {
     static uint32_t last_vb;
     uint32_t vb = psx_mod_read_word(0x80095250u);
@@ -87,7 +88,7 @@ static void restore_vblank(void) {
         fprintf(stdout, "driver.chicago: state restore seen (vblank %u -> %u): plugin caches re-derived\n",
                 (unsigned)last_vb, (unsigned)vb);
     }
-    if (c616_new(&g616p, 8)) { c616_pack_restore(); c616_sound_restore(); }
+    if (c616_new(&g616p, 8)) { c616_pack_restore(); c616_sound_restore(); c907_paint(); }
     last_vb = vb;
 }
 

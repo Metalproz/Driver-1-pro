@@ -1023,6 +1023,7 @@ static void post_load_probe_on_vblank(int turbo_active, int present_reached) {
  * longjmp). Clears present latches and forces the next vblank to show the
  * restored VRAM — including a blank if display was disabled in the snapshot. */
 static void savestate_input_guard_arm(void);
+extern "C" const char* psx_c466_reject_msg(void);
 extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) {
     char buf[192];
     const int disp = slot + 1;
@@ -1042,6 +1043,18 @@ extern "C" void psx_frontend_on_savestate_notify(int is_load, int slot, int ok) 
         else
             snprintf(buf, sizeof(buf), "Save failed slot %d: %s", disp,
                      savestate_last_status_detail());
+    }
+    if (is_load && !ok) {   /* #413 CHI_C907_XD: a refused slot says what to do; 63 characters fit, so without the prefix; two lines = 640 pixels are enough */
+        const char* xd = getenv("CHI_C907_XD");
+        const char* why = psx_c466_reject_msg();
+        if (xd && *xd == '1' && why && !strcmp(why, savestate_last_status_detail())) {
+            snprintf(buf, sizeof(buf), "%s", why);
+            char* cut = nullptr;
+            for (char* p = buf; *p && p - buf < 38; p++) if ((*p == '.' || *p == ',') && p[1] == ' ') cut = p + 1;
+            if (cut) *cut = '\n';
+            host_osd_push(buf, 6000);
+            return;
+        }
     }
     host_osd_push(buf, 2000);
 }

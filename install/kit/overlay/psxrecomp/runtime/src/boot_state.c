@@ -1033,7 +1033,7 @@ uint32_t psx_state_load_gen(void) { return s_state_load_gen; }
 void (*psx_state_loaded_cb)(void);
 /* driver_personal C907: a state whose guest-memory blocks do not match this session's is offered to the plugin, which may move
  * it (host copies of its sections) to this session's blocks. 1 = load the copies, 0 = refuse as before, -1 = refuse: another city,
- * -2 = refuse: MINIS / GIANT. A state of ANOTHER session whose block list matches is asked too (psx_c907_equal): 2 = load it as it is;
+ * -2 = refuse: MINIS / GIANT, -3 / -4 = refuse: saved with Extra draw on / off (#413). A state of ANOTHER session whose block list matches is asked too (psx_c907_equal): 2 = load it as it is;
  * equal sizes do not prove equal owners. This session's own states and rewind never come here. */
 int psx_c907_equal;
 int (*psx_c907_fit_cb)(const uint8_t* rec, uint32_t rec_len, uint8_t* sram, uint8_t* spad, uint8_t* cpu, uint32_t cpu_len,
@@ -1141,12 +1141,20 @@ int boot_state_load_buffer(const uint8_t* file, size_t file_len,
                     psx_c907_equal = psx_c466_layout_check(sc, (uint32_t)len, msg, sizeof msg);
                     if (psx_c907_equal && (!psx_c907_fit_cb || !c862_bs_on() || c907_own(cur, end, h.section_count))) break;
                     fit = c907_fit(cur, end, h.section_count, sc, (uint32_t)len, &c907);
-                    if (psx_c907_equal && fit != 1 && fit != -2) c907_free(&c907);   /* loads as it is, as before */
+                    if (psx_c907_equal && fit != 1 && fit > -2) c907_free(&c907);   /* loads as it is, as before */
                     else if (fit <= 0) {
                         c907_free(&c907);
                         if (fit < 0) snprintf(msg, sizeof msg, fit == -2 ? "C466: slot state refused - saved with the MINIS or GIANT cheat on; turn that cheat on first, then load"
                                                                          : "C466: slot state refused - saved in another city; enter that city first, then load");
-                        snprintf(s_c466_reject, sizeof s_c466_reject, "%s", msg);
+                        if (fit <= -3) snprintf(msg, sizeof msg, "C466: slot state refused - saved with Extra draw %s", fit == -3 ? "on" : "off");
+                        const char* xd = getenv("CHI_C907_XD");     /* #413: plain words on the screen (63 characters fit), the log keeps the C466 text */
+                        snprintf(s_c466_reject, sizeof s_c466_reject, "%s", !(xd && *xd == '1') ? msg
+                                 : fit == -4 ? "Slot saved with Extra draw off. Turn it off in Mods to load it."
+                                 : fit == -3 ? "Slot saved with Extra draw on. Turn it on in Mods to load it."
+                                 : fit == -2 ? "Slot saved with MINIS or GIANT on. Turn that on, then load it."
+                                 : fit == -1 ? "Slot is from another city. Start that city, then load it."
+                                 : strstr(msg, "layout record") ? "Slot not loaded: its file is damaged."
+                                 : "Slot not loaded. Restart the game, start its city or mission.");
                         fprintf(stderr, "boot_state: reject - %s\n", msg);
                         fprintf(stdout, "psxrecomp: %s\n", msg);
                         fflush(stdout);

@@ -365,7 +365,7 @@
    "upstream_sha256": "e4909ffacf32c41b574570828896dd75a3ffae0aeb3be9062e54a5c278b5e887"
   },
   "psxrecomp/runtime/src/boot_state.c": {
-   "sha256": "1ac300e5200b5e56b5c7d8ee62ab7756c57ef02fcb37c773335f5aa0438c7911",
+   "sha256": "da6d6bbdb4a179ca68d459182cea3234abbb407125b161a702b2450662298144",
    "upstream_sha256": "061826205eac1f472588054fc4c7dffc78368ac8f0cd327ec8fae74bb8346ab4"
   },
   "psxrecomp/runtime/src/cdrom.c": {
@@ -425,7 +425,7 @@
    "upstream_sha256": null
   },
   "psxrecomp/runtime/src/host_osd.c": {
-   "sha256": "c962cbd78b124f936207d36bc38233637dcb2663cf90ba7a32ee8855150fb30c",
+   "sha256": "09c9f8a1df61b25543680afcd3df10144cde3975240e33db51ba1bc1e4536663",
    "upstream_sha256": "2aef6d4fac948dfad58129eab037c6e3906515b4d8417b16cb7f354a475d94c8"
   },
   "psxrecomp/runtime/src/host_time.c": {
@@ -441,7 +441,7 @@
    "upstream_sha256": "f8827b47f49a2f66a634bdceb94e2a0fdcb68fc27dc7be3e1d90422d54a612bc"
   },
   "psxrecomp/runtime/src/main.cpp": {
-   "sha256": "4260df9583ec772c75c902a6cdff4e27fe00e89362f748f03a1cc8df12bcba39",
+   "sha256": "1e340295f25a65e705b0ef854442fb8a2afe95ee75fd519ae12eb795ce24aa4d",
    "upstream_sha256": "6fbc646292fc8d0c1e98f7eb5969fbf3af412e418ae540acbf17b9a10fbd4d5a"
   },
   "psxrecomp/runtime/src/memcard.c": {

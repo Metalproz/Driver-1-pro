@@ -22,7 +22,7 @@ def run(s):
         except Exception as x: row.append(str(x)[:30])
         if len(row) in (6, 20, 34): s.screenshot("foot%d" % len(row))
         time.sleep(1.0)
-    s.record("player type per second (2 = on foot, 1 = car)", detail=str(row[::3]) + " changes " + str([r for i, r in enumerate(row) if i == 0 or r[1:] != row[i - 1][1:]][:12])); q = [r[1] for r in row if isinstance(r, tuple)]
+    s.record("player type per second (2 = on foot, 1 = car)", detail=str(row[::3]) + " changes " + str([r for i, r in enumerate(row) if i == 0 or r[1:] != row[i - 1][1:]][:12])); q = [r[1] for r in row if isinstance(r, tuple) and r[0] > 1]      # frames 0 / 1: the level is still being set up (#413)
     s.check("M%d: Tanner stays on foot without a key" % n, q and set(q) <= {0, 2} and q[-1] == 2, str(sorted(set(q)))); s.screenshot("before_triangle")
     if E.get("TRI", "1") == "0": s.check("alive", s.alive(3.0)); return      # gates: getting in is m7func's part (here the parked car is out of reach)
     s.press("triangle", hold=0.4); ok = s.wait_for(lambda: U.status(s)["ptype"] == 1, 12, "in the car", fail=False); s.screenshot("after_triangle"); s.check("TRIANGLE: he gets in", ok, str(U.status(s)["ptype"]))

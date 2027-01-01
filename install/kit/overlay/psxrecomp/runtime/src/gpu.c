@@ -5230,6 +5230,53 @@ void gpu_ws_census_set(int on) { ws_census_on = on ? 1 : 0; }
 uint64_t gpu_ws_census_seq(void) { return ws_census_seq; }
 
 /* Execute a fully-collected GP0 command */
+/* C976 (#412, PSX_C976=1, default off): a broken picture list costs one picture, not the game.
+ * Before a list is sent it is walked once: every link must lead to a word in the game's RAM or in the polygon memory (Extra draw), every packet must be made of whole known commands, the list must end. One wrong
+ * link and nothing of it is sent: what stands behind it is leftovers, which used to fill the VRAM with rubbish for good (or stop the program: 'unknown command 0xF2'). The screen keeps the older picture, the next list is
+ * a new one. Commands that come on another way (CPU writes): an unknown one is ignored, as the real GPU does. PS1: not needed, the hardware ignores bad words */
+extern uint8_t *g_psx_ram;
+extern uint32_t psx_mod_gpu_dma_snapshot(const uint8_t **data);
+static int gp0_command_word_count(uint8_t opcode);
+static uint32_t c976_n, c976_lists;
+static int c976_on(void) { static int on = -1; if (on < 0) { const char *e = getenv("PSX_C976"); on = (e && *e == '1') ? 1 : 0; } return on; }
+static int c976_skip(uint32_t val) {
+    if (!c976_on()) return 0;
+    c976_n++;
+    if ((c976_n & (c976_n - 1u)) == 0u) { fprintf(stdout, "psxrecomp: C976 bad word %08X for the GPU ignored (%u so far)\n", (unsigned)val, (unsigned)c976_n); fflush(stdout); }
+    return 1;
+}
+static const uint8_t *c976_at(uint32_t a, uint32_t bytes, const uint8_t *big, uint32_t nbig) {
+    if (a + bytes <= 0x200000u) return g_psx_ram + a;
+    if (a >= 0x00F00000u && a - 0x00F00000u + bytes <= nbig) return big + (a - 0x00F00000u);
+    return NULL;
+}
+static uint32_t c976_w(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
+/* 0 = fine, else what is wrong with this packet */
+static const char *c976_packet(const uint8_t *p, uint32_t n) {
+    for (uint32_t i = 0; i < n;) {
+        uint32_t w = c976_w(p + 4u * i), op = w >> 24; int k = gp0_command_word_count((uint8_t)op);
+        if (k == 0 || (op >= 0xC0u && op <= 0xDFu)) return "no command";
+        if (k < 0) { uint32_t e = i + 3u; while (e < n && (c976_w(p + 4u * e) & 0xF000F000u) != 0x50005000u) e++; if (e >= n) return "a line without an end"; i = e + 1u; continue; }
+        if (i + (uint32_t)k > n) return "half a command";
+        if (op >= 0xA0u && op <= 0xBFu) { uint32_t d = c976_w(p + 4u * i + 8u), x = d & 0x3FFu, y = d >> 16 & 0x1FFu; x = x ? x : 0x400u; y = y ? y : 0x200u; k += (int)((x * y + 1u) / 2u); if (i + (uint32_t)k > n) return "half a picture"; }
+        i += (uint32_t)k;
+    }
+    return NULL;
+}
+/* how many links of this list are to be sent: 0x40000 = to its end (the walker's old limit), 0 = none of it. A list that runs in a circle but holds only good packets (the menus' wipe has one for a frame): once round */
+uint32_t gpu_ll_links(uint32_t start) {
+    if (!c976_on()) return 0x40000u;
+    const uint8_t *big = NULL; uint32_t nbig = psx_mod_gpu_dma_snapshot(&big), a = start & 0xFFFFFFu, n = 0, mark = 0xFFFFFFFFu, power = 1; const char *why = NULL;
+    for (;; n++) {
+        const uint8_t *p = (a & 3u) ? NULL : c976_at(a, 4u, big, nbig); if (!p) { why = "a link out of the memory"; break; }
+        if (a == mark) return n; if (n == power) { mark = a; power *= 2u; } if (n >= 0x40000u) return n;
+        uint32_t h = c976_w(p), len = h >> 24; if (len) { const uint8_t *q = c976_at(a + 4u, 4u * len, big, nbig); why = q ? c976_packet(q, len) : "a packet out of the memory"; if (why) break; }
+        a = h & 0xFFFFFFu; if (a == 0xFFFFFFu) return 0x40000u;
+    }
+    c976_lists++;
+    if ((c976_lists & (c976_lists - 1u)) == 0u) { fprintf(stdout, "psxrecomp: C976 a broken picture list left out: %s at %06X, link %u (%u lists so far)\n", why, (unsigned)a, (unsigned)n, (unsigned)c976_lists); fflush(stdout); }
+    return 0;
+}
 static void gp0_execute_command(void) {
     uint8_t opcode = (gp0_cmd_buf[0] >> 24) & 0xFF;
     gp0_opcode_count[opcode]++;
@@ -5435,7 +5482,7 @@ static void gp0_execute_command(void) {
             /* Any other command (drawing, VRAM-to-VRAM, etc.) is not yet
              * implemented. Fatal halt so we know exactly what's needed next,
              * with all rings queryable post-mortem. */
-            {
+            if (!c976_skip(gp0_cmd_buf[0])) {
                 static char reason[96];
                 snprintf(reason, sizeof(reason),
                          "GPU GP0 unimplemented command 0x%02X (word 0x%08X)",
@@ -5614,6 +5661,7 @@ static void gpu_write_gp0_body(uint32_t val) {
     uint8_t opcode = (val >> 24) & 0xFF;
     int word_count = gp0_command_word_count(opcode);
 
+    if (word_count == 0 && c976_skip(val)) return;
     if (word_count == 0) {
         /* Unknown command — fatal halt with rings queryable post-mortem */
         static char reason[96];

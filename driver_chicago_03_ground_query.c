@@ -1097,7 +1097,7 @@ static uint32_t redirect_spool_entries(void) {
     uint32_t hi = lo + MODEL_SPOOL_BYTES, n = 0;
     if (!lo)
         return 0;
-    for (uint32_t i = 0; i < MODEL_TABLE_ENTRIES; i++) {
+    for (uint32_t i = 0, c999n = c999_count(); i < c999n; i++) {
         uint32_t p = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * i) & 0x1FFFFFFFu;
         if (p >= lo && p < hi) {
             psx_mod_write_word(MODEL_TABLE_ADDR + 4u * i, s_empty_model);

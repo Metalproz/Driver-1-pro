@@ -87,6 +87,28 @@ static int row_city_override(void) {
 #define MODEL_TABLE_ADDR    0x80115600u   /* must match exe_patches.NEW_BASE (S4a: main RAM; the 8 KB mod block at
                                              0x9F000000 stays allocated so the other blocks keep their addresses) */
 #define MODEL_TABLE_ENTRIES 2048u
+/* C999 (Infrastructure #412, 31.12., a broken picture list on 'Havana: Plaza'): the model table
+ * (900 entries used by our loops) is only filled as far as the level has models; the Driver 2 MP maps have 367 / 637 / 491 / 687 (Chicago, Havana, Las Vegas, Rio),
+ * behind them stands what the memory held before. c236_flags clears bit 0x80 of the flags of all 900, c253_water_model takes the first 'water model' of 900 and
+ * c235_gates sets a bit of model 1204: with an entry like 0x40F0EEEF or 0x00F12E11 that write goes into Extra draw's polygon memory (a link or a
+ * length of the picture list broken; PSX_C852 lets these two through, their address part is a true one there), with others into the game's own
+ * memory. CHI_C849 (0.4.0, not set since probe 78) covered the first loop only. The same garbage could be
+ * drawn or be solid where a plug-in asks for a fixed model number (672 = Las Vegas' parked train, 1460 / 1238 foam, 1158 elevated train,
+ * u2e2_model_ok) and could be taken for a streamed model by the area loader's loops: same check there. The runtime's net against such writes is
+ * PSX_C999 (mod_runtime.cpp); g_psx_c999_step tells it that the game step runs. CHI_C999=1 (runtime, default OFF): an entry counts only below the level's own number of models (Driver 1's model block: number, then size + model each; model 0 stands 8 bytes behind the number) and only
+ * as a word-aligned address in the 2 MB. PS1 (M8): the same comparison in the same loops. */
+extern int g_psx_c999_step;                    /* mod_runtime.cpp: 1 = the physics part of the game step runs */
+static int c999_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C999"); v = e && *e == '1'; } return v; }
+static int c999_ram(uint32_t m) { return !(m & 3u) && ((m >> 24) == 0x80u || (m >> 24) == 0x00u) && (m & 0x00FFFFFFu) >= 0x10000u && (m & 0x00FFFFFFu) < 0x200000u; }
+static uint32_t c999_count(void) {              /* entries that may be used: the level's number of models; not to be had = the whole table */
+    uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR), n;
+    if (!c999_on() || !c999_ram(m)) return MODEL_TABLE_ENTRIES;
+    if (psx_mod_read_word(MODEL_TABLE_ADDR + 4u) != m + psx_mod_read_word(m - 4u) + 4u) return MODEL_TABLE_ENTRIES;     /* model 1 stands right behind model 0, else it is not the block (C604 hides the table deep in Havana's base) */
+    n = psx_mod_read_word(m - 8u);
+    return n && n <= MODEL_TABLE_ENTRIES ? n : MODEL_TABLE_ENTRIES;
+}
+static int c999_idx(uint32_t type) { return !c999_on() || type < c999_count(); }
+static int c999_real(uint32_t type, uint32_t mdl) { return !c999_on() || (c999_ram(mdl) && type < c999_count()); }
 #define CELL_OBJECTS_ADDR   0x9F002000u   /* must match exe_patches.CELL_OBJECTS_ADDR */
 #define CELL_OBJECTS_BYTES  (512u * 1024u)
 #define SEA_LEVEL_ADDR      0x80097888u   /* must match exe_patches.SEA_LEVEL_ADDR (S4a: RAM word gp+0x1118) */
@@ -736,7 +758,7 @@ static const int32_t c235_cross[8][8] = {      /* count, crossing positions alon
 #define C235_GATE 1204u                         /* D2 Chicago model GATE (only in sub-list level 100) */
 static void c235_gates(void) {                  /* GATE: shape flag 0x10 (no collision, CheckScenaryCollisions) */
     uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * C235_GATE);
-    if (!mdl || (mdl & 0x1FFFFFFFu) < 0x10000u) return;
+    if (!mdl || (mdl & 0x1FFFFFFFu) < 0x10000u || !c999_real(C235_GATE, mdl)) return;
     uint32_t f = psx_mod_read_half(mdl);
     if (!(f & 0x10u)) psx_mod_write_half(mdl, f | 0x10u);
 }

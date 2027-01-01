@@ -1714,7 +1714,21 @@ static void mod_bless(uint32_t address, uint32_t len) {
     if (phys + len <= 0x200000u) dirty_ram_text_bless(phys, memory_get_ram_ptr() + phys, len);
 }
 
+/* C999 (PSX_C999=1, runtime, default OFF): the net under every plugin write into Extra draw's polygon memory (0x00F00000, the big buffers): such a write
+ * is only good when it is drawing. Dropped and said in the log: an address that is not in the 0x00 / 0x80 / 0xA0 form or not on its own size's border (no pointer
+ * of ours, 0x40F0EEEF: garbage), and any write while the game step's physics part runs (g_psx_c999_step, set by the game plugin). Cost: one compare a write */
+extern "C" { int g_psx_c999_step = 0; }
+static int c999_net(uint32_t address, uint32_t width, uint32_t value) {
+    static int on = -1; static uint32_t n;
+    if (on < 0) { const char* e = std::getenv("PSX_C999"); on = e && *e == '1'; }
+    const uint32_t top = address >> 24;
+    if (!on || (!(address & (width - 1u)) && (top == 0x00u || top == 0x80u || top == 0xA0u) && !g_psx_c999_step)) return 0;
+    if (n++ < 40u || !(n & 1023u)) { std::fprintf(stdout, "psxrecomp: C999 a plugin write into the polygon memory dropped: %08X <- %08X (%u bytes, %s), %u so far\n", (unsigned)address, (unsigned)value, (unsigned)width, g_psx_c999_step ? "in the step" : "bad address", (unsigned)n); std::fflush(stdout); }
+    return 1;
+}
+#define C999_NET(w) if ((address & 0x1FF00000u) == 0x00F00000u && c999_net(address, w, value)) return
 extern "C" void psx_mod_write_byte(uint32_t address, uint8_t value) {
+    C999_NET(1u);
     c634_write(address, value, 1u);   /* C634 test aid */
     psx_write_byte(address, value);
     mod_bless(address, 1u);
@@ -1725,6 +1739,7 @@ extern "C" uint16_t psx_mod_read_half(uint32_t address) {
 }
 
 extern "C" void psx_mod_write_half(uint32_t address, uint16_t value) {
+    C999_NET(2u);
     c634_write(address, value, 2u);   /* C634 test aid */
     psx_write_half(address, value);
     mod_bless(address, 2u);
@@ -1735,6 +1750,7 @@ extern "C" uint32_t psx_mod_read_word(uint32_t address) {
 }
 
 extern "C" void psx_mod_write_word(uint32_t address, uint32_t value) {
+    C999_NET(4u);
     c634_write(address, value, 4u);   /* C634 test aid */
     psx_write_word(address, value);
     mod_bless(address, 4u);

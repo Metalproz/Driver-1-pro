@@ -432,9 +432,10 @@ static void c236_wheel(struct CPUState* cpu) {
 static int c849_on(void) { static int v = -1; if (v < 0) { const char* e = getenv("CHI_C849"); v = e && *e == '1'; } return v; }
 static void c236_flags(void) {
     int c849 = c849_on();
-    for (uint32_t t = 0; t < 900u; t++) {
+    uint32_t c999n = c999_count(); int c999 = c999_on();
+    for (uint32_t t = 0; t < 900u && t < c999n; t++) {
         uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * t);
-        if (!mdl || (mdl & 0x1FFFFFFFu) < 0x10000u) continue;
+        if (!mdl || (mdl & 0x1FFFFFFFu) < 0x10000u || (c999 && !c999_ram(mdl))) continue;
         if (c849 && ((mdl & 3u) || ((mdl >> 24) != 0x80u && (mdl >> 24) != 0x00u) || (mdl & 0x00FFFFFFu) >= 0x200000u))
             continue;                                    /* not a main-RAM model (the mod block's empty model has no flags) */
         uint32_t f0 = psx_mod_read_half(mdl), f2 = psx_mod_read_half(mdl + 2u);
@@ -465,7 +466,7 @@ static uint32_t c253_cell_addr(int32_t x, int32_t z) {
 }
 static void c253_water_flag(uint32_t type, int on) {   /* Driver 1's sea flag 0x80 of a water model (C236 clears it) */
     uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * type);
-    if (!mdl || (mdl & 0x1FFFFFFFu) < 0x10000u) return;
+    if (!mdl || (mdl & 0x1FFFFFFFu) < 0x10000u || !c999_real(type, mdl)) return;
     uint32_t f0 = psx_mod_read_half(mdl);
     uint32_t f1 = on ? (f0 | 0x80u) : (f0 & ~0x80u);
     if (f1 != f0) psx_mod_write_half(mdl, (uint16_t)f1);
@@ -480,7 +481,8 @@ static void c253_cell_restore(void) {
 }
 static uint32_t c253_water_model(void) {
     if (s_c253_wtype && c236_water_type(s_c253_wtype)) return s_c253_wtype;
-    for (uint32_t t = 1; t < 900u; t++) if (c236_water_type(t)) return s_c253_wtype = t;
+    uint32_t c999n = c999_count();
+    for (uint32_t t = 1; t < 900u && t < c999n; t++) if (c236_water_type(t)) return s_c253_wtype = t;
     return 0;
 }
 /* C515 (Infrastructure #171 18.11., user probe 54): at the start / end of a lift (< ~10 deg) a car on the deck dropped into

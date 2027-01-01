@@ -781,7 +781,8 @@ static void start_async_gpu_linked_list(void) {
      * packets to GP0. The event-driven walker below performs every guest-visible
      * header and payload read at its consumption boundary. */
     gpu_ws_prepass_linked_list(start_addr);
-    dma_gpu_ll_start(&gpu_linked_list, start_addr, 0x40000u);
+    { extern uint32_t gpu_ll_links(uint32_t start_addr);   /* C976 (#412): a broken list is not sent at all: it ends at once, the program goes on, the screen keeps the picture that is there */
+      dma_gpu_ll_start(&gpu_linked_list, start_addr, gpu_ll_links(start_addr)); }
     event_ring_record_aux(EV_DMA_SCHED, 2u, channels[2].chcr);
 }
 

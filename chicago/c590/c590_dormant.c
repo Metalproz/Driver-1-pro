@@ -38,7 +38,7 @@ static void c590_foam_frame(int city) {
     int k = s240_nextra - 1;                                /* the last extra record (Havana / Rio: no mission record in free roam) */
     uint32_t id = city == 1 ? 1460u : 1238u;
     uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * id), a = m & 0x1FFFFFFFu;
-    int ok = a >= 0x10000u && a < 0x200000u && psx_mod_read_half(m + 0xCu) != 0 && psx_mod_read_half(m + 0xCu) <= 120u;
+    int ok = a >= 0x10000u && a < 0x200000u && c999_real(id, m) && psx_mod_read_half(m + 0xCu) != 0 && psx_mod_read_half(m + 0xCu) <= 120u;
     if (s_u2_run && u2e2_records_wanted()) ok = 0;          /* a Driver 2 mission's own records (u2_events2.c) */
     static const int32_t pos[2][3] = { { 425555, 111, -452 }, { 200384, 256, 387424 } };   /* HavanaFerryData / RioFerryData events */
     const int32_t* p = pos[city == 1 ? 0 : 1];

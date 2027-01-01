@@ -48,7 +48,7 @@ static void u2_multicar(int ti) {
 }
 static uint32_t u2_lorry_model(void) {                  /* Driver 1's model 1196 when it is LORRY (144 vertices, collision) */
     uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * U2_LORRY), a = m & 0x1FFFFFFFu;
-    if (a < 0x10000u || a >= 0x200000u) return 0;
+    if (a < 0x10000u || a >= 0x200000u || !c999_real(U2_LORRY, m)) return 0;
     if (psx_mod_read_half(m + 0xCu) != 144u || !psx_mod_read_word(m + 0x20u)) return 0;
     return m;
 }

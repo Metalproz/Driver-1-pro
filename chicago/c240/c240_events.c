@@ -379,7 +379,7 @@ static int c240_textured(uint32_t mdl) {
 static void c240_write_trains(void) {
     double sc = (double)s_d2sf_scale / 65536.0;
     uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * C240_ELTRAIN);
-    int ok = mdl && (mdl & 0x1FFFFFFFu) >= 0x10000u && (mdl & 0x1FFFFFFFu) < 0x200000u && c240_textured(mdl);
+    int ok = mdl && (mdl & 0x1FFFFFFFu) >= 0x10000u && (mdl & 0x1FFFFFFFu) < 0x200000u && c999_real(C240_ELTRAIN, mdl) && c240_textured(mdl);
     static int ys = 0, ro = -1;
     if (!ys) { const char* e = getenv("CHI_C240_YSIGN"); ys = e && *e == '-' ? -1 : 1; }
     if (ro < 0) { const char* e = getenv("CHI_C240_ROT"); ro = e && *e ? atoi(e) & 4095 : 3072; }   /* D2 yaw -> Driver 1 +0x22 */
@@ -542,7 +542,7 @@ static int c512_on(void) {
 static void c512_frame(void) {
     if (!c512_on() || !s240_installed || u2e2_vegas_train_moving()) return;
     uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * 672u), a = m & 0x1FFFFFFFu;
-    int ok = a >= 0x10000u && a < 0x200000u && psx_mod_read_half(m + 0xCu) != 0 && psx_mod_read_half(m + 0xCu) <= 120u;
+    int ok = a >= 0x10000u && a < 0x200000u && c999_real(672u, m) && psx_mod_read_half(m + 0xCu) != 0 && psx_mod_read_half(m + 0xCu) <= 120u;
     static const int32_t pz[2] = { 975520, 792317 };
     int32_t x = (int32_t)(((int64_t)-68855 * s_d2sf_scale) >> 16) + s_d2sf_offx;
     int32_t y = (int32_t)(((int64_t)-734 * s_d2sf_scale) >> 16);
@@ -676,7 +676,7 @@ static int c580_find(int k, int32_t hx, int32_t hz) {      /* stand-in k (model 
     }
     if (found) {
         uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * 527u);
-        r->mdl = m; r->nv = (m & 0x1FFFFFFFu) >= 0x10000u && (m & 0x1FFFFFFFu) < 0x200000u ? psx_mod_read_half(m + 0xCu) : 0;
+        r->mdl = m; r->nv = c999_real(527u, m) && (m & 0x1FFFFFFFu) >= 0x10000u && (m & 0x1FFFFFFFu) < 0x200000u ? psx_mod_read_half(m + 0xCu) : 0;
     }
     r->ok = found;
     return found;

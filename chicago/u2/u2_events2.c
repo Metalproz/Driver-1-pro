@@ -537,7 +537,7 @@ typedef struct { uint32_t id, mdl, blk; } U2E2Coll;
 static U2E2Coll s_u2e2_coll[8];
 static void u2e2_nocoll(uint32_t id, int off) {
     uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * id), a = mdl & 0x1FFFFFFFu;
-    if (a < 0x10000u || a >= 0x200000u) return;
+    if (a < 0x10000u || a >= 0x200000u || !c999_real(id, mdl)) return;
     U2E2Coll* sl = NULL;
     for (int k = 0; k < 8; k++) if (s_u2e2_coll[k].id == id) { sl = &s_u2e2_coll[k]; break; }
     if (!sl) for (int k = 0; k < 8; k++) if (!s_u2e2_coll[k].id) { sl = &s_u2e2_coll[k]; sl->id = id; sl->blk = 0; break; }
@@ -606,7 +606,7 @@ static void u2e2_step_train(void) {
 }
 static uint32_t u2e2_model_ok(uint32_t id) {               /* a resident model pointer (or 0) */
     uint32_t m = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * id), a = m & 0x1FFFFFFFu;
-    if (a < 0x10000u || a >= 0x200000u || psx_mod_read_half(m + 0xCu) == 0 || psx_mod_read_half(m + 0xCu) > 120u) return 0;
+    if (a < 0x10000u || a >= 0x200000u || !c999_real(id, m) || psx_mod_read_half(m + 0xCu) == 0 || psx_mod_read_half(m + 0xCu) > 120u) return 0;
     return m;
 }
 /* Tanner touching a carriage (its box: TRAIN's collision box 985 x 4831 D1, centred) = killed (objcoll.c pad != 0) */

@@ -373,7 +373,7 @@
    "upstream_sha256": "1b96c4a51d591551f8bb824bd4287cd13b75af4355b45af3e8e9ac83cb41f90e"
   },
   "psxrecomp/runtime/src/crash_trace.c": {
-   "sha256": "a45b84558a6a3a4b1e4cf484f834ab28279f318ded6da063e2368a8d0fce3211",
+   "sha256": "eeaa2726ee175252968d62281aed78f05deed3adfba28264f68b2ad22dcb3c5b",
    "upstream_sha256": "23bb9d5a917d846b2eebdeaae2d975ce0dcda78c922c0c8d70f4c201690c081c"
   },
   "psxrecomp/runtime/src/debug_server.c": {
@@ -385,7 +385,7 @@
    "upstream_sha256": "599291ca322c4cad6a5842861b1683033bf8115eca217f41bb37c0c732a44cca"
   },
   "psxrecomp/runtime/src/dma.c": {
-   "sha256": "6a4ef8bedec8d83ea462377b87ab4d8ec5b1c429fabd08021245329ef3f5f113",
+   "sha256": "8f2e992039c4922286657af8313a29289c713644a9e3acd4ad5a8e66b4417036",
    "upstream_sha256": "e7ce676c7a30823caf90208f2c25079497d796d369f1b9268bcb62ca8063b46c"
   },
   "psxrecomp/runtime/src/frame_pacing.c": {
@@ -397,7 +397,7 @@
    "upstream_sha256": "8b238b11517d05910c1a7c0ffa4b36f63ba085deb89686311268d4c8bfdba2a8"
   },
   "psxrecomp/runtime/src/gpu.c": {
-   "sha256": "52520583e112c6f8b2b9f119fb5e442371d77f6087f96002c20afccee8796734",
+   "sha256": "66292eac60399845c806a5dfe342d9274d59ceee9f06d76ce97f147e8ad7eaef",
    "upstream_sha256": "fa74dd064d6ac235c9cb53c1af99ba5ba2d47272ededd796337059a842f8036d"
   },
   "psxrecomp/runtime/src/gpu_gl_renderer.c": {
@@ -417,7 +417,7 @@
    "upstream_sha256": null
   },
   "psxrecomp/runtime/src/gpu_vk_renderer.c": {
-   "sha256": "e5337579ae9b65406e3073a11f17bbd3ca2bc97701f5298143fd2d3e286216dc",
+   "sha256": "f9f5eb45b319b2cf50976b485d7d1c30d0c6246920f9e137987af82f2c0eb9cb",
    "upstream_sha256": "373e792719571a84e6faea67e3cb7808b077818011bbf4fc77e9eed9b982cd06"
   },
   "psxrecomp/runtime/src/host_c201.c": {
@@ -465,7 +465,7 @@
    "upstream_sha256": "8e6e39ce285b9ba1e15cb7969c77b5d7e4fe5579549dd87f75e145e96abf4712"
   },
   "psxrecomp/runtime/src/mod_runtime.cpp": {
-   "sha256": "4d229dbdfe4087ec84588fab205f61f94fd0816dfa2045f03497bed0a3408b58",
+   "sha256": "62e6676330232bba88951722d2db9a70d798ac928d9fa84ecca1e50d7dc5f6e9",
    "upstream_sha256": "775fcc8bcf35a1ea23f4e3deb8b3329182d5bd6ecb03e06986a79e4d61200652"
   },
   "psxrecomp/runtime/src/parity_trace.c": {

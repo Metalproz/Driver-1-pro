@@ -669,7 +669,7 @@ static void c686_pre(int d2city);
 /* C129 phase 3 runs at GlobalTimeStep's entry (after Driver 1's AI dispatcher and its spawns, before the physics): Driver 1's
  * FUN_80013D88 clears every AI car's thrust (+0xF0) before its state test, so the controls must be written after it */
 static void c129_timestep_entry(struct CPUState* cpu, uint32_t address) {
-    (void)cpu; (void)address;
+    (void)cpu; (void)address; g_psx_c999_step = 1;       /* C999: the net of the runtime (PSX_C999) */
     c718_pre_entry(cpu, address);                        /* C718 (#266): car 0 before StepCars (one hook per address, C270) */
     {   /* #119 C376 guard (log only, PSX_C374_DIAG=1): GlobalTimeStep must never start on intr.c's handler stack 0x80093310..0x80094378 */
         static int s_c376_n = 0;
@@ -733,7 +733,7 @@ static void c129_timestep_entry(struct CPUState* cpu, uint32_t address) {
 static void u2_post_physics(void);                        /* C268 #79 (chicago/u2/u2_plugin.c): the chase stream car */
 static void c796d_post(void);                             /* C796 (a) (#318, chicago/u2/u2_c796d.c): Driver 2's physics on Rio's M35 ship (CHI_C796_D2PHYS) */
 static void c129_post_physics_entry(struct CPUState* cpu, uint32_t address) {
-    (void)cpu; (void)address;
+    (void)cpu; (void)address; g_psx_c999_step = 0;
     c796d_post();                                        /* C796 (a) (#318): first - the sim's state over Driver 1's step (CHI_C796_D2PHYS) */
     c718_post_entry(cpu, address);                       /* C718 (#266): Driver 2 gears for a Driver 2 car (first: right after StepCars) */
     c787_post_physics();                                 /* C787 (#305): Driver 2 burnout words for a Driver 2 car (CHI_C787) + log aid */

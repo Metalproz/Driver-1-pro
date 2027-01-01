@@ -935,6 +935,8 @@ void psx_fatal_halt(const char *reason) {
       extern void debug_server_get_status(int *listening, int *port, int *error);
       debug_server_get_status(&listening, &port, &err);
       if (!listening) { psx_c812_crash_notice(g_psx_fatal_reason, NULL); exit(1); }   /* C812 (#331) */
+      { const char *e = getenv("PSX_C976");   /* C976 (#412): a player's game listens too (the dump keys): it stood still for ever without a word. The dumps are written: say it and end. Test copies go on serving */
+        if (e && *e == '1' && !psx_c811_quiet()) { psx_c812_crash_notice(g_psx_fatal_reason, NULL); exit(1); } }
       extern void debug_server_poll(void);
       fprintf(stderr,
               "FATAL: %s — emulation halted; TCP debug server stays live "

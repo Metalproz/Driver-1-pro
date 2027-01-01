@@ -111,7 +111,7 @@ static int c876_force(struct CPUState* cpu, int32_t x, int32_t y, int32_t z, int
     psx_mod_write_word(C876_B + 4u, psx_mod_read_word(SURF_PTRS + 4u * type)); psx_mod_write_word(C876_B + 8u, 0u); psx_mod_write_word(C876_B, type + 1u);
     psx_mod_write_word(SURF_PTRS + 4u * type, s_c876_mem);
     uint32_t mdl = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * type);
-    if (mdl && (mdl & 0x1FFFFFFFu) >= 0x10000u && (mdl & 0x1FFFFFFFu) < 0x200000u) {
+    if (mdl && (mdl & 0x1FFFFFFFu) >= 0x10000u && (mdl & 0x1FFFFFFFu) < 0x200000u && c999_real(type, mdl)) {
         uint32_t f = psx_mod_read_word(mdl);                    /* flags 0x80 = sea branch, flags2 0x4000 = waves */
         if (f & 0x40000080u) { psx_mod_write_word(C876_B + 8u, mdl); psx_mod_write_word(C876_B + 12u, f); psx_mod_write_word(mdl, f & ~0x40000080u); }
     }

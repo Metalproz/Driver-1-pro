@@ -88,7 +88,7 @@ static void area_switch_guard_vblank_inner(void) {
     uint32_t area = psx_mod_read_word(CURRENT_AREA);
     uint32_t spool = psx_mod_read_word(MODEL_SPOOL_BUFFER) & 0x1FFFFFFFu;
     /* placeholders: a main-RAM model (not streamed) preceded by a zero size */
-    for (uint32_t i = 0; i < MODEL_TABLE_ENTRIES; i++) {
+    for (uint32_t i = 0, c999n = c999_count(); i < c999n; i++) {
         uint32_t p = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * i) & 0x1FFFFFFFu;
         if (p < 0x10000u || p >= 0x200000u || (spool && p >= spool && p < spool + MODEL_SPOOL_BYTES))
             continue;
@@ -162,7 +162,7 @@ static uint32_t carry_spool_models(void) {
     enum { CARRY_MAX = 2048 };
     static uint32_t src_lo[CARRY_MAX], src_sz[CARRY_MAX], dst_of[CARRY_MAX], ent[CARRY_MAX];
     uint32_t m = 0;
-    for (uint32_t i = 0; i < MODEL_TABLE_ENTRIES && m < CARRY_MAX; i++) {
+    for (uint32_t i = 0, c999n = c999_count(); i < c999n && m < CARRY_MAX; i++) {
         uint32_t p = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * i) & 0x1FFFFFFFu;
         if (p < lo || p >= hi)
             continue;
@@ -205,7 +205,7 @@ static void carry_release(void) {
     if (!s_carry || !s_carry_n)
         return;
     uint32_t n = 0;
-    for (uint32_t i = 0; i < MODEL_TABLE_ENTRIES; i++) {
+    for (uint32_t i = 0, c999n = c999_count(); i < c999n; i++) {
         uint32_t p = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * i);
         if (p >= s_carry && p < s_carry + s_carry_cap) {
             psx_mod_write_word(MODEL_TABLE_ADDR + 4u * i, s_empty_model);
@@ -232,7 +232,7 @@ static void c616_carry_restore(void) {
         if (cap < 0x1000u) base = 0u;
     }
     if (base && chicago_active())
-        for (uint32_t i = 0; i < MODEL_TABLE_ENTRIES; i++) {
+        for (uint32_t i = 0, c999n = c999_count(); i < c999n; i++) {
             uint32_t p = psx_mod_read_word(MODEL_TABLE_ADDR + 4u * i);
             if (p >= base && p < base + cap) n++;
         }

@@ -62,7 +62,9 @@ EXTRA = {# 02.12. (#293): the easier first setup ships ON in the release (user: 
          # OFF in the release even though probe 77's run_env has it ON (inert without the tracks; explicit for clarity)
          "CHI_C832": "1", "CHI_C837": "0",
          # C763 (#405; user 02.12. / 03.12.): new players start with settings chosen by PC strength
-         "CHI_C763": "1", "CHI_C763_PAD": "1"}
+         "CHI_C763": "1", "CHI_C763_PAD": "1",
+         # 0.6.1 (#412): 0.6.0 plus three safety fixes: Extra draw writing into wrong memory on the Driver 2 multiplayer maps (C999), a broken picture list costs one picture (C976), graphics faults (C1010)
+         "CHI_C999": "1", "PSX_C999": "1", "PSX_C976": "1", "PSX_C1010": "1"}
 
 
 def render(probe: str, entry: str = "") -> str:

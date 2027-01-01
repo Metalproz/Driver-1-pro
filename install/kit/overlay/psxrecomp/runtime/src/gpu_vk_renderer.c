@@ -352,6 +352,35 @@ static VkCommandBuffer  s_cmd[VK_FRAMES];
 static VkSemaphore      s_sem_acquire[VK_FRAMES];
 static VkSemaphore      s_sem_render[VK_FRAMES];
 static VkFence          s_fence[VK_FRAMES];
+/* driver_personal C1010 (Infrastructure #412, 31.12.; a PC stopped with a graphics card hang and a blue screen while the
+ * game ran on Vulkan; that this renderer caused it is NOT proven). PSX_C1010=1 (default off), three rules of Vulkan kept strictly:
+ *  1. the semaphore a present waits for belongs to the swapchain picture, not to the frame slot (the slot's fence says nothing
+ *     about the present, so the old one could be signalled again while the window system still waited for it);
+ *  2. every submit / present / wait / acquire answer is looked at, no wait is endless: an error, or 20 s without an answer, is
+ *     one line in the log, then this renderer stands still (C818's message; the game goes on, a restart brings the picture back);
+ *  3. one submission paints at most PSX_C1010_MPX million rendered pixels (default 256): more is cut into several submissions in
+ *     the same order, nothing is left out. PSX_C1010_LOG=1: the most per submission and per picture, once a second.
+ * Test aid PSX_C1010_TEST=<call> with C818's PSX_C818_LOST_TEST=<file>: once the file exists that call answers 'device lost'
+ * (work, submit, present, acquire, fence, idle), 'hang' = no wait ever ends, 'surface' = the
+ * window's surface is lost once, 'slow' = one present takes 3 s (the game must go on with pictures after both); PSX_C1010_ABFILE=<file>: off while the file
+ * exists (A/B in one session). Host-only (M8: the PS1 has none of this). */
+static int s_c1010_off;
+static int c1010_on(void) {
+    static int on = -1;
+    if (s_c1010_off) return 0;
+    if (on < 0) { const char *e = getenv("PSX_C1010"); on = (e && *e == '1') ? 1 : 0; if (on) fprintf(stdout, "vulkan: C1010 sync checks on\n"); }
+    return on;
+}
+static VkSemaphore      s_sem_img[8];      /* one per swapchain picture (s_sc_images) */
+static VkFence          s_c1010_fence;     /* 'the queue is empty', waited in slices */
+static VkCommandBuffer  s_c1010_sink;      /* what is still recorded after a stop goes here; never submitted */
+static int              s_c1010_surf;      /* 1 = the window's surface is lost, 2 = a try to make it anew failed */
+static int              s_c1010_dead;      /* 1 = nothing is submitted or waited for any more */
+static struct { double sub, pic, max_sub, max_pic; uint32_t splits, all; uint64_t t; } s_c1010;   /* native pixels */
+static double           s_c1010_batch;     /* of the open batch, not yet recorded */
+static void c1010_idle(const char *where);
+static void c1010_wait_fence(VkFence f, const char *where);
+static int  c1010_check(VkResult res, const char *where);
 static uint32_t         s_frame_idx;
 
 /* GPU-authoritative VRAM image + CPU mirror. */
@@ -806,18 +835,27 @@ static VkCommandBuffer c761_take(void) {
     ai.commandBufferCount = 1;
     VkCommandBuffer cb;
     s_c761.begin++;
+    if (s_c1010_dead) goto sink;
     if (c761_on()) {
         if (s_c761_cur[i] >= C761_MAX) {     /* every one of them is submitted (s_work_cb is empty here) */
             s_c761.full++;
+            if (c1010_on()) c1010_idle("command buffers"); else
             p_vkQueueWaitIdle(s_queue);
+            if (s_c1010_dead) goto sink;
             c761_reset_pool(i);
         }
         if (s_c761_cur[i] < s_c761_have[i]) return s_c761_cb[i][s_c761_cur[i]++];
     }
-    if (p_vkAllocateCommandBuffers(s_dev, &ai, &cb) != VK_SUCCESS) return VK_NULL_HANDLE;
+    {
+        const VkResult ar = p_vkAllocateCommandBuffers(s_dev, &ai, &cb);
+        if (ar != VK_SUCCESS) { if (!c1010_on() || c1010_check(ar, "command buffer")) return VK_NULL_HANDLE; goto sink; }
+    }
     s_c761.alloc++; s_c761.total++;
     if (c761_on()) { s_c761_cb[i][s_c761_have[i]++] = cb; s_c761_cur[i] = s_c761_have[i]; }
     return cb;
+sink:   /* C1010 */
+    if (s_c1010_sink) p_vkResetCommandBuffer(s_c1010_sink, 0);
+    return s_c1010_sink;
 }
 static void c761_log_tick(void) {
     const uint64_t now = SDL_GetPerformanceCounter(), f = SDL_GetPerformanceFrequency();
@@ -890,12 +928,18 @@ static void end_oneshot(VkCommandBuffer cb) {
 static void flush_work(void) {
     if (!s_work_cb) return;
     c225_pass_close();
+    if (s_c1010_dead) { p_vkEndCommandBuffer(s_work_cb); s_work_cb = VK_NULL_HANDLE; return; }   /* C1010 */
     p_vkEndCommandBuffer(s_work_cb);
     VkSubmitInfo si = { VK_STRUCTURE_TYPE_SUBMIT_INFO };
     si.commandBufferCount = 1;
     si.pCommandBuffers = &s_work_cb;
     uint64_t wsub_start = SDL_GetPerformanceCounter();
-    p_vkQueueSubmit(s_queue, 1, &si, VK_NULL_HANDLE);
+    {
+        const VkResult wr = p_vkQueueSubmit(s_queue, 1, &si, VK_NULL_HANDLE);
+        if (c1010_on()) c1010_check(wr, "work");
+        if (s_c1010.sub > s_c1010.max_sub) s_c1010.max_sub = s_c1010.sub;
+        s_c1010.sub = 0.0;
+    }
     c647_note(C647_K_WSUB, perf_elapsed_us(wsub_start));   /* C647 (#220) */
     s_perf_cur.submits++;
     s_work_cb = VK_NULL_HANDLE;
@@ -917,13 +961,14 @@ static void vk_gpu_sync_internal(void) {
     flush_work();
     if (s_work_pending) {
         uint64_t wait_start = SDL_GetPerformanceCounter();
+        if (c1010_on()) c1010_idle("sync"); else
         p_vkQueueWaitIdle(s_queue);
         s_perf_cur.wait_us += perf_elapsed_us(wait_start);
         c647_note(C647_K_WAIT, perf_elapsed_us(wait_start));   /* C647 (#220) */
         /* RELEASE_RESOURCES returns the pool's memory; the buffer OBJECTS stay
          * allocated after any reset (C761: begin_oneshot reuses them). */
         for (int i = 0; i < 2; i++)   /* C205 item 3: both epoch pools (queue idle) */
-            if (s_work_pools[i] && (s_wp_used[i] || i == s_wp))
+            if (!s_c1010_dead && s_work_pools[i] && (s_wp_used[i] || i == s_wp))
                 c761_reset_pool(i);
         s_wp_used[0] = s_wp_used[1] = 0;
         s_wp_busy[0] = s_wp_busy[1] = 0;
@@ -959,6 +1004,7 @@ static void c205_pool_wait(int i) {
         uint32_t f = s_wp_fence[i];
         if (s_fence_gen[f] == s_wp_gen[i]) {     /* else that fence was waited before its reuse: already done */
             uint64_t t0 = SDL_GetPerformanceCounter();
+            if (c1010_on()) c1010_wait_fence(s_fence[f], "picture"); else
             p_vkWaitForFences(s_dev, 1, &s_fence[f], VK_TRUE, UINT64_MAX);
             s_perf_cur.wait_us += perf_elapsed_us(t0);
             c647_note(C647_K_WAIT, perf_elapsed_us(t0));   /* C647 (#220) */
@@ -967,7 +1013,7 @@ static void c205_pool_wait(int i) {
         if (s_wp_seq_end[i] > s_seq_done) s_seq_done = s_wp_seq_end[i];   /* C205 item 6 */
     }
     if (s_wp_used[i]) {
-        c761_reset_pool(i);
+        if (!s_c1010_dead) c761_reset_pool(i);
         s_wp_used[i] = 0;
     }
     int n = 0;
@@ -1203,10 +1249,12 @@ static VkPresentModeKHR choose_present_mode(void) {
 
 static int create_swapchain(void) {
     VkSurfaceCapabilitiesKHR caps;
-    p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps);
+    const VkResult c1010_cr = p_vkGetPhysicalDeviceSurfaceCapabilitiesKHR(s_phys, s_surface, &caps);
+    if (c1010_on() && c1010_cr != VK_SUCCESS) { if (s_c1010_surf != 2) s_c1010_surf = 1; return 0; }   /* C1010: caps holds nothing */
 
     uint32_t fn = 0;
     p_vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fn, NULL);
+    if (c1010_on() && !fn) { if (s_c1010_surf != 2) s_c1010_surf = 1; return 0; }
     if (fn > 16) fn = 16;
     VkSurfaceFormatKHR fmts[16];
     p_vkGetPhysicalDeviceSurfaceFormatsKHR(s_phys, s_surface, &fn, fmts);
@@ -1274,6 +1322,7 @@ static int create_swapchain(void) {
     }
     if (p_vkCreateSwapchainKHR(s_dev, &ci, NULL, &s_swapchain) != VK_SUCCESS) {
         s_swapchain = VK_NULL_HANDLE;   /* C818: never acquire on what a failed create left behind */
+        if (c1010_on() && s_surface) { if (s_c1010_surf != 2) s_c1010_surf = 1; return 0; }
         return vk_die("vkCreateSwapchainKHR failed");
     }
     if (s_c818_paused) fprintf(stdout, "psxrecomp: vulkan: swapchain recreated %ux%u: presents resumed (C818)\n", ext.width, ext.height), fflush(stdout);
@@ -1308,6 +1357,14 @@ static int create_sync(void) {
             p_vkCreateSemaphore(s_dev, &si, NULL, &s_sem_render[i]) != VK_SUCCESS ||
             p_vkCreateFence(s_dev, &fi, NULL, &s_fence[i]) != VK_SUCCESS)
             return vk_die("sync object creation failed");
+    }
+    if (c1010_on()) {
+        VkFenceCreateInfo nf = { VK_STRUCTURE_TYPE_FENCE_CREATE_INFO };
+        ai.commandBufferCount = 1;
+        int bad = p_vkCreateFence(s_dev, &nf, NULL, &s_c1010_fence) != VK_SUCCESS || p_vkAllocateCommandBuffers(s_dev, &ai, &s_c1010_sink) != VK_SUCCESS;
+        for (int i = 0; i < 8; i++) bad |= p_vkCreateSemaphore(s_dev, &si, NULL, &s_sem_img[i]) != VK_SUCCESS;
+        if (bad) return vk_die("sync object creation failed (C1010)");
+        s_c1010_dead = 0;
     }
     return 1;
 }
@@ -1457,7 +1514,7 @@ static int create_render_targets(void) {
                     VK_IMAGE_ASPECT_COLOR_BIT, &s_raw_img, &s_raw_mem, &s_raw_view)) return 0;
     s_ds_format = choose_ds_format();
     if (!make_image(s_ds_format, VRAM_W * S, VRAM_H * S,
-                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT,
+                    VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | (c1010_on() ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0u),   /* C1010: it is cleared with a transfer command below */
                     c648_cover_on() ? (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT) : VK_IMAGE_ASPECT_STENCIL_BIT,
                     &s_ds_img, &s_ds_mem, &s_ds_view)) return 0;
     if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, VRAM_W * S, VRAM_H * S,
@@ -2058,6 +2115,7 @@ void vk_renderer_shutdown(void) {
     GR_FENCE(C205_S_N);   /* C225: the GPU worker (ours) finished every queued call */
     if (!s_dev) return;
     gr_worker_stop("renderer shutdown");   /* C205 item 1: no backend call in flight while the device goes */
+    if (s_c1010_dead) { s_dev = VK_NULL_HANDLE; s_ctx_ok = 0; return; }   /* C1010: nothing may be waited for or freed; the end of the program does it */
     p_vkDeviceWaitIdle(s_dev);
 #if defined(PSX_HAVE_VK_BEETLE)
     if (vkbeetle_requested()) { vkbeetle_shutdown(); s_beetle_on = 0; }
@@ -2126,6 +2184,9 @@ void vk_renderer_shutdown(void) {
     s_work_pool = VK_NULL_HANDLE;
     c761_forget();   /* C761 (#289): freed with their pools */
     s_wp_used[0] = s_wp_used[1] = s_wp_busy[0] = s_wp_busy[1] = 0; s_prev_live = 0; s_pending_n = 0;
+    for (int i = 0; i < 8; i++) if (s_sem_img[i]) { p_vkDestroySemaphore(s_dev, s_sem_img[i], NULL); s_sem_img[i] = VK_NULL_HANDLE; }   /* C1010 */
+    if (s_c1010_fence) { p_vkDestroyFence(s_dev, s_c1010_fence, NULL); s_c1010_fence = VK_NULL_HANDLE; }
+    s_c1010_sink = VK_NULL_HANDLE;
     if (s_cmd_pool) p_vkDestroyCommandPool(s_dev, s_cmd_pool, NULL);
     vk_pcache_save();   /* C205 item 2 */
     if (s_pcache) { p_vkDestroyPipelineCache(s_dev, s_pcache, NULL); s_pcache = VK_NULL_HANDLE; }
@@ -2171,12 +2232,120 @@ static VkResult c818_test_lost(VkResult r) {   /* PSX_C818_LOST_TEST=<file>: a p
     fclose(f);
     return VK_ERROR_DEVICE_LOST;
 }
+/* C1010: this call's answer; 1 = fine. Anything else stops the renderer: a fence whose submission failed is never signalled, and
+ * the old code would wait for it for ever */
+static void c1010_stop(const char *where, int code) {
+    if (s_c1010_dead) return;
+    s_c1010_dead = 1; s_ready = 0;                             /* no more drawing: every drawing call asks s_ready */
+    if (code != VK_ERROR_DEVICE_LOST) fprintf(stdout, "psxrecomp: vulkan: C1010 the graphics card %s (%s, answer %d)\n", code == VK_TIMEOUT ? "gave no answer for 20 s" : "refused a call", where, code);
+    c818_device_lost(where);
+}
+static const char *c1010_test(void) {
+    static int on = -1; static const char *what, *path;
+    if (on < 0) { what = getenv("PSX_C1010_TEST"); path = getenv("PSX_C818_LOST_TEST"); on = what && *what && path && *path; }
+    if (!on) return "";
+    FILE *f = fopen(path, "rb"); if (!f) return "";
+    fclose(f); return what;
+}
+static int c1010_once(const char *what) {                      /* test aid: once each time the file appears */
+    static int was; const char *t = c1010_test(); const int on = !strcmp(t, what);
+    if (!*t) was = 0;
+    if (!on || was) return 0;
+    return was = 1;
+}
+static int c1010_check(VkResult res, const char *where) {
+    if (!strcmp(c1010_test(), where)) res = VK_ERROR_DEVICE_LOST;
+    if (res >= VK_SUCCESS) return 1;
+    c1010_stop(where, (int)res);
+    return 0;
+}
+static void c1010_wait_fence(VkFence f, const char *where) {
+    if (s_c1010_dead) return;
+    const char *t = c1010_test(); const int hang = !strcmp(t, "hang");
+    if (!strcmp(t, "fence")) { c1010_stop(where, VK_ERROR_DEVICE_LOST); return; }
+    for (int i = 0; i < 20; i++) {                             /* slices: a PC that slept in between counts one of them */
+        VkResult res = VK_TIMEOUT;
+        if (hang) SDL_Delay(1000); else res = p_vkWaitForFences(s_dev, 1, &f, VK_TRUE, 1000000000ull);
+        if (res == VK_SUCCESS) return;
+        if (res != VK_TIMEOUT) { c1010_stop(where, (int)res); return; }
+    }
+    c1010_stop(where, VK_TIMEOUT);
+}
+static void c1010_idle(const char *where) {                    /* vkQueueWaitIdle with an end: a fence covers everything submitted before it */
+    if (s_c1010_dead) return;
+    if (!c1010_check(p_vkResetFences(s_dev, 1, &s_c1010_fence), where)) return;
+    if (!c1010_check(p_vkQueueSubmit(s_queue, 0, NULL, s_c1010_fence), !strcmp(c1010_test(), "idle") ? "idle" : where)) return;
+    c1010_wait_fence(s_c1010_fence, where);
+}
+static void c1010_device_idle(const char *where) {
+    if (!c1010_on()) { p_vkDeviceWaitIdle(s_dev); return; }
+    c1010_idle(where);
+    if (!s_c1010_dead) c1010_check(p_vkDeviceWaitIdle(s_dev), where);
+}
+/* 3. painted area. px = native pixels painted; the internal scale comes in at the comparison */
+static double c1010_limit(void) {
+    static double mpx = -1.0;
+    if (mpx < 0.0) { const char *e = getenv("PSX_C1010_MPX"); mpx = (e && *e) ? atof(e) : 256.0; if (!(mpx >= 1.0)) mpx = 256.0; }
+    return mpx * 1e6 / ((double)s_scale * s_scale);
+}
+static double c1010_tri(float ax, float ay, float bx, float by, float cx, float cy) {
+    double a = fabs((double)(bx - ax) * (cy - ay) - (double)(cx - ax) * (by - ay)) * 0.5, m = (double)(s_da_x2 - s_da_x1 + 1) * (s_da_y2 - s_da_y1 + 1);
+    return a < m ? a : m > 0.0 ? m : 0.0;
+}
+/* after an operation was recorded: count it, and submit what there is once it is enough (no wait, the order stays) */
+static void c1010_painted(double px) {
+    if (!c1010_on() || s_c1010_dead) return;
+    s_c1010.sub += px; s_c1010.pic += px;
+    if (s_c1010.sub <= c1010_limit() || !s_work_cb) return;
+    s_c1010.splits++;
+    if (!s_c1010.all++) fprintf(stdout, "psxrecomp: vulkan: C1010 a picture paints more than one submission takes: cut (%.0f million pixels so far)\n", s_c1010.pic * s_scale * s_scale / 1e6), fflush(stdout);
+    flush_work();
+}
+static void c1010_picture(void) {
+    static int lg = -1, ab = -1; static const char *abf;
+    if (ab < 0) { abf = getenv("PSX_C1010_ABFILE"); ab = c1010_on() && abf && *abf; }
+    if (ab) { FILE *f = fopen(abf, "rb"); if (f) fclose(f); s_c1010_off = f != NULL; }
+    if (!c1010_on()) return;
+    if (s_c1010.pic > s_c1010.max_pic) s_c1010.max_pic = s_c1010.pic;
+    s_c1010.pic = 0.0;
+    if (lg < 0) { const char *e = getenv("PSX_C1010_LOG"); lg = e && *e == '1'; }
+    const uint64_t now = SDL_GetPerformanceCounter();
+    if (!s_c1010.t) s_c1010.t = now;
+    if (now - s_c1010.t < SDL_GetPerformanceFrequency()) return;
+    const double k = (double)s_scale * s_scale / 1e6;
+    if (lg) fprintf(stdout, "vulkan: C1010 painted at most %.1f million pixels a submission, %.1f a picture (%.1f screens of 320 x 240 native), cuts %u, scale %d\n",
+                    s_c1010.max_sub * k, s_c1010.max_pic * k, s_c1010.max_pic / 76800.0, s_c1010.splits, s_scale), fflush(stdout);
+    s_c1010.max_sub = s_c1010.max_pic = 0.0; s_c1010.splits = 0; s_c1010.t = now;
+}
 /* C818: (re)create the swapchain if there is none (minimised before) or the last present said OUT_OF_DATE. 1 = usable. */
+static int c1010_surface(void) {
+    static uint64_t t0; const uint64_t t = SDL_GetPerformanceCounter();
+    if (s_c1010_surf == 2 && t - t0 < SDL_GetPerformanceFrequency() / 2u) return 0;   /* the last try failed: twice a second */
+    t0 = t;
+    if (s_c1010_surf == 1) fprintf(stdout, "psxrecomp: vulkan: C1010 the window's surface is lost (monitor or driver changed): made anew\n"), fflush(stdout);
+    s_c1010_surf = 2;
+    if (s_swapchain) { c1010_device_idle("window"); if (s_c1010_dead) return 0; destroy_swapchain(); }
+    if (s_surface) { p_vkDestroySurfaceKHR(s_instance, s_surface, NULL); s_surface = VK_NULL_HANDLE; }
+#if defined(PSX_SDL3)
+    if (!SDL_Vulkan_CreateSurface(s_win, s_instance, NULL, &s_surface))
+#else
+    if (!SDL_Vulkan_CreateSurface(s_win, s_instance, &s_surface))
+#endif
+        { s_surface = VK_NULL_HANDLE; return 0; }
+    VkBool32 can = VK_FALSE;
+    if (p_vkGetPhysicalDeviceSurfaceSupportKHR(s_phys, s_qfam, s_surface, &can) != VK_SUCCESS || !can) return 0;
+    if (!create_swapchain() || !s_swapchain) { if (s_c818_paused) s_c1010_surf = 0; return 0; }   /* minimised: C818 takes over */
+    s_c1010_surf = 0; s_c818_recreate = 0;
+    fprintf(stdout, "psxrecomp: vulkan: C1010 pictures again\n"); fflush(stdout);
+    return 1;
+}
 static int c818_swapchain_ready(void) {
-    if (s_c818_lost) return 0;
+    if (s_c818_lost || s_c1010_dead) return 0;
+    if (s_c1010_surf && c1010_on()) return c1010_surface();
     if (s_c818_recreate && s_swapchain) {
         s_c818_recreate = 0;
-        p_vkDeviceWaitIdle(s_dev);
+        c1010_device_idle("window");
+        if (s_c1010_dead) return 0;
         destroy_swapchain();
     }
     if (s_swapchain) return 1;
@@ -2192,7 +2361,16 @@ static int acquire_present(VkImage *out_sc, VkCommandBuffer *out_cb,
     const uint64_t c647_to = c647_timeout_ns();   /* C647 (#220): UINT64_MAX = the old blocking calls */
     c647_tick();
     uint64_t fence_start = SDL_GetPerformanceCounter();
+    if (c1010_on() && c647_to == UINT64_MAX) { c1010_wait_fence(s_fence[fr], "picture"); if (s_c1010_dead) return 0; }
     const VkResult c818_fr = p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, c647_to);
+    if (c1010_on()) {
+        static uint64_t t0; const uint64_t t = SDL_GetPerformanceCounter();       /* C647 skips the picture instead of waiting: 20 s of that is no answer either */
+        if (c818_fr != VK_TIMEOUT && strcmp(c1010_test(), "hang")) t0 = 0;
+        else if (!t0) t0 = t;
+        else if (t - t0 > 20u * SDL_GetPerformanceFrequency()) { c1010_stop("picture", VK_TIMEOUT); return 0; }
+        if (!c1010_check(c818_fr, "fence")) return 0;
+        if (t0 && c818_fr != VK_TIMEOUT) return 0;
+    }
     if (c818_fr == VK_ERROR_DEVICE_LOST) { c818_device_lost("fence"); return 0; }
     if (c818_fr == VK_TIMEOUT) {
         s_c647_skip_f++;
@@ -2224,18 +2402,31 @@ static int acquire_present(VkImage *out_sc, VkCommandBuffer *out_cb,
     static int c818_zt_prev;   /* test aid: a minimise starts = the driver's OUT_OF_DATE (no real acquire) */
     const int c818_zt = c818_zero_test(), c818_edge = c818_zt && !c818_zt_prev;
     c818_zt_prev = c818_zt;
-    VkResult r = c818_edge ? VK_ERROR_OUT_OF_DATE_KHR
-                           : p_vkAcquireNextImageKHR(s_dev, s_swapchain, c647_to,
+    VkResult r = c1010_on() && c1010_once("surface") ? VK_ERROR_SURFACE_LOST_KHR
+               : c818_edge ? VK_ERROR_OUT_OF_DATE_KHR
+                           : p_vkAcquireNextImageKHR(s_dev, s_swapchain, c1010_on() && c647_to == UINT64_MAX ? 1000000000ull : c647_to,
                                                      s_sem_acquire[fr], VK_NULL_HANDLE, &img_idx);
     s_perf_cur.acquire_us += perf_elapsed_us(acquire_start);
     c647_note(C647_K_ACQ, perf_elapsed_us(acquire_start));
+    if (c1010_on()) {
+        static uint64_t t0; const uint64_t t = SDL_GetPerformanceCounter(); static int told;
+        if (r != VK_TIMEOUT && r != VK_NOT_READY) t0 = 0;
+        else if (!t0) t0 = t;
+        else if (t - t0 > 5u * SDL_GetPerformanceFrequency()) {       /* the window system gives no picture back for 5 s */
+            t0 = 0; s_c818_recreate = 1;
+            if (!told++) fprintf(stdout, "psxrecomp: vulkan: C1010 no free picture for 5 s: the window's pictures are made anew\n"), fflush(stdout);
+        }
+        if (r == VK_ERROR_SURFACE_LOST_KHR) { s_c1010_surf = 1; return 0; }
+    }
     if (r == VK_TIMEOUT || r == VK_NOT_READY) { s_c647_skip_a++; if (!s_c647_t_skip0) s_c647_t_skip0 = SDL_GetPerformanceCounter(); return 0; }   /* C647: no free image yet: skip */
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
-        p_vkDeviceWaitIdle(s_dev);
+        c1010_device_idle("window");
+        if (s_c1010_dead) return 0;
         destroy_swapchain();
         if (!create_swapchain()) return 0;   /* C818: 0 x 0 = s_swapchain stays NULL; c818_swapchain_ready retries */
         return 0;  /* skip this frame; next one uses the new swapchain */
     }
+    if (c1010_on() && !c1010_check(r, "acquire")) return 0;
     if (r == VK_ERROR_DEVICE_LOST) { c818_device_lost("acquire"); return 0; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) return 0;
     if (img_idx >= s_sc_count) {   /* C818: never index past s_sc_images (a driver fault; the spec forbids it) */
@@ -2378,6 +2569,7 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
         have_pan ? (VkDeviceSize)pw * (VkDeviceSize)ph * 4u : 0;
     VkDeviceSize bytes = text_bytes + pan_bytes + vol_bytes + rw_bytes + ssm_bytes;
     if (bytes > s_osd_cap) {
+        if (c1010_on()) c1010_idle("text"); else
         p_vkQueueWaitIdle(s_queue);
         osd_staging_free();
         if (!make_staging(bytes, &s_osd_buf, &s_osd_mem, &s_osd_map)) {
@@ -2389,6 +2581,7 @@ static void vk_osd_blit(VkCommandBuffer cb, VkImage sc) {
         /* C205 item 3 (also Beetle, which never drained here): the previous present's OSD copy may still read
          * s_osd_buf; wait for that present (one frame back, normally done) before overwriting it. */
         uint32_t pf = (s_frame_idx + VK_FRAMES - 1u) % VK_FRAMES;
+        if (c1010_on()) c1010_wait_fence(s_fence[pf], "text"); else
         p_vkWaitForFences(s_dev, 1, &s_fence[pf], VK_TRUE, UINT64_MAX);
     }
     const int margin = 8;
@@ -2483,8 +2676,9 @@ static void finish_present(VkCommandBuffer cb, VkImage sc,
     submit_present(cb, img_idx, fr);
     if (shot) {
         int wrote = 0;
+        if (c1010_on()) c1010_wait_fence(s_fence[fr], "screenshot"); else
         p_vkWaitForFences(s_dev, 1, &s_fence[fr], VK_TRUE, UINT64_MAX);
-        uint8_t *rgb = (uint8_t *)malloc((size_t)sw * sh * 3);
+        uint8_t *rgb = s_c1010_dead ? NULL : (uint8_t *)malloc((size_t)sw * sh * 3);
         if (rgb) {
             const uint8_t *src = (const uint8_t *)shot_map;
             const int bgra = (s_sc_format == VK_FORMAT_B8G8R8A8_UNORM ||
@@ -2518,18 +2712,29 @@ static void submit_present(VkCommandBuffer cb, uint32_t img_idx, uint32_t fr) {
     si.waitSemaphoreCount = 1; si.pWaitSemaphores = &s_sem_acquire[fr];
     si.pWaitDstStageMask = &wait_stage;
     si.commandBufferCount = 1; si.pCommandBuffers = &cb;
-    si.signalSemaphoreCount = 1; si.pSignalSemaphores = &s_sem_render[fr];
+    const VkSemaphore *c1010_sem = c1010_on() ? &s_sem_img[img_idx] : &s_sem_render[fr];      /* C1010: this picture is free again = its present has ended */
+    if (s_c1010_dead) { s_frame_idx++; return; }
+    si.signalSemaphoreCount = 1; si.pSignalSemaphores = c1010_sem;
     uint64_t psub_start = SDL_GetPerformanceCounter();
-    if (p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]) == VK_ERROR_DEVICE_LOST) c818_device_lost("submit");   /* C818 */
+    const VkResult c1010_sr = p_vkQueueSubmit(s_queue, 1, &si, s_fence[fr]);
+    if (c1010_on() && !c1010_check(c1010_sr, "submit")) { s_frame_idx++; return; }
+    if (c1010_sr == VK_ERROR_DEVICE_LOST) c818_device_lost("submit");   /* C818 */
     c647_note(C647_K_PSUB, perf_elapsed_us(psub_start));   /* C647 (#220) */
     s_fence_gen[fr]++;   /* C205 item 3 */
 
     VkPresentInfoKHR pi = { VK_STRUCTURE_TYPE_PRESENT_INFO_KHR };
-    pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = &s_sem_render[fr];
+    pi.waitSemaphoreCount = 1; pi.pWaitSemaphores = c1010_sem;
     pi.swapchainCount = 1; pi.pSwapchains = &s_swapchain;
     pi.pImageIndices = &img_idx;
     uint64_t present_start = SDL_GetPerformanceCounter();
-    const VkResult c818_pr = c818_test_lost(p_vkQueuePresentKHR(s_queue, &pi));
+    VkResult c818_pr = p_vkQueuePresentKHR(s_queue, &pi);
+    if (!*c1010_test()) c818_pr = c818_test_lost(c818_pr);
+    if (c1010_on()) {
+        if (c1010_once("slow")) SDL_Delay(3000);
+        if (c818_pr == VK_ERROR_SURFACE_LOST_KHR) s_c1010_surf = 1;
+        else if (c818_pr != VK_ERROR_OUT_OF_DATE_KHR) c1010_check(c818_pr, "present");
+    }
+    c1010_picture();
     if (c818_pr == VK_ERROR_OUT_OF_DATE_KHR) s_c818_recreate = 1;              /* C818: recreate before the next acquire */
     else if (c818_pr == VK_ERROR_DEVICE_LOST) c818_device_lost("present");     /* C818 */
     c647_note(C647_K_PRES, perf_elapsed_us(present_start));   /* C647 (#220) */
@@ -2672,7 +2877,7 @@ static int aa_ready(int w, int h) {
         if (!ok) { aa_free_all(); s_aa_bad = 1; fprintf(stdout, "psxrecomp: C598 edge smoothing unavailable (pipeline)\n"); return 0; }
         fprintf(stdout, "psxrecomp: C598 edge smoothing on (mode %d, internal scale %d, C806 %d)\n", vk_renderer_c598_mode(), s_scale, c806_on());
     }
-    if (s_aa_img && (s_aa_w != w || s_aa_h != h)) { p_vkDeviceWaitIdle(s_dev); aa_free(); }
+    if (s_aa_img && (s_aa_w != w || s_aa_h != h)) { c1010_device_idle("edges"); if (s_c1010_dead) return 0; aa_free(); }
     if (!s_aa_img) {
         if (!make_image(VK_FORMAT_R8G8B8A8_UNORM, w, h, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                         VK_IMAGE_ASPECT_COLOR_BIT, &s_aa_img, &s_aa_mem, &s_aa_view)) { s_aa_bad = 1; return 0; }
@@ -2912,6 +3117,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     flush_tex_batch(); flush_geometry(); gpu_sync();
 
     if (s_cpres_w != src_w || s_cpres_h != src_h) {
+        if (c1010_on()) c1010_idle("film"); else
         p_vkQueueWaitIdle(s_queue);      /* old resources may be in flight */
         cpres_cache_free();
         if (!make_staging((VkDeviceSize)src_w * src_h * 4,
@@ -2969,6 +3175,7 @@ void vk_renderer_present_cpu(const uint32_t *pixels, int src_w, int src_h,
     /* Cached resources are rewritten next frame: wait for this frame's copy +
      * blit to complete first (FMV cadence is 15-24 fps; one idle-wait per
      * movie frame is cheap, and it is what makes the persistent staging safe). */
+    if (c1010_on()) c1010_idle("film"); else
     p_vkQueueWaitIdle(s_queue);
     perf_snapshot_present();
 }
@@ -3232,6 +3439,7 @@ static void pack_flush(void) {
     img_to(cb, s_raw_img, &s_raw_layout, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
+    c1010_painted((double)w * h);
 }
 
 /* Ensure the raw mirror is current for a textured draw sampling the given page
@@ -3296,6 +3504,7 @@ static void blit_region(int x, int y, int w, int h, VkImageView src_view,
     end_oneshot(cb);
     if (mark_pack) rect_add(&s_pack_dirty, x, y, x + w - 1, y + h - 1);
     s_gpu_dirty = 1;
+    c1010_painted(2.0 * w * h);
 }
 
 /* ---- VRAM transfers (CPU <-> GPU image) -------------------------------- */
@@ -3849,6 +4058,8 @@ static int wide_dx(void) { return s_wide_offset - s_wide_cur_base; }
 static void wide_free_all(void) {
     int any = 0;
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) any |= (s_wide_img[i] != VK_NULL_HANDLE);
+    if (any && c1010_on()) { flush_work(); c1010_idle("wide"); }   /* C1010: the open command buffer can name them too */
+    else
     if (any) p_vkQueueWaitIdle(s_queue);   /* surfaces may be referenced in flight */
     for (int i = 0; i < VK_WIDE_MAX_SURF; i++) {
         if (s_wide_fb[i])      { p_vkDestroyFramebuffer(s_dev, s_wide_fb[i], NULL); s_wide_fb[i] = VK_NULL_HANDLE; }
@@ -4015,6 +4226,7 @@ geo_done:
         rect_clear(&s_geo_bbox);
     }
     s_gpu_dirty = 1;
+    if (s_c1010_batch > 0.0) { const double px = s_c1010_batch; s_c1010_batch = 0.0; c1010_painted(px); }
 }
 
 static inline void col555(uint16_t c, float out[3]) {
@@ -4206,6 +4418,7 @@ static void tri3(float ax,float ay,const float ca[3],
                  float cx,float cy,const float cc[3]) {
     if (!s_ready) return;
     ensure_room(3);
+    if (c1010_on()) { s_c1010_batch += c1010_tri(ax, ay, bx, by, cx, cy); if (s_c1010_batch > c1010_limit() && s_vcount) flush_geometry(); if (s_c1010_dead) return; }
     push_vert(ax, ay, ca); push_vert(bx, by, cb_); push_vert(cx, cy, cc);
 }
 /* driver_personal C781 (#298, user 03.12. probe 70 'wobbles on the ground', NY day): Driver 1 draws the road's lane / centre
@@ -4521,9 +4734,11 @@ static void flush_tex_batch(void) {
         p_vkCmdPushConstants(cb, s_pl_tex, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof tp, &tp);
         p_vkCmdDraw(cb, n, 1, base, 0);
     }
+    const double c1010_px = s_c1010_batch; s_c1010_batch = 0.0;
     if (merge) {                           /* C225: the pass stays open for the next batch */
         end_oneshot(cb);
         s_gpu_dirty = 1;
+        c1010_painted(c1010_px);
         return;
     }
     p_vkCmdEndRenderPass(cb);
@@ -4554,6 +4769,7 @@ static void flush_tex_batch(void) {
     vram_to(cb, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
     end_oneshot(cb);
     s_gpu_dirty = 1;
+    c1010_painted(2.0 * c1010_px);
 }
 
 extern int gpu_ll_rank(void);   /* gpu.c: OT rank of the packet being fed (0xFFFF outside a linked list) */
@@ -4608,6 +4824,11 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
          s_texfilter != s_tb_filter ||
          twx != s_tb_twin[0] || twy != s_tb_twin[1] || tox != s_tb_twin[2] || toy != s_tb_twin[3]))
         flush_tex_batch();
+    if (c1010_on()) {                      /* C1010: two passes each */
+        const double px = 2.0 * c1010_tri((float)xs[0], (float)ys[0], (float)xs[1], (float)ys[1], (float)xs[2], (float)ys[2]);
+        if (s_tcount && s_c1010_batch + px > c1010_limit()) flush_tex_batch();
+        s_c1010_batch += px;
+    }
     const uint32_t tneed = c648_cover_on() ? 6u : 3u;                 /* C648 cover: + the grown copy */
     if (s_tbase + s_tcount + tneed > c205_limit(&s_ring_t)) {        /* C205 item 3: see ensure_room */
         flush_tex_batch();
@@ -4616,6 +4837,7 @@ static void gpu_textured_triangle(const int *xs, const int *ys, const int *us, c
             else gpu_sync();   /* buffer exhausted: wait idle, cursors recycle to 0 */
         }
     }
+    if (s_c1010_dead) return;
     if (s_tcount == 0) {
         s_tb_semi = semi; s_tb_mask = s_mask_set; s_tb_check = s_mask_check; s_tb_filter = s_texfilter;
         s_tb_twin[0] = twx; s_tb_twin[1] = twy; s_tb_twin[2] = tox; s_tb_twin[3] = toy;
